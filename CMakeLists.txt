@@ -1,0 +1,39 @@
+cmake_minimum_required(VERSION 3.15)
+project(RetroArcade VERSION 1.0.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+include_directories(
+    src
+    src/engine
+    src/db
+)
+
+set(SOURCES
+    src/main.cpp
+    src/engine/TerminalDriver.cpp
+    src/engine/TerminalCanvas.cpp
+    src/db/LocalDatabase.cpp
+    src/db/sqlite3.c
+)
+
+add_executable(retro ${SOURCES})
+
+# Target properties & compiler definitions
+target_compile_definitions(retro PRIVATE
+    SQLITE_THREADSAFE=1
+    SQLITE_OMIT_LOAD_EXTENSION=1
+)
+
+if (WIN32)
+    target_link_libraries(retro PRIVATE kernel32 user32 shell32)
+else()
+    target_link_libraries(retro PRIVATE pthread dl)
+endif()
+
+# Output binary into build directory
+set_target_properties(retro PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
