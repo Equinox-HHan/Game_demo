@@ -1,0 +1,447 @@
+# 极客复古终端游戏平台（Terminal Retro Arcade）渐进式开发与架构蓝图
+
+> **项目目标**：在 7 个迭代周期（7 Days）内，使用 **C/C++** 从零开发并上线一款纯正复古黑客风格、完全运行于终端（Terminal）内、支持通过 Bash 与 PowerShell 一键启动运行的四合一游戏平台 Demo（包含：**Google 经典小恐龙**、**经典贪吃蛇**、**经典俄罗斯方块**、**像素马里奥**），并实现**端云解耦、本地优先、开发者免运维的全链路数据库架构**。
+
+---
+
+## 1. 核心定位与工程设计原则
+
+1. **终端原生沉浸（100% Terminal-Native）**：不依赖外部 GUI 弹窗，游戏画面直接渲染在用户的命令行终端（PowerShell、CMD、Windows Terminal、Linux Bash、macOS zsh）内部，尽显纯粹的 Unix/BBS 极客复古美感。
+2. **极简命令直达（CLI Dispatcher）**：
+   * 终端交互大厅：直接键入 `retro` 唤起 ASCII 艺术大厅。
+   * 快速启动单款游戏：支持 `retro dino`、`retro snake`、`retro tetris`、`retro mario` 秒级进入。
+3. **零外部运行依赖与极限轻量**：纯 C/C++ 静态编译，包含嵌入式 SQLite 引擎在内全部静态打包，无需 GPU 图形驱动或动态链接库，最终单二进制可执行文件压缩后仅 **1MB 左右**。
+4. **ANSI 半字符高密像素技术（Half-Block Pixel Engine）**：利用 UTF-8 的半字符 `▀`（上半块）与 `▄`（下半块），将一个字符网格竖向拆分为 2 个独立着色像素，在 120×40 的终端中实现 **120×80 的 24位 TrueColor 真彩像素画布**，流畅跑动 60 FPS！
+5. **本地优先与全链路数据库架构（Local-First Database Architecture）**：
+   * **用户端**：嵌入式单源码 SQLite 静态内嵌，断网单机数据秒级存取。
+   * **云端**：Serverless Cloudflare D1（分布式云端 SQLite），零成本、自带全球 HTTPS 域名、免购买服务器与备案。
+6. **单行命令秒级自举拉起（One-Line Bootstrap）**：
+   * Windows: `irm https://.../play.ps1 | iex`
+   * Linux/macOS: `curl -fsSL https://.../play.sh | bash`
+
+---
+
+## 2. 系统整体分层架构
+
+```mermaid
+flowchart TD
+    subgraph Client_Env["用户端终端环境 (PowerShell / Bash / CMD)"]
+        CLI_Input["命令行入口 (retro [game_name])"]
+        Terminal_Driver["终端驱动 (ANSI VT100 / Raw Input)"]
+    end
+
+    subgraph Client_Core["终端客户端引擎核心 (Client Core)"]
+        Canvas_Engine["半字符真彩双缓冲画布 (120x80 @ 60FPS)"]
+        Game_Host["小游戏容器宿主 (IGame 生命周期调度)"]
+        
+        subgraph Quad_Games["四合一小游戏内核"]
+            Dino["小恐龙跑酷"]
+            Snake["经典贪吃蛇"]
+            Tetris["俄罗斯方块"]
+            Mario["像素马里奥"]
+        end
+        
+        Local_DB_Adapter["本地数据库适配器 (SQLite Amalgamation)"]
+        Async_Sync_Worker["异步同步工作线程 (Background Worker)"]
+    end
+
+    subgraph Local_Storage["用户端本地存储 (Local Disk)"]
+        Local_DB[("local_arcade.db<br/>(嵌入式单文件 SQLite)")]
+    end
+
+    subgraph Cloud_Serverless["云端免运维基础设施 (Developer Cloud)"]
+        CF_Worker["Cloudflare Worker (Serverless REST API)"]
+        Cloud_D1[("Cloudflare D1<br/>(云端分布式 Serverless SQLite)")]
+        Dev_Dashboard["开发者 Web 控制台 (SQL 管理 / 巡检)"]
+    end
+
+    CLI_Input --> Game_Host
+    Game_Host --> Quad_Games
+    Quad_Games --> Canvas_Engine
+    Canvas_Engine --> Terminal_Driver
+
+    Quad_Games -->|1. 本地优先同步写| Local_DB_Adapter
+    Local_DB_Adapter --> Local_DB
+
+    Quad_Games -->|2. 触发异步上报| Async_Sync_Worker
+    Async_Sync_Worker -.->|3. 非阻塞 HTTPS (超时断网静默)| CF_Worker
+    CF_Worker --> Cloud_D1
+    Cloud_D1 -.-> Dev_Dashboard
+```
+
+---
+
+## 3. 全链路数据库（DB）架构设计
+
+### 3.1 四个维度的职责划分
+
+| 维度 | 角色定位 | 核心痛点与需求 | 解决方案与技术选型 |
+| :--- | :--- | :--- | :--- |
+| **本地端 (Local)** | 数据持久存储 | 终端无 MySQL/PostgreSQL 运行库，断网必须能存、读数据。 | **嵌入式单文件 SQLite (`sqlite3.c`)** 静态链接编译进可执行文件。在用户本地生成单个 `.db` 文件。 |
+| **云端 (Cloud)** | 全球排行与汇总 | 开发者无独立服务器、无独立域名、主机不常开、零预算。 | **Cloudflare D1 (Serverless Distributed SQLite)**。免服务器、免运维，自带全球 HTTPS API 节点，每天 500 万次免费读取。 |
+| **用户端 (User)** | 游戏与交互体验 | 弱网/断网不能影响主游戏循环，绝不能因 HTTP 请求导致 60 FPS 掉帧。 | **本地优先写入（Local-First Write） + 独立后台线程异步上报（Async Thread）**。上报成功刷新云端缓存，失败静默重试，游玩体验零阻断。 |
+| **开发者端 (Dev)** | 运营与数据巡检 | 开发者希望在网页或命令行直观查看玩家得分、作弊筛选与全服数据。 | **Cloudflare Web Console + Wrangler CLI**。无需自行开发后端管理后台，直接在浏览器控制台执行标准 SQL 审查数据。 |
+
+### 3.2 统一数据模型与 SQL Schema
+
+```sql
+-- 1. 用户/设备凭证表 (基于匿名硬件指纹，免注册登录)
+CREATE TABLE IF NOT EXISTS users (
+    device_id       TEXT PRIMARY KEY,
+    nickname        TEXT NOT NULL DEFAULT 'RetroGeek',
+    created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
+    last_active_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 2. 游戏最高分与战绩总表
+CREATE TABLE IF NOT EXISTS leaderboards (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id         TEXT NOT NULL,              -- 'dino', 'snake', 'tetris', 'mario'
+    device_id       TEXT NOT NULL,
+    high_score      INTEGER NOT NULL DEFAULT 0,
+    play_count      INTEGER NOT NULL DEFAULT 1,
+    total_coins     INTEGER NOT NULL DEFAULT 0,
+    updated_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(device_id) REFERENCES users(device_id),
+    UNIQUE(game_id, device_id)
+);
+
+-- 3. 本地特有：用户配置与解锁资产表 (存放在本地 SQLite，不上报云端)
+CREATE TABLE IF NOT EXISTS local_inventory (
+    item_key        TEXT PRIMARY KEY,           -- 如 'palette_gameboy', 'palette_amber', 'sfx_volume'
+    item_value      TEXT NOT NULL,
+    updated_at      DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_game_rank ON leaderboards(game_id, high_score DESC);
+```
+
+### 3.3 本地路径与用户端容错机制
+* **Windows 系统**：`%LOCALAPPDATA%\RetroArcade\local_arcade.db`
+* **Linux / macOS 系统**：`~/.local/share/retro/local_arcade.db`
+* **非阻塞异步同步**：后台工作线程执行 HTTPS 请求，超时限制为 2.0 秒，离线或失败时静默跳过，绝不阻塞 60 FPS 主循环。
+
+---
+
+## 4. 终端原生渲染与输入底层技术方案
+
+### 4.1 半字符真彩像素渲染（Half-Block Engine）
+利用 UTF-8 字符 `▀`（`\xE2\x96\x80`），结合 ANSI 背景色和前景色，在一个字符位里同时绘制两个垂直排列的正方形“像素”：
+* **前景色（Foreground Color）**：渲染字符上半部分像素颜色。
+* **背景色（Background Color）**：渲染字符下半部分像素颜色。
+
+```cpp
+struct Pixel {
+    uint8_t r, g, b;
+    bool operator==(const Pixel& o) const { return r == o.r && g == o.g && b == o.b; }
+    bool operator!=(const Pixel& o) const { return !(*this == o); }
+};
+
+class TerminalCanvas {
+private:
+    int width;              // 画布像素宽（120）
+    int height;             // 画布像素高（80，对应终端 40 行文本）
+    std::vector<Pixel> frontBuffer;
+    std::vector<Pixel> backBuffer;
+
+public:
+    TerminalCanvas(int w, int h);
+    void SetPixel(int x, int y, Pixel color);
+    void Clear(Pixel color);
+    void Present();         // 差量比对，利用 ANSI 转义码将差异输出到终端
+};
+```
+
+### 4.2 差量渲染（Delta Rendering）防闪烁算法
+1. 内存中维护 `frontBuffer`（当前屏幕展示）与 `backBuffer`（下一帧待绘）。
+2. 每帧执行 `Present()` 时，只针对前后颜色变化的像素坐标生成 ANSI 控制序列：
+   * `\033[y;xH`：精确定位光标到目标行与列。
+   * `\033[38;2;R;G;Bm`：设置上半像素 RGB。
+   * `\033[48;2;R;G;Bm`：设置下半像素 RGB。
+   * 写入 `▀`。
+3. 帧率稳定锁定在 **60 FPS**，消除全屏清屏导致的闪烁与光标撕裂。
+
+---
+
+## 5. 四合一子游戏算法与设计规范
+
+### 5.1 Google 经典小恐龙（Dino Runner）
+* **核心物理**：跳跃采用初速度加重力累加；长按空格持续施加小幅向上升力（可变跳跃高度）；按 `S` 键直接给向下的冲量（下蹲俯冲）。
+* **障碍物生成**：地面仙人掌（单棵、双连）、空中低飞翼龙（需下蹲避开）与高飞翼龙（可直接跑过）。
+
+### 5.2 经典贪吃蛇（Classic Snake）
+* **核心机制**：$30 \times 20$ 虚拟网格，`std::deque<Point>` 记录蛇身坐标，时钟分频器控制步进速度，支持加速金苹果与穿墙道具机制。
+
+### 5.3 经典俄罗斯方块（Tetris）
+* **核心机制**：$10 \times 20$ 核心方块容器，7 种标准骨牌，支持 0.5 秒触底锁死延迟（Lock Delay）、踢墙旋转与消除多行闪烁。
+
+### 5.4 像素马里奥（Mario Platformer）
+* **纯文本关卡构建**：代码中以字符数组定义地形（`#` 地面、`?` 问号砖、`E` 板栗仔怪、`|` 旗杆）。
+* **AABB 物理与核心交互**：
+  * 分离轴碰撞检测，长短按跳跃高度动态截断；
+  * 顶问号砖：砖块在画布中微弹跳 2 像素，跃出一枚金色金币；
+  * 踩怪判定：下落时踩中怪物头部，怪兽压扁并延迟消除，马里奥反弹腾空。
+
+---
+
+## 6. CLI 指令式启动与一键分发机制
+
+```bash
+retro            # 默认唤起交互式终端 ASCII 艺术大厅
+retro dino       # 直达小恐龙跑酷
+retro snake      # 直达贪吃蛇
+retro tetris     # 直达俄罗斯方块
+retro mario      # 直达像素马里奥
+retro rank       # 打印四款游戏的本地与云端最高分榜单
+retro sync       # 手动触发一次本地未提交分数的云端强制同步
+```
+
+---
+
+## 7. 渐进式协作规范与前置门禁机制（Progressive Protocol）
+
+为杜绝“盲目狂飙、地基不稳”以及“功能半成品堆积”的风险，项目确立以下**严格的前置门禁机制**：
+
+### 7.1 “向前一步，必先回顾”门禁原则（Review-Before-Advance Gate）
+
+```mermaid
+flowchart TD
+    StartStep["进入新阶段开发 (Day N)"] --> Step1["步骤 1: 前置回顾与回归检验 (Day N-1 Review)"]
+    Step1 --> CheckBuild{"上日交付物能否编译跑通？"}
+    CheckBuild -- 否 --> FixIssue["停步！修复前日缺陷直至绿灯"]
+    FixIssue --> Step1
+    CheckBuild -- 是 --> CheckDone{"核心功能是否 100% 达成验收标准？"}
+    CheckDone -- 否 --> CompleteTask["补齐遗留任务"]
+    CompleteTask --> Step1
+    CheckDone -- 是 --> Step2["步骤 2: 与用户对齐前日成果，明确今日任务拆解"]
+    Step2 --> Step3["步骤 3: 专注编码实现当日任务 (Atomic Coding)"]
+    Step3 --> Step4["步骤 4: 当日验收与回归自测 (Self-Testing)"]
+    Step4 --> Step5["步骤 5: 汇报变更与状态，等待用户明确指令"]
+```
+
+1. **绝对禁止跳步**：在开始推进任何新一天/新阶段任务前，必须以简短、清晰的条目向用户**逐项回顾前一天（Day N-1）的已交付功能、验证情况与留存状态**。
+2. **基石未稳，绝不加砖**：如果前一天的模块存在编译错误、内存泄漏或未闭环的交互 Bug，必须**就地修复并通过测试**，严禁带着隐患开启下一日开发。
+3. **每日收尾交付明确**：每次阶段任务结束，输出可独立运行并验证的成果物，给出明确的终端验证命令。
+
+---
+
+## 8. Git 版本控制与提交安全规范（Git Workflow Protocol）
+
+为保证代码资产完全受控于用户，杜绝误操作与脏提交，特确立以下 **Git 铁律**：
+
+### 8.1 核心铁律：禁止自动提交（No Auto-Commit Policy）
+
+> [!CAUTION]
+> **【安全第一原则】**：
+> **除非用户在对话中给出明确指令（如“请提交本次代码”、“commit 当前进度”、“提交并推送到仓库”等），AI 助手在任何情况下均绝对不得私自、擅自执行 `git commit` 或 `git push`！**
+> 
+> 日常开发中，AI 助手的职责是**编写代码、保证编译与测试通过、更新文档并使用 `git status` 呈现代码变更清单**，将最终的版本发布与提交决策权 100% 留给用户。
+
+### 8.2 提交前检查清单（Pre-Commit Checklist）
+
+当用户发出提交指令后，必须严格遵循以下核验流程：
+1. **环境与中间件过滤（.gitignore 审查）**：
+   * 确保 Python 虚拟环境（`.venv/`）、构建缓存（`build/`、`*.o`、`*.obj`）、本地测试数据库（`*.db`）与编译可执行文件（`*.exe`）绝不进入暂存区。
+2. **变更范围确认**：
+   * 执行 `git status` 确认待提交文件列表；
+   * 执行必要的格式化与编译测试。
+3. **规范提交信息（Conventional Commits 规范）**：
+   * `feat(模块名): 新增功能说明`（例如：`feat(engine): 实现半字符双缓冲差量画布`）
+   * `fix(模块名): 修复缺陷说明`（例如：`fix(mario): 修复下落踩怪时 AABB 穿模边界判定`）
+   * `refactor(模块名): 代码重构`
+   * `docs: 文档更新`
+   * `chore: 构建或环境配置调整`
+
+---
+
+## 9. 细化渐进式落地执行表（相对迭代周期）
+
+项目整体划分为 **7 个相对阶段（Day 1 ~ Day 7）**，摆脱死板的固定日历日期限制，以实际完成度和里程碑验收为基准稳步推进：
+
+```mermaid
+flowchart LR
+    D1["Day 1<br/>引擎底座与本地DB"] --> D2["Day 2<br/>小恐龙与贪吃蛇闭环"]
+    D2 --> D3["Day 3<br/>经典俄罗斯方块"]
+    D3 --> D4["Day 4<br/>马里奥物理与地图"]
+    D4 --> D5["Day 5<br/>马里奥交互与结算"]
+    D5 --> D6["Day 6<br/>Serverless云端DB"]
+    D6 --> D7["Day 7<br/>大厅与一行流发布"]
+```
+
+---
+
+### Day 1：终端底层驱动、半字符真彩画布与嵌入式 SQLite 闭环
+
+* **前置回顾**：项目环境与依赖确认（C++17 编译器可用性、`uv` 虚拟环境管理正常）。
+* **Task 1.1：终端虚拟终端（VT100）驱动与非阻塞键盘监听**
+  * **目标**：在 Windows 与 Linux 终端开启 UTF-8 输出与 ANSI 模式，隐藏光标，捕获非阻塞单按键。
+  * **代码文件**：`src/engine/TerminalDriver.h`, `src/engine/TerminalDriver.cpp`
+  * **核心函数**：
+    * `bool TerminalDriver::Init()`：Windows 下开启 `ENABLE_VIRTUAL_TERMINAL_PROCESSING`；设置代码页 `SetConsoleOutputCP(CP_UTF8)`；输出 `\033[?25l` 隐藏光标。
+    * `void TerminalDriver::Restore()`：程序退出时恢复光标 `\033[?25h`。
+    * `KeyCode TerminalDriver::PollKey()`：非阻塞轮询（Windows: `_kbhit()` + `_getch()`；Linux: `termios` Raw Mode）。
+  * **验收标准**：无需按回车即可在终端实时捕获 WASD/空格键值；按 `Q` 退出并恢复光标。
+
+* **Task 1.2：半字符（▀）真彩像素双缓冲差量画布**
+  * **目标**：实现固定 120×80 像素虚拟画布，刷新时只向终端输出变更像素，杜绝频闪。
+  * **代码文件**：`src/engine/TerminalCanvas.h`, `src/engine/TerminalCanvas.cpp`, `src/engine/Color.h`
+  * **核心函数**：
+    * `void TerminalCanvas::SetPixel(int x, int y, Pixel color)`：写入 `backBuffer`。
+    * `void TerminalCanvas::Present()`：逐对差量比对 `frontBuffer` 与 `backBuffer`，生成 ANSI 流写入 stdout。
+  * **验收标准**：在终端运行 60 FPS 弹跳的 24位 RGB 彩球，运行 30 秒屏幕 0% 频闪。
+
+* **Task 1.3：官方单源码 `sqlite3.c` 编译集成与本地数据库封装**
+  * **目标**：静态编译 SQLite，实现自动建表与分数本地持久化。
+  * **代码文件**：`src/db/sqlite3.h`, `src/db/sqlite3.c`, `src/db/LocalDatabase.h`, `src/db/LocalDatabase.cpp`
+  * **核心函数**：
+    * `bool LocalDatabase::Open()`：自动定位 `%LOCALAPPDATA%/RetroArcade/local_arcade.db` 并建表。
+    * `int LocalDatabase::GetHighScore(const std::string& gameId)`
+    * `bool LocalDatabase::SaveScore(const std::string& gameId, int score, int coins)`
+  * **验收标准**：磁盘自动生成 `local_arcade.db`；测试写入记录后重启程序能正确读出。
+
+---
+
+### Day 2：双轻量基准玩法闭环（Google 小恐龙 + 经典贪吃蛇）
+
+* **前置回顾（Day 1 回顾清单）**：
+  1. 验证 `TerminalDriver` 光标恢复与按键捕获稳定性；
+  2. 验证 `TerminalCanvas` 差量双缓冲 60 FPS 刷新无卡顿；
+  3. 验证本地 `local_arcade.db` 读写无报错。
+* **Task 2.1：小游戏统一抽象接口 `IGame` 建立**
+  * **代码文件**：`src/games/IGame.h`（Init, HandleInput, Update, Render, IsGameOver, GetReport）
+* **Task 2.2：Google 经典小恐龙跑酷（Dino Runner）**
+  * **目标**：实现跑酷跳跃物理、障碍物生成与速度衰减。
+  * **代码文件**：`src/games/dino/DinoGame.h`, `src/games/dino/DinoGame.cpp`
+  * **核心逻辑**：长短跳动力学、视差地面流动、仙人掌/翼龙 AABB 碰撞检测。
+  * **验收标准**：终端流畅运行，撞障死亡后最高分自动落入本地 SQLite。
+* **Task 2.3：经典贪吃蛇（Classic Snake）**
+  * **目标**：实现平滑网格移动、身体链表延伸与道具吞食。
+  * **代码文件**：`src/games/snake/SnakeGame.h`, `src/games/snake/SnakeGame.cpp`
+  * **核心逻辑**：`std::deque<Point>` 记录蛇身，时钟分频器控制步频，随机生成金苹果。
+  * **验收标准**：转向响应无掉帧，撞身/撞墙死亡后弹出 Game Over 并结算积分。
+
+---
+
+### Day 3：经典俄罗斯方块（Tetris Engine）与消行手感
+
+* **前置回顾（Day 2 回顾清单）**：
+  1. 回归运行小恐龙与贪吃蛇，确认按键与渲染无冲突；
+  2. 确认 `IGame` 抽象可平滑容纳后续游戏接入。
+* **Task 3.1：7 种骨牌矩阵编码与空间旋转**
+  * **代码文件**：`src/games/tetris/TetrominoData.h`（预定义 SRS 7 种形状各 4 个朝向位图）。
+* **Task 3.2：核心容器网格逻辑与下落锁死**
+  * **代码文件**：`src/games/tetris/TetrisGame.h`, `src/games/tetris/TetrisGame.cpp`
+  * **核心逻辑**：$10 \times 20$ 网格碰撞判定、0.5s 触底锁死延迟（Lock Delay）、空格键硬降。
+* **Task 3.3：踢墙检测（Wall Kick）与消行闪烁特效**
+  * **核心逻辑**：旋转受阻沿 X 轴偏移容错；满行纯白高亮闪烁 2 帧后下沉消行并计分。
+  * **验收标准**：完整体验一局俄罗斯方块，踢墙、锁死手感顺畅，消行判定无偏差，得分写入本地 DB。
+
+---
+
+### Day 4：像素马里奥基础物理引擎与横向卷轴关卡
+
+* **前置回顾（Day 3 回顾清单）**：
+  1. 回归俄罗斯方块连续消行逻辑与边界检测；
+  2. 检查本地数据库各游戏最高分隔离记录情况。
+* **Task 4.1：ASCII 纯文本字符关卡解析器**
+  * **代码文件**：`src/games/mario/LevelMap.h`, `src/games/mario/LevelMap.cpp`
+  * **实现细节**：解析 120+ 字符宽度关卡文本，映射硬砖（`#`）、问号箱（`?`）、怪物（`E`）、旗杆（`|`）。
+* **Task 4.2：分离轴 AABB 动力学与可变跳跃曲线**
+  * **代码文件**：`src/games/mario/Physics.h`, `src/games/mario/MarioGame.h`, `src/games/mario/MarioGame.cpp`
+  * **核心算法**：$5 \times 7$ 像素碰撞盒；先 X 轴位移修正，再 Y 轴位移修正并更新接地；松开跳跃键衰减 50% 垂直速度。
+* **Task 4.3：水平平滑卷轴摄像机**
+  * **实现细节**：摄像机视口跟随马里奥向右推移，单向推进禁止逆行退回。
+  * **验收标准**：马里奥在 ASCII 关卡中跑跳、上下台阶无卡墙穿模。
+
+---
+
+### Day 5：像素马里奥核心交互打磨（顶砖、踩怪、金币与通关）
+
+* **前置回顾（Day 4 回顾清单）**：
+  1. 回归马里奥 AABB 落地与跳跃手感；
+  2. 验证长关卡视口平移无撕裂。
+* **Task 5.1：问号砖碰撞弹跳与金币弹出动画**
+  * **实现细节**：头部向上撞击问号砖，砖块上弹 2 像素变硬砖，金色金币跃出 4 像素并计入金币数。
+* **Task 5.2：板栗仔巡逻 AI 与踩扁/受伤判定**
+  * **实现细节**：怪物遇阻掉头；下落（$v_y > 0$）垂直踩中怪兽头部压扁并反弹；侧面碰撞判定受伤阵亡。
+* **Task 5.3：旗杆终点通关与完整结算流程**
+  * **实现细节**：触碰旗杆滑落结算，总得分写入 `LocalDatabase`。
+  * **验收标准**：顶砖出币、踩扁板栗仔、触碰旗杆通关，战报弹出并持久化。
+
+---
+
+### Day 6：云端 Serverless（Cloudflare D1）与后台非阻塞异步同步
+
+* **前置回顾（Day 5 回顾清单）**：
+  1. 完整走通四款游戏的单机游玩与本地计分流程；
+  2. 确认本地 SQLite 表数据完整、结构统一。
+* **Task 6.1：Cloudflare D1 数据库初始化与 Worker REST API 编写**
+  * **代码文件**：`cloud/wrangler.toml`, `cloud/schema.sql`, `cloud/src/index.ts`
+  * **核心接口**：`POST /api/score`（UPSERT 记录最高分）、`GET /api/leaderboard?game=xxx`。
+* **Task 6.2：客户端后台异步网络同步线程（`CloudSyncWorker`）**
+  * **代码文件**：`src/db/CloudSyncWorker.h`, `src/db/CloudSyncWorker.cpp`
+  * **核心设计**：独立 `std::thread` 任务队列，2.0 秒超时保护，弱网离线不卡顿。
+* **Task 6.3：断网降级与脏数据重试验证**
+  * **验收标准**：拔网线游玩 60 FPS 稳定运行；网络恢复后执行 `retro sync` 自动补交。
+
+---
+
+### Day 7：终端 ASCII 大厅、CLI 调度器与一键安装脚本交付
+
+* **前置回顾（Day 6 回顾清单）**：
+  1. 验证云端 D1 排行榜拉取与本地缓存一致性；
+  2. 确认后台同步线程无内存泄漏或死锁。
+* **Task 7.1：极客复古 ASCII 艺术大厅（`AsciiLobby`）**
+  * **目标**：终端大标题、四合一卡带列表、按 `T` 键即时切换调色盘（NES、Matrix、GameBoy、Amber）。
+* **Task 7.2：命令行调度器分发（`main.cpp`）**
+  * **目标**：解析参数，支持 `retro`、`retro dino`、`retro rank` 等指令直达。
+* **Task 7.3：一键启动脚本与最终单文件打包交付**
+  * **代码文件**：`play.ps1`（Windows）、`play.sh`（Linux/macOS）
+  * **验收标准**：全新终端执行一行脚本，5 秒内拉起并呈现终端大厅，全链路闭环，正式上线！
+
+---
+
+## 10. 代码工程结构规范
+
+```text
+game_demo/
+├── ANTIGRAVITY.md              # 完整架构蓝图与落地细化路线图
+├── README.md                   # 面向开发者与玩家的展示文档
+├── pyproject.toml              # 基于 uv 的 Python 辅助工具配置
+├── .python-version             # Python 运行约束
+├── .gitignore                  # Git 忽略配置（过滤 .venv、build、*.db 等）
+├── CMakeLists.txt              # CMake 静态编译构建脚本
+├── build.bat                   # Windows 极速一键本地构建
+├── play.ps1                    # 面向 Windows 用户的一键启动 PowerShell 脚本
+├── play.sh                     # 面向 Linux/macOS 用户的一键启动 Bash 脚本
+├── cloud/                      # 云端 Serverless 部署目录 (Cloudflare Worker)
+│   ├── wrangler.toml           # D1 与 Worker 配置文件
+│   ├── schema.sql              # 云端 D1 数据库初始化建表脚本
+│   └── src/
+│       └── index.ts            # Worker REST API (上报分数 / 获取排行榜)
+└── src/
+    ├── main.cpp                # CLI 参数分发与主循环入口
+    ├── engine/
+    │   ├── TerminalDriver.h/.cpp   # ANSI 虚拟终端配置、Raw Input 驱动
+    │   ├── TerminalCanvas.h/.cpp   # 半字符(▀)真彩像素双缓冲画布
+    │   └── Color.h                 # 复古调色盘色彩定义
+    ├── db/
+    │   ├── sqlite3.h / sqlite3.c   # 官方 SQLite 单源文件（静态编译内嵌）
+    │   ├── LocalDatabase.h/.cpp    # 本地 SQLite 操作封装（自动建表、增删改查）
+    │   └── CloudSyncWorker.h/.cpp  # 后台非阻塞异步网络同步线程
+    ├── lobby/
+    │   └── AsciiLobby.h/.cpp       # 终端 ASCII 艺术大厅
+    └── games/
+        ├── IGame.h                 # 小游戏统一抽象接口
+        ├── dino/                   # Google 小恐龙
+        │   └── DinoGame.h/.cpp
+        ├── snake/                  # 经典贪吃蛇
+        │   └── SnakeGame.h/.cpp
+        ├── tetris/                 # 俄罗斯方块
+        │   ├── TetrisGame.h/.cpp
+        │   └── TetrominoData.h
+        └── mario/                  # 像素马里奥
+            ├── MarioGame.h/.cpp
+            ├── LevelMap.h/.cpp
+            └── Physics.h
+```
