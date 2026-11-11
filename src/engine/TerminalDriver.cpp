@@ -9,6 +9,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <timeapi.h>
 #include <conio.h>
 
 static BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
@@ -95,6 +96,10 @@ bool TerminalDriver::Init() {
     std::signal(SIGTERM, PosixSignalHandler);
 #endif
 
+#if defined(_WIN32) || defined(_WIN64)
+    timeBeginPeriod(1); // 提升 Windows 定时器精度至 1ms，保证 60 FPS 平稳
+#endif
+
     initialized_ = true;
 
     // 1. Enter Alternate Screen Buffer (saves user's primary terminal & scrollback!)
@@ -117,6 +122,7 @@ void TerminalDriver::Restore() {
     std::cout << "\033[0m\033[2J\033[H\033[?25h\033[?7h\033[?1049l" << std::flush;
 
 #if defined(_WIN32) || defined(_WIN64)
+    timeEndPeriod(1);
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
 

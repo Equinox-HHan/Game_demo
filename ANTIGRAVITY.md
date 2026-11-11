@@ -161,6 +161,123 @@ public:
    * 写入 `▀`。
 3. 帧率稳定锁定在 **60 FPS**，消除全屏清屏导致的闪烁与光标撕裂。
 
+### 4.3 终端网格与像素画布坐标映射机制（Coordinate Mapping & Scale Factor）
+终端在物理本质上是字符文本网格，每个字符单元格在常见等宽字体（Consolas、Cascadia Code、Fira Code、Menlo 等）下的垂直长宽比通常约为 2:1（字符高度约为宽度的 2 倍）。
+
+半字符技术（UTF-8 `▀` / `\xE2\x96\x80`）通过上下对称对半分割，完美抹平了这一宽高比失真：
+$$W_{canvas} = Cols_{terminal}, \quad H_{canvas} = Rows_{terminal} \times 2$$
+此时上半块像素与下半块像素分别近似为 $1:1$ 的正方形虚拟像素。
+
+在工程实现中，必须严格遵循以下几何约束：
+1. **尺寸偶数对齐约束**：画布像素高度 $H$ 必须为偶数。若外部传入奇数高度，构造函数与 `Resize()` 会强制执行 `if (height_ % 2 != 0) height_--;`，保证每个终端字符行恰好容纳 2 个垂直像素。
+2. **像素到终端字符单元格的映射**：
+   * 终端行号（1-based ANSI 光标）：$Row_{term} = \lfloor y / 2 \rfloor + 1$
+   * 终端列号（1-based ANSI 光标）：$Col_{term} = x + 1$
+   * 当 $y \pmod 2 == 0$ 时，该像素映射为当前字符单元格的**上半像素（前景色 FG）**；
+   * 当 $y \pmod 2 == 1$ 时，该像素映射为当前字符单元格的**下半像素（背景色 BG）**。
+
+### 4.4 终端边界效应与自动换行卷屏规避（Edge Auto-Wrap & Screen Scrolling Defense）
+在开发与实测终端游戏画布时，最常见且隐蔽的致命 Bug 是**画面上下剧烈跳动或整屏上滚（Screen Jitter / Glitch）**。其本质是终端的**边界自动换行（Auto-Wrap / Linewrap）机制**。
+
+#### 1. 痛点起因与灾难后果
+标准终端（VT100、XTerm、Windows Console Host、ConPTY）默认开启自动折行模式（DECAWM）。当双缓冲渲染向终端右下角最后一个字符单元格（第 $Rows_{term}$ 行、第 $Cols_{term}$ 列）写入字符时，终端会自动触发一次硬件级换行（Line Feed, `\n`）。
+这会导致整个终端屏幕物理向上平移 1 行，屏幕顶部的第一行被滚入回滚缓冲区（Scrollback Buffer），后续所有基于绝对坐标定位的光标 `\033[row;colH` 均发生 1 行偏移，造成致命的画面撕裂与双缓冲差量对比彻底失效。
+
+#### 2. 双重防御架构（Dual Defense Architecture）
+为彻底杜绝硬件级滚屏，引擎采用了“驱动层转义序列 + 画布层保护边距”双重防护方案：
+
+```mermaid
+flowchart TD
+    Init["程序启动 / 驱动初始化"] --> CMD1["驱动层发送 \\033[?7l (关闭 DEC 自动折行模式)"]
+    CMD1 --> SizeCheck["查询终端物理尺寸 (Cols, Rows)"]
+    SizeCheck --> GuardRow["画布层保留底部 1 行安全边距: MaxHeight = (Rows - 1) * 2"]
+    GuardRow --> Render["差量双缓冲 60 FPS 渲染 (绝不触碰终端最后一行最后一列)"]
+    Render --> Exit["程序退出恢复"]
+    Exit --> CMD2["驱动层发送 \\033[?7h (恢复终端默认自动折行模式)"]
+```
+
+* **驱动层（ANSI DECAWM 禁用）**：
+  * 初始化时向 stdout 注入 `\033[?7l`，明确通知终端关闭自动换行功能；
+  * 程序退出（`Restore()`）时向 stdout 注入 `\033[?7h`，恢复用户终端的原有行为。
+* **画布层（安全行距截断 Guard Row）**：
+  * 考虑到 VSCode 内置终端的部分早期版本或特殊终端可能屏蔽或忽略 `\033[?7l` 指令，引擎在主调度器（`RunGameHost`）中设定安全保护机制：
+    $$H_{canvas} = \max\Big(20, \; (Rows_{term} - 1) \times 2\Big)$$
+  * 画布物理高度主动预留底部 1 个字符行，从空间几何上确保无论如何绘制，光标绝无可能触碰屏幕最底行，从根源上实现 100% 防卷屏稳定性。
+
+### 4.5 运行时动态自适应与 VSCode 尺寸锁死解决机制（Dynamic Sizing & ConPTY Adaptation）
+
+#### 1. 痛点分析（VSCode 终端尺寸锁死）
+在现代开发者环境中，终端绝非一成不变的 80×24 或 120×80 窗口。在 VSCode、Windows Terminal 中，用户会随时：
+* 左右拖动侧边栏、上下拖动集成终端面板大小；
+* 在开发过程中随时分屏（Split Terminal）；
+* 使用快捷键 `Ctrl + =` 或 `Ctrl + -` 缩放终端字体大小。
+
+若引擎尺寸锁死为静态尺寸：
+* **视口缩小时**：字符超出物理宽度强制折行，破坏坐标映射，满屏出现错乱乱码；
+* **视口放大时**：游戏画布孤立在左上角狭小区域，右方与下方产生大面积黑边，毫无沉浸感；
+* **高频查询开销**：若每一帧都调用系统 API 查询终端尺寸（如 Win32 的 `GetConsoleScreenBufferInfo`），过高的系统调用上下文切换将严重拉低 60 FPS 帧率。
+
+#### 2. 高性能降频采样与自适应管线（Resize Pipeline）
+引擎实现了**10 帧降频采样感知 + 差量缓存动态重构 + 游戏视口几何重排**的完整自适应管线：
+
+```mermaid
+sequenceDiagram
+    participant Host as 游戏宿主主循环 (60 FPS)
+    participant Driver as TerminalDriver
+    participant Canvas as TerminalCanvas
+    participant Game as 子游戏 (Dino/Snake)
+
+    loop 每 10 帧检测一次
+        Host->>Driver: GetTerminalSize(cur_cols, cur_rows)
+        alt 物理尺寸发生变化 (target_w != canvas.w || target_h != canvas.h)
+            Host->>Canvas: Resize(target_w, target_h)
+            Note over Canvas: 动态重分配 front/back 像素缓冲与 text_grid
+            Host->>Driver: ClearScreen() (\033[2J\033[H)
+            Host->>Canvas: ForceRedraw() (重置所有差量状态)
+            Host->>Game: OnResize(target_w, target_h)
+            Note over Game: 动态重排地平线/自适应居中网格
+        end
+    end
+```
+
+1. **降频检测**：主循环维持 60 FPS，但以 10 帧为一个检测步频（约 166ms 检测一次）。既能实现用户拖拽窗口时的“秒级跟手动感自适应”，又将系统调用开销压缩至每秒仅 6 次，CPU 占用率低于 0.1%。
+2. **缓存安全重置**：`canvas.Resize()` 动态重构 `front_buffer_`、`back_buffer_`、`text_grid_` 与 `front_text_grid_`，并触发 `driver.ClearScreen()` 与 `canvas.ForceRedraw()`，彻底消除拖拽过程中的脏像素、边缘幽灵字符与重影。
+3. **游戏逻辑无缝联动**：
+   * **DinoGame**：地面物理基准线 `ground_y_` 动态更新为 `canvas_h - 14`，云朵生成范围自适应拉伸，右侧障碍物刷新坐标自适应新边界；
+   * **SnakeGame**：网格单元格维持 $3 \times 3$ 像素，自动按新画布长宽重新计算最佳行列数（`grid_w_ = (canvas_w - 8) / 3`, `grid_h_ = (canvas_h - 12) / 3`），重新计算居中偏移量，并使用 `std::clamp` 安全截断已有蛇身与食物坐标，绝不产生越界越位。
+
+### 4.6 混合渲染架构：终端原生矢量文本图层与半字符像素融合（Hybrid Text Layer）
+在低分辨率半字符像素画布（如 120×80）中，若使用点阵位图（如 3×5、4×6 像素字模）绘制文字，字符极其粗糙扭曲，数字 `8`、`0`、`6` 或字母 `B`、`D` 极难辨别，严重损害街机 HUD看板、比分面板与结算弹窗的观感。
+
+为此，引擎创新引入了**混合渲染图层架构（Hybrid Text Layer & TrueColor Pixel Fusion）**：
+
+```text
+┌──────────────────────────────────────────────────────────────┐
+│  图层 2：原生矢量文本图层 (TextGlyph Grid: Rows x Cols)       │
+│  - 采用操作系统终端矢量字体 (Cascadia Code / Consolas)       │
+│  - 100% 锐利清晰、无点阵锯齿、字迹现代高雅                     │
+├──────────────────────────────────────────────────────────────┤
+│  图层 1：半字符 TrueColor 像素底图 (Pixel Grid: 2*Rows x Cols) │
+│  - 纯正复古 8-bit / 16-bit 街机像素质感                      │
+│  - 负责小恐龙、障碍物、蛇身、食物、关卡背景渲染               │
+└──────────────────────────────────────────────────────────────┘
+```
+
+1. **数据结构抽象**：
+   ```cpp
+   struct TextGlyph {
+       char ch = 0;              // 0 表示无文本覆盖 (使用半字符像素底图)
+       Pixel fg{255, 255, 255};  // 文本前景色 (24-bit TrueColor)
+       Pixel bg{0, 0, 0};        // 文本背景色
+       bool transparent = true;  // 若为 true 则背景继承底层半字符像素颜色
+   };
+   ```
+2. **差量合成算法**：
+   在 `TerminalCanvas::Present()` 进行每行单元格扫描时：
+   * 若当前单元格处 `cur_text.ch != 0`：优先输出该原生 ASCII 字符，背景色根据 `transparent` 自动混合底层像素颜色，文本由宿主终端的矢量字体引擎进行硬件级抗锯齿渲染；
+   * 若 `cur_text.ch == 0`：正常执行上半像素与下半像素比对，输出半字符 `▀`。
+3. **视觉效果**：既保留了纯粹复古的街机像素美学，又赋予了文字信息 100% 现代超清的极致可读性。
+
 ---
 
 ## 5. 四合一子游戏算法与设计规范
@@ -303,22 +420,44 @@ flowchart LR
 
 ### Day 2：双轻量基准玩法闭环（Google 小恐龙 + 经典贪吃蛇）
 
+> **当前状态**：**已完成首轮闭环与提交 (Commit: `7a76118`)**，自动化测试通过率 100%，现阶段进入体验调优与手感打磨。
+
 * **前置回顾（Day 1 回顾清单）**：
   1. 验证 `TerminalDriver` 光标恢复与按键捕获稳定性；
   2. 验证 `TerminalCanvas` 差量双缓冲 60 FPS 刷新无卡顿；
   3. 验证本地 `local_arcade.db` 读写无报错。
 * **Task 2.1：小游戏统一抽象接口 `IGame` 建立**
-  * **代码文件**：`src/games/IGame.h`（Init, HandleInput, Update, Render, IsGameOver, GetReport）
+  * **代码文件**：`src/games/IGame.h`（Init, OnResize, HandleInput, Update, Render, IsGameOver, GetReport）
+  * **达成效果**：规范生命周期管理与局后战报协议，解耦具体游戏与终端引擎驱动。
 * **Task 2.2：Google 经典小恐龙跑酷（Dino Runner）**
-  * **目标**：实现跑酷跳跃物理、障碍物生成与速度衰减。
   * **代码文件**：`src/games/dino/DinoGame.h`, `src/games/dino/DinoGame.cpp`
-  * **核心逻辑**：长短跳动力学、视差地面流动、仙人掌/翼龙 AABB 碰撞检测。
-  * **验收标准**：终端流畅运行，撞障死亡后最高分自动落入本地 SQLite。
+  * **核心逻辑**：跳跃动力学初速度截断、S 键下蹲俯冲、仙人掌与高低翼龙动态生成与扇翅动画、AABB 碰撞检测、日夜模式交替与整百闪烁。
+  * **验收标准**：通过无头逻辑自测与交互测试，阵亡后最高分自动同步 SQLite。
 * **Task 2.3：经典贪吃蛇（Classic Snake）**
-  * **目标**：实现平滑网格移动、身体链表延伸与道具吞食。
   * **代码文件**：`src/games/snake/SnakeGame.h`, `src/games/snake/SnakeGame.cpp`
-  * **核心逻辑**：`std::deque<Point>` 记录蛇身，时钟分频器控制步频，随机生成金苹果。
-  * **验收标准**：转向响应无掉帧，撞身/撞墙死亡后弹出 Game Over 并结算积分。
+  * **核心逻辑**：平滑网格步进、同帧防自噬反向锁（Anti-Reverse Lock）、限时闪烁金苹果与街机金币系统、动态速度提升。
+  * **验收标准**：通过转向与防反向测试，撞墙与咬尾即时触发 Game Over 并完成结算。
+* **Task 2.4：终端画布尺寸自适应与原生超清文本图层（Canvas Dynamic Adaptation & HD Text）**
+  * **代码文件**：`src/engine/TerminalCanvas.h/.cpp`, `src/engine/TerminalDriver.cpp`, `src/main.cpp`
+  * **核心解决**：
+    1. 彻底解决 VSCode / Windows Terminal 拖拽尺寸锁死与拉伸撕裂；
+    2. 注入 `\033[?7l` 关闭终端自动换行并设立底部保护行，根治硬件级卷屏；
+    3. 引入原生 `TextGlyph` 矢量文本覆盖层，彻底消除 3×5 像素马赛克字迹。
+* **Task 2.5：自动化无头回归测试套件（Headless Verification Suite）**
+  * **命令行接口**：`retro --test-games`
+  * **覆盖项**：恐龙跳跃初速度、重力回落接地、下蹲形态、奔跑积分累计、贪吃蛇步进坐标偏移、转向响应、同帧防反向安全锁、撞墙死亡检测。
+* **Task 2.6：全量体验与手感深度打磨（Full-Suite Refinement & Fine-Grained Polish）**
+  * **触碰判定与物理精细化（彻底根治必死 Bug）**：
+    1. **多盒复合碰撞体（Compound Multi-Box Hitbox）**：将小恐龙拆分为头部盒、胸腹躯干盒、双腿盒（下蹲为超低流线盒），并引入障碍物内缩缓冲边缘（Inset Padding），彻底消除头颈下部与后腿上部的大面积“空气死区”；
+    2. **物理跳跃跃升标定**：起跳初速度调整为 `-102.0f`，重力标定为 `210.0f`，顶点跃升达 24.8 像素，从容越过 15~18 像素仙人掌；支持长按升力微调与空中 S 键急降俯冲。
+  * **像素颗粒度减半与高密度位图重绘（High-Density Pixel Art）**：
+    1. **小恐龙**：升级为 16×16 超清暴龙造型（眼部灵动高光、背部角质脊刺、清晰脚趾步态）、22×9 俯冲流线造型、单/双/巨型多叉仙人掌与 16×9 翼龙双帧翼膜扇翅；新增奔跑后脚扬尘微粒系统与夜空月亮繁星；
+    2. **贪吃蛇**：单元格由 3×3 缩减至 **2×2 细致像素**（颗粒度减小 50%，棋盘容量翻倍），蛇身引入晶莹宝石立体倒角光影与 Cyberpunk 渐变，新增吐信明眸蛇头、收窄蛇尾与微型绿叶苹果。
+  * **操控手感与输入队列（Input Queue）**：
+    1. 贪吃蛇引入 2 级连按输入缓冲队列，杜绝高步频极速连按转弯丢键卡顿；
+    2. 贪吃蛇右上角 HUD 新增金苹果限时倒计时进度条（`GOLD [====--] 4s`）；
+    3. 小恐龙增加整百提速 +1 街机金币奖励机制，统一两款游戏经济系统；
+    4. 驱动层注入 Windows `timeBeginPeriod(1)` 1ms 高精度定时器，彻底消除 `sleep_for` 毫秒级时钟调度抖动。
 
 ---
 

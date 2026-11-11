@@ -20,7 +20,7 @@ if not exist "%BUILD_DIR%\sqlite3.o" (
 )
 
 echo [INFO] Compiling C++17 Arcade Engine ^& Day 2 Games...
-g++ -std=c++17 -O2 -Isrc -Isrc/engine -Isrc/db -Isrc/games src/main.cpp src/engine/TerminalDriver.cpp src/engine/TerminalCanvas.cpp src/db/LocalDatabase.cpp src/games/dino/DinoGame.cpp src/games/snake/SnakeGame.cpp "%BUILD_DIR%\sqlite3.o" -lkernel32 -luser32 -lshell32 -o "%BUILD_DIR%\retro.exe"
+g++ -std=c++17 -O2 -Isrc -Isrc/engine -Isrc/db -Isrc/games src/main.cpp src/engine/TerminalDriver.cpp src/engine/TerminalCanvas.cpp src/db/LocalDatabase.cpp src/games/dino/DinoGame.cpp src/games/snake/SnakeGame.cpp "%BUILD_DIR%\sqlite3.o" -lkernel32 -luser32 -lshell32 -lwinmm -o "%BUILD_DIR%\retro.exe"
 
 if errorlevel 1 (
     echo [ERROR] C++ Engine compilation failed!

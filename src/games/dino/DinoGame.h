@@ -37,6 +37,21 @@ struct Cloud {
     float speed = 0.0f;
 };
 
+struct DustParticle {
+    float x = 0.0f;
+    float y = 0.0f;
+    float vx = 0.0f;
+    float vy = 0.0f;
+    float life = 0.0f;
+    float max_life = 0.0f;
+};
+
+struct Star {
+    int x = 0;
+    int y = 0;
+    int twinkle_phase = 0;
+};
+
 class DinoGame : public IGame {
 public:
     DinoGame();
@@ -68,18 +83,21 @@ private:
     void DrawObstacle(TerminalCanvas& canvas, const Obstacle& obs, Pixel color);
     void DrawGround(TerminalCanvas& canvas, Pixel color);
     void DrawClouds(TerminalCanvas& canvas, Pixel color);
+    void DrawStarsAndMoon(TerminalCanvas& canvas);
+    void DrawParticles(TerminalCanvas& canvas);
     void DrawHUD(TerminalCanvas& canvas);
 
     int canvas_w_ = 120;
     int canvas_h_ = 80;
     float ground_y_ = 64.0f;
 
-    // Dino 物理属性
+    // Dino 物理属性 (高精标定)
     float dino_x_ = 16.0f;
     float dino_y_ = 0.0f; // 相对地面的垂直高度 (0 为贴地)
     float dino_vy_ = 0.0f;
     DinoState state_ = DinoState::Running;
     bool is_jumping_key_down_ = false;
+    float jump_hold_timer_ = 0.0f;
     float duck_timer_ = 0.0f;
 
     // 动画步频
@@ -87,18 +105,22 @@ private:
     int leg_frame_ = 0;
 
     // 关卡速度与障碍物
-    float current_speed_ = 35.0f; // 像素/秒
+    float current_speed_ = 45.0f; // 像素/秒
     float spawn_cooldown_ = 0.0f;
     std::vector<Obstacle> obstacles_;
     std::vector<Cloud> clouds_;
-    std::vector<int> ground_bumps_;
+    std::vector<Star> stars_;
+    std::vector<DustParticle> particles_;
+    float dust_spawn_timer_ = 0.0f;
 
     // 计分与昼夜模式
     int score_ = 0;
     int high_score_ = 0;
+    int coins_ = 0;
     float score_accumulator_ = 0.0f;
     bool is_night_mode_ = false;
     float flash_score_timer_ = 0.0f; // 满百整百闪烁特效
+    float speed_up_popup_timer_ = 0.0f; // 提速提示
 
     // 运行状态
     bool is_game_over_ = false;

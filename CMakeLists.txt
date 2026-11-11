@@ -31,7 +31,7 @@ target_compile_definitions(retro PRIVATE
 )
 
 if (WIN32)
-    target_link_libraries(retro PRIVATE kernel32 user32 shell32)
+    target_link_libraries(retro PRIVATE kernel32 user32 shell32 winmm)
 else()
     target_link_libraries(retro PRIVATE pthread dl)
 endif()

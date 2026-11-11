@@ -21,12 +21,16 @@ struct GridPoint {
     bool operator==(const GridPoint& o) const {
         return x == o.x && y == o.y;
     }
+    bool operator!=(const GridPoint& o) const {
+        return !(*this == o);
+    }
 };
 
 struct GoldenApple {
     GridPoint pos;
     bool active = false;
-    float timer = 0.0f; // 剩余存活时间 (秒)
+    float timer = 0.0f;     // 剩余存活时间 (秒)
+    float max_timer = 7.0f; // 初始存活时长
 };
 
 class SnakeGame : public IGame {
@@ -58,36 +62,37 @@ private:
     void SpawnGoldenApple();
     void Step();
     bool IsOccupiedBySnake(const GridPoint& pt) const;
+    bool IsOpposite(SnakeDir a, SnakeDir b) const;
 
     void DrawCell(TerminalCanvas& canvas, int gx, int gy, Pixel color, bool rounded = false);
     void DrawSnakeHead(TerminalCanvas& canvas, int gx, int gy, SnakeDir dir, Pixel color);
-    void DrawFood(TerminalCanvas& canvas, int gx, int gy, Pixel color, bool pulse);
+    void DrawSnakeTail(TerminalCanvas& canvas, int gx, int gy, SnakeDir dir, Pixel color);
+    void DrawFood(TerminalCanvas& canvas, int gx, int gy, Pixel color, bool is_golden);
     void DrawHUD(TerminalCanvas& canvas);
 
     int canvas_w_ = 120;
     int canvas_h_ = 80;
 
-    // 棋盘网格参数
-    int cell_size_ = 3; // 每个单元格占据 3x3 像素
-    int grid_w_ = 34;   // 34 x 3 = 102 像素
-    int grid_h_ = 22;   // 22 x 3 = 66 像素
-    int board_ox_ = 9;  // 棋盘在画布中的左偏移
-    int board_oy_ = 11; // 棋盘在画布中的上偏移
+    // 棋盘网格参数 (高精 2x2 像素颗粒度)
+    int cell_size_ = 2; // 每个单元格占据 2x2 像素 (颗粒度减小 50%，美感大幅跃升)
+    int grid_w_ = 54;
+    int grid_h_ = 34;
+    int board_ox_ = 6;  // 棋盘在画布中的左偏移
+    int board_oy_ = 8;  // 棋盘在画布中的上偏移
 
     // 贪吃蛇数据
     std::deque<GridPoint> snake_;
     SnakeDir current_dir_ = SnakeDir::Right;
-    SnakeDir pending_dir_ = SnakeDir::Right;
-    bool dir_locked_in_step_ = false;
+    std::deque<SnakeDir> input_queue_; // 2 级连按输入缓冲队列
 
     // 食物与道具
-    GridPoint food_pos_{10, 10};
+    GridPoint food_pos_{12, 12};
     GoldenApple golden_apple_;
     int foods_eaten_count_ = 0;
 
     // 节拍时钟
     float step_timer_ = 0.0f;
-    float step_interval_ = 0.11f; // 初始步频 110ms
+    float step_interval_ = 0.095f; // 初始步频 95ms
 
     // 计分与统计
     int score_ = 0;
@@ -98,8 +103,9 @@ private:
     bool should_exit_ = false;
     bool is_new_record_ = false;
 
-    // 呼吸动画
+    // 视觉与动画
     float pulse_timer_ = 0.0f;
+    float tongue_timer_ = 0.0f;
 
     std::mt19937 rng_;
 };
