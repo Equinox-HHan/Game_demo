@@ -99,8 +99,9 @@ bool TerminalDriver::Init() {
 
     // 1. Enter Alternate Screen Buffer (saves user's primary terminal & scrollback!)
     // 2. Hide cursor (\033[?25l)
-    // 3. Clear screen and move cursor to home 1,1 (\033[2J\033[H)
-    std::cout << "\033[?1049h\033[?25l\033[2J\033[H" << std::flush;
+    // 3. Disable auto-wrap (\033[?7l) to prevent edge scrolling distortion
+    // 4. Clear screen and move cursor to home 1,1 (\033[2J\033[H)
+    std::cout << "\033[?1049h\033[?25l\033[?7l\033[2J\033[H" << std::flush;
 
     return true;
 }
@@ -111,8 +112,9 @@ void TerminalDriver::Restore() {
     // 1. Reset text attributes & colors
     // 2. Clear alternate screen
     // 3. Show cursor
-    // 4. Switch back to Primary Screen Buffer (restores previous terminal view 100% cleanly!)
-    std::cout << "\033[0m\033[2J\033[H\033[?25h\033[?1049l" << std::flush;
+    // 4. Re-enable auto-wrap (\033[?7h)
+    // 5. Switch back to Primary Screen Buffer (restores previous terminal view 100% cleanly!)
+    std::cout << "\033[0m\033[2J\033[H\033[?25h\033[?7h\033[?1049l" << std::flush;
 
 #if defined(_WIN32) || defined(_WIN64)
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);

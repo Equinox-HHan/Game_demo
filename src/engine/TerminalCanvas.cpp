@@ -7,75 +7,6 @@
 
 namespace retro {
 
-namespace {
-
-// 3x5 compact bitmap font for characters
-// Each character is represented by 5 rows, each row has 3 bits (bits 2..0)
-struct Glyph {
-    char c;
-    uint8_t rows[5];
-};
-
-const Glyph FONT_MAP[] = {
-    {'0', {0b111, 0b101, 0b101, 0b101, 0b111}},
-    {'1', {0b010, 0b110, 0b010, 0b010, 0b111}},
-    {'2', {0b111, 0b001, 0b111, 0b100, 0b111}},
-    {'3', {0b111, 0b001, 0b111, 0b001, 0b111}},
-    {'4', {0b101, 0b101, 0b111, 0b001, 0b001}},
-    {'5', {0b111, 0b100, 0b111, 0b001, 0b111}},
-    {'6', {0b111, 0b100, 0b111, 0b101, 0b111}},
-    {'7', {0b111, 0b001, 0b010, 0b010, 0b010}},
-    {'8', {0b111, 0b101, 0b111, 0b101, 0b111}},
-    {'9', {0b111, 0b101, 0b111, 0b001, 0b111}},
-    {'A', {0b010, 0b101, 0b111, 0b101, 0b101}},
-    {'B', {0b110, 0b101, 0b110, 0b101, 0b110}},
-    {'C', {0b011, 0b100, 0b100, 0b100, 0b011}},
-    {'D', {0b110, 0b101, 0b101, 0b101, 0b110}},
-    {'E', {0b111, 0b100, 0b110, 0b100, 0b111}},
-    {'F', {0b111, 0b100, 0b110, 0b100, 0b100}},
-    {'G', {0b011, 0b100, 0b101, 0b101, 0b011}},
-    {'H', {0b101, 0b101, 0b111, 0b101, 0b101}},
-    {'I', {0b111, 0b010, 0b010, 0b010, 0b111}},
-    {'J', {0b001, 0b001, 0b001, 0b101, 0b010}},
-    {'K', {0b101, 0b110, 0b100, 0b110, 0b101}},
-    {'L', {0b100, 0b100, 0b100, 0b100, 0b111}},
-    {'M', {0b101, 0b111, 0b101, 0b101, 0b101}},
-    {'N', {0b110, 0b101, 0b101, 0b101, 0b101}},
-    {'O', {0b010, 0b101, 0b101, 0b101, 0b010}},
-    {'P', {0b110, 0b101, 0b110, 0b100, 0b100}},
-    {'Q', {0b010, 0b101, 0b101, 0b110, 0b011}},
-    {'R', {0b110, 0b101, 0b110, 0b101, 0b101}},
-    {'S', {0b011, 0b100, 0b010, 0b001, 0b110}},
-    {'T', {0b111, 0b010, 0b010, 0b010, 0b010}},
-    {'U', {0b101, 0b101, 0b101, 0b101, 0b111}},
-    {'V', {0b101, 0b101, 0b101, 0b101, 0b010}},
-    {'W', {0b101, 0b101, 0b101, 0b111, 0b101}},
-    {'X', {0b101, 0b101, 0b010, 0b101, 0b101}},
-    {'Y', {0b101, 0b101, 0b010, 0b010, 0b010}},
-    {'Z', {0b111, 0b001, 0b010, 0b100, 0b111}},
-    {':', {0b000, 0b010, 0b000, 0b010, 0b000}},
-    {'-', {0b000, 0b000, 0b111, 0b000, 0b000}},
-    {'+', {0b000, 0b010, 0b111, 0b010, 0b000}},
-    {'!', {0b010, 0b010, 0b010, 0b000, 0b010}},
-    {'?', {0b110, 0b001, 0b010, 0b000, 0b010}},
-    {'.', {0b000, 0b000, 0b000, 0b000, 0b010}},
-    {'/', {0b001, 0b001, 0b010, 0b100, 0b100}},
-    {'#', {0b010, 0b111, 0b010, 0b111, 0b010}},
-    {'%', {0b101, 0b001, 0b010, 0b100, 0b101}},
-    {'x', {0b101, 0b101, 0b010, 0b101, 0b101}},
-    {'X', {0b101, 0b101, 0b010, 0b101, 0b101}}
-};
-
-const uint8_t* GetGlyphRows(char c) {
-    char upper = (char)std::toupper((unsigned char)c);
-    for (const auto& g : FONT_MAP) {
-        if (g.c == upper) return g.rows;
-    }
-    return nullptr;
-}
-
-} // namespace
-
 TerminalCanvas::TerminalCanvas(int width, int height)
     : width_(width), height_(height) {
     if (height_ % 2 != 0) height_--;
@@ -85,6 +16,10 @@ TerminalCanvas::TerminalCanvas(int width, int height)
     front_buffer_.assign(width_ * height_, colors::Black);
     back_buffer_.assign(width_ * height_, colors::Black);
     front_buffer_valid_.assign(width_ * height_, false);
+
+    text_grid_.assign((height_ / 2) * width_, TextGlyph{});
+    front_text_grid_.assign((height_ / 2) * width_, TextGlyph{});
+
     output_buffer_.reserve(65536);
 }
 
@@ -100,11 +35,16 @@ void TerminalCanvas::Resize(int width, int height) {
     front_buffer_.assign(width_ * height_, colors::Black);
     back_buffer_.assign(width_ * height_, colors::Black);
     front_buffer_valid_.assign(width_ * height_, false);
+
+    text_grid_.assign((height_ / 2) * width_, TextGlyph{});
+    front_text_grid_.assign((height_ / 2) * width_, TextGlyph{});
+
     force_redraw_ = true;
 }
 
 void TerminalCanvas::Clear(Pixel color) {
     std::fill(back_buffer_.begin(), back_buffer_.end(), color);
+    std::fill(text_grid_.begin(), text_grid_.end(), TextGlyph{});
 }
 
 void TerminalCanvas::SetPixel(int x, int y, Pixel color) {
@@ -211,33 +151,24 @@ void TerminalCanvas::FillCircle(int xc, int yc, int r, Pixel color) {
     }
 }
 
-void TerminalCanvas::DrawChar(int x, int y, char c, Pixel color) {
-    const uint8_t* rows = GetGlyphRows(c);
-    if (!rows) return;
-
-    for (int r = 0; r < 5; ++r) {
-        uint8_t row_bits = rows[r];
-        if (row_bits & 0b100) SetPixel(x + 0, y + r, color);
-        if (row_bits & 0b010) SetPixel(x + 1, y + r, color);
-        if (row_bits & 0b001) SetPixel(x + 2, y + r, color);
+void TerminalCanvas::DrawTextRow(int col, int term_row, const std::string& text, Pixel fg, Pixel bg, bool transparent_bg) {
+    int cur_col = col;
+    int max_rows = height_ / 2;
+    for (char c : text) {
+        if (c == '\n') {
+            cur_col = col;
+            term_row++;
+            continue;
+        }
+        if (cur_col >= 0 && cur_col < width_ && term_row >= 0 && term_row < max_rows) {
+            text_grid_[term_row * width_ + cur_col] = TextGlyph{c, fg, bg, transparent_bg};
+        }
+        cur_col++;
     }
 }
 
-void TerminalCanvas::DrawText(int x, int y, const std::string& text, Pixel color) {
-    int cur_x = x;
-    for (char c : text) {
-        if (c == '\n') {
-            cur_x = x;
-            y += 6;
-            continue;
-        }
-        if (c == ' ') {
-            cur_x += 4;
-            continue;
-        }
-        DrawChar(cur_x, y, c, color);
-        cur_x += 4;
-    }
+void TerminalCanvas::DrawText(int x, int y, const std::string& text, Pixel color, bool transparent_bg) {
+    DrawTextRow(x, y / 2, text, color, colors::Black, transparent_bg);
 }
 
 void TerminalCanvas::ForceRedraw() {
@@ -261,25 +192,30 @@ void TerminalCanvas::Present() {
         int y_bottom = y_top + 1;
         int top_row_offset = y_top * width_;
         int bottom_row_offset = y_bottom * width_;
+        int text_row_offset = r * width_;
 
         for (int c = 0; c < term_cols; ++c) {
             Pixel cur_top = back_buffer_[top_row_offset + c];
             Pixel cur_bottom = back_buffer_[bottom_row_offset + c];
+            TextGlyph cur_text = text_grid_[text_row_offset + c];
 
             bool top_valid = front_buffer_valid_[top_row_offset + c];
             bool bottom_valid = front_buffer_valid_[bottom_row_offset + c];
 
             Pixel prev_top = front_buffer_[top_row_offset + c];
             Pixel prev_bottom = front_buffer_[bottom_row_offset + c];
+            TextGlyph prev_text = front_text_grid_[text_row_offset + c];
 
             bool needs_update = force_redraw_ || !top_valid || !bottom_valid ||
-                                cur_top != prev_top || cur_bottom != prev_bottom;
+                                cur_text != prev_text ||
+                                (cur_text.ch == 0 && (cur_top != prev_top || cur_bottom != prev_bottom)) ||
+                                (cur_text.ch != 0 && cur_text.transparent && (cur_top != prev_top));
 
             if (needs_update) {
                 int target_row = r + 1;
                 int target_col = c + 1;
 
-                // Move cursor if not contiguous
+                // 移动光标
                 if (cursor_row != target_row || cursor_col != target_col) {
                     output_buffer_ += "\033[";
                     output_buffer_ += std::to_string(target_row);
@@ -290,41 +226,72 @@ void TerminalCanvas::Present() {
                     cursor_col = target_col;
                 }
 
-                // Update Foreground (top pixel)
-                if (cur_top.r != last_fg_r || cur_top.g != last_fg_g || cur_top.b != last_fg_b) {
-                    output_buffer_ += "\033[38;2;";
-                    output_buffer_ += std::to_string(cur_top.r);
-                    output_buffer_ += ";";
-                    output_buffer_ += std::to_string(cur_top.g);
-                    output_buffer_ += ";";
-                    output_buffer_ += std::to_string(cur_top.b);
-                    output_buffer_ += "m";
-                    last_fg_r = cur_top.r;
-                    last_fg_g = cur_top.g;
-                    last_fg_b = cur_top.b;
-                }
+                if (cur_text.ch != 0) {
+                    // 原生超清矢量文本渲染
+                    if (cur_text.fg.r != last_fg_r || cur_text.fg.g != last_fg_g || cur_text.fg.b != last_fg_b) {
+                        output_buffer_ += "\033[38;2;";
+                        output_buffer_ += std::to_string(cur_text.fg.r);
+                        output_buffer_ += ";";
+                        output_buffer_ += std::to_string(cur_text.fg.g);
+                        output_buffer_ += ";";
+                        output_buffer_ += std::to_string(cur_text.fg.b);
+                        output_buffer_ += "m";
+                        last_fg_r = cur_text.fg.r;
+                        last_fg_g = cur_text.fg.g;
+                        last_fg_b = cur_text.fg.b;
+                    }
 
-                // Update Background (bottom pixel)
-                if (cur_bottom.r != last_bg_r || cur_bottom.g != last_bg_g || cur_bottom.b != last_bg_b) {
-                    output_buffer_ += "\033[48;2;";
-                    output_buffer_ += std::to_string(cur_bottom.r);
-                    output_buffer_ += ";";
-                    output_buffer_ += std::to_string(cur_bottom.g);
-                    output_buffer_ += ";";
-                    output_buffer_ += std::to_string(cur_bottom.b);
-                    output_buffer_ += "m";
-                    last_bg_r = cur_bottom.r;
-                    last_bg_g = cur_bottom.g;
-                    last_bg_b = cur_bottom.b;
-                }
+                    Pixel bg_color = cur_text.transparent ? cur_top : cur_text.bg;
+                    if (bg_color.r != last_bg_r || bg_color.g != last_bg_g || bg_color.b != last_bg_b) {
+                        output_buffer_ += "\033[48;2;";
+                        output_buffer_ += std::to_string(bg_color.r);
+                        output_buffer_ += ";";
+                        output_buffer_ += std::to_string(bg_color.g);
+                        output_buffer_ += ";";
+                        output_buffer_ += std::to_string(bg_color.b);
+                        output_buffer_ += "m";
+                        last_bg_r = bg_color.r;
+                        last_bg_g = bg_color.g;
+                        last_bg_b = bg_color.b;
+                    }
 
-                // Half block character: UTF-8 ▀
-                output_buffer_ += "\xE2\x96\x80";
+                    output_buffer_ += cur_text.ch;
+                } else {
+                    // 半字符 TrueColor 像素渲染 (▀)
+                    if (cur_top.r != last_fg_r || cur_top.g != last_fg_g || cur_top.b != last_fg_b) {
+                        output_buffer_ += "\033[38;2;";
+                        output_buffer_ += std::to_string(cur_top.r);
+                        output_buffer_ += ";";
+                        output_buffer_ += std::to_string(cur_top.g);
+                        output_buffer_ += ";";
+                        output_buffer_ += std::to_string(cur_top.b);
+                        output_buffer_ += "m";
+                        last_fg_r = cur_top.r;
+                        last_fg_g = cur_top.g;
+                        last_fg_b = cur_top.b;
+                    }
+
+                    if (cur_bottom.r != last_bg_r || cur_bottom.g != last_bg_g || cur_bottom.b != last_bg_b) {
+                        output_buffer_ += "\033[48;2;";
+                        output_buffer_ += std::to_string(cur_bottom.r);
+                        output_buffer_ += ";";
+                        output_buffer_ += std::to_string(cur_bottom.g);
+                        output_buffer_ += ";";
+                        output_buffer_ += std::to_string(cur_bottom.b);
+                        output_buffer_ += "m";
+                        last_bg_r = cur_bottom.r;
+                        last_bg_g = cur_bottom.g;
+                        last_bg_b = cur_bottom.b;
+                    }
+
+                    output_buffer_ += "\xE2\x96\x80";
+                }
 
                 cursor_col++;
 
                 front_buffer_[top_row_offset + c] = cur_top;
                 front_buffer_[bottom_row_offset + c] = cur_bottom;
+                front_text_grid_[text_row_offset + c] = cur_text;
                 front_buffer_valid_[top_row_offset + c] = true;
                 front_buffer_valid_[bottom_row_offset + c] = true;
             }
@@ -332,7 +299,7 @@ void TerminalCanvas::Present() {
     }
 
     if (!output_buffer_.empty()) {
-        output_buffer_ += "\033[0m"; // Reset styles to prevent bleeding
+        output_buffer_ += "\033[0m";
         std::fwrite(output_buffer_.data(), 1, output_buffer_.size(), stdout);
         std::fflush(stdout);
     }

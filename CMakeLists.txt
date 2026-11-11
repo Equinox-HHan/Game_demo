@@ -9,6 +9,7 @@ include_directories(
     src
     src/engine
     src/db
+    src/games
 )
 
 set(SOURCES
@@ -17,6 +18,8 @@ set(SOURCES
     src/engine/TerminalCanvas.cpp
     src/db/LocalDatabase.cpp
     src/db/sqlite3.c
+    src/games/dino/DinoGame.cpp
+    src/games/snake/SnakeGame.cpp
 )
 
 add_executable(retro ${SOURCES})

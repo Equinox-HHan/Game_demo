@@ -2,6 +2,9 @@
 #include "engine/TerminalCanvas.h"
 #include "engine/Color.h"
 #include "db/LocalDatabase.h"
+#include "games/IGame.h"
+#include "games/dino/DinoGame.h"
+#include "games/snake/SnakeGame.h"
 
 #include <iostream>
 #include <chrono>
@@ -10,13 +13,18 @@
 #include <vector>
 #include <string>
 #include <algorithm>
+#include <memory>
 
 using namespace retro;
 
+// Day 1 数据库自动化自测
 void RunDatabaseSelfTest() {
     std::cout << "========================================" << std::endl;
     std::cout << "[Day 1] Running LocalDatabase Self-Test..." << std::endl;
     std::cout << "========================================" << std::endl;
+
+    // 清理旧的测试数据库，保证测试幂等可重复执行
+    std::remove("test_arcade.db");
 
     LocalDatabase& db = LocalDatabase::Instance();
     bool opened = db.Open("test_arcade.db");
@@ -79,6 +87,7 @@ void RunDatabaseSelfTest() {
     std::cout << "========================================" << std::endl;
 }
 
+// Day 1 渲染基准测试
 void RunRenderSelfTest(int frame_count = 180, int width = 120, int height = 80) {
     TerminalDriver& driver = TerminalDriver::Instance();
     if (!driver.Init()) {
@@ -100,18 +109,14 @@ void RunRenderSelfTest(int frame_count = 180, int width = 120, int height = 80) 
         auto frame_start = std::chrono::steady_clock::now();
 
         canvas.Clear(colors::Black);
-
-        // Draw border
         canvas.DrawRect(0, 0, canvas.GetWidth(), canvas.GetHeight(), colors::DarkGray);
         canvas.DrawRect(2, 2, canvas.GetWidth() - 4, canvas.GetHeight() - 4, colors::CyberCyan);
 
-        // Update ball physics
         ball_x += vx;
         ball_y += vy;
         if (ball_x <= 6 || ball_x >= canvas.GetWidth() - 7) vx = -vx;
         if (ball_y <= 6 || ball_y >= canvas.GetHeight() - 7) vy = -vy;
 
-        // Draw bouncy colorful ball
         uint8_t r = static_cast<uint8_t>((std::sin(frame * 0.05f) + 1.0f) * 127.0f);
         uint8_t g = static_cast<uint8_t>((std::cos(frame * 0.07f) + 1.0f) * 127.0f);
         uint8_t b = static_cast<uint8_t>((std::sin(frame * 0.03f + 1.5f) + 1.0f) * 127.0f);
@@ -120,7 +125,6 @@ void RunRenderSelfTest(int frame_count = 180, int width = 120, int height = 80) 
         canvas.FillCircle(static_cast<int>(ball_x), static_cast<int>(ball_y), 4, ball_color);
         canvas.DrawCircle(static_cast<int>(ball_x), static_cast<int>(ball_y), 5, colors::White);
 
-        // Draw HUD Text
         canvas.DrawText(5, 5, "DAY 1 RENDER ENGINE 60 FPS TEST", colors::RetroGreen);
         canvas.DrawText(5, 13, "FRAME: " + std::to_string(frame) + "/" + std::to_string(frame_count), colors::LightGray);
         canvas.DrawText(5, 21, "CANVAS: " + std::to_string(canvas.GetWidth()) + "x" + std::to_string(canvas.GetHeight()), colors::AmberYellow);
@@ -144,6 +148,213 @@ void RunRenderSelfTest(int frame_count = 180, int width = 120, int height = 80) 
               << ", Time: " << total_time.count() << "ms, Avg FPS: " << avg_fps << std::endl;
 }
 
+// Day 2 小游戏自动化无头逻辑自测
+void RunGamesSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[Day 2] Running IGame Suite Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Open("test_arcade.db");
+
+    // 1. Google Dino Runner 无头逻辑自测
+    std::cout << "[TEST] 1. DinoGame Dynamics & Collision..." << std::endl;
+    {
+        DinoGame dino;
+        dino.Init(120, 80);
+
+        if (dino.GetDinoState() != DinoState::Running || dino.GetDinoY() != 0.0f) {
+            std::cerr << "[FAIL] Dino did not start in grounded running state!" << std::endl;
+            std::exit(1);
+        }
+
+        // 测试起跳动力学
+        dino.SimulateJump();
+        dino.Update(0.016f); // 1 帧
+        if (dino.GetDinoY() <= 0.0f || dino.GetDinoState() != DinoState::Jumping) {
+            std::cerr << "[FAIL] Dino jump physics did not elevate Y coordinate! Y=" << dino.GetDinoY() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Dino jump impulse verified (elevated Y=" << dino.GetDinoY() << ")" << std::endl;
+
+        // 测试重力回落
+        for (int i = 0; i < 90; ++i) {
+            dino.Update(0.016f);
+        }
+        if (dino.GetDinoY() != 0.0f || dino.GetDinoState() != DinoState::Running) {
+            std::cerr << "[FAIL] Dino did not land correctly after jump! Y=" << dino.GetDinoY() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Dino gravity landing verified (grounded Y=0)" << std::endl;
+
+        // 测试下蹲俯冲状态
+        dino.SimulateDuck();
+        if (dino.GetDinoState() != DinoState::Ducking) {
+            std::cerr << "[FAIL] Dino did not enter ducking state!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Dino ducking posture verified" << std::endl;
+
+        // 测试长跑计分
+        for (int i = 0; i < 200; ++i) {
+            dino.Update(0.016f);
+        }
+        if (dino.GetScore() <= 0) {
+            std::cerr << "[FAIL] Dino score did not accumulate during run!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Dino score accumulation verified (Score=" << dino.GetScore() << ")" << std::endl;
+
+        // 测试重置
+        dino.Reset();
+        if (dino.GetScore() != 0 || dino.GetDinoY() != 0.0f) {
+            std::cerr << "[FAIL] Dino Reset failed!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Dino Reset state clean" << std::endl;
+    }
+
+    // 2. Classic Snake 无头逻辑自测
+    std::cout << "[TEST] 2. SnakeGame Grid & Movement..." << std::endl;
+    {
+        SnakeGame snake;
+        snake.Init(120, 80);
+
+        if (snake.GetSnakeLength() != 4) {
+            std::cerr << "[FAIL] Snake initial length should be 4, got: " << snake.GetSnakeLength() << std::endl;
+            std::exit(1);
+        }
+        GridPoint init_head = snake.GetHeadPos();
+
+        // 测试向右步进
+        snake.ForceStep();
+        GridPoint next_head = snake.GetHeadPos();
+        if (next_head.x != init_head.x + 1 || next_head.y != init_head.y) {
+            std::cerr << "[FAIL] Snake step right failed! Expected x=" << init_head.x + 1 << ", got x=" << next_head.x << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Snake step forward verified (from x=" << init_head.x << " to x=" << next_head.x << ")" << std::endl;
+
+        // 测试下转
+        snake.SimulateDirection(SnakeDir::Down);
+        snake.ForceStep();
+        GridPoint down_head = snake.GetHeadPos();
+        if (down_head.y != next_head.y + 1) {
+            std::cerr << "[FAIL] Snake step down failed! Expected y=" << next_head.y + 1 << ", got y=" << down_head.y << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Snake turning down verified (y=" << down_head.y << ")" << std::endl;
+
+        // 测试反向锁 (向下运动时按向上应被忽略)
+        snake.SimulateDirection(SnakeDir::Up);
+        snake.ForceStep();
+        GridPoint anti_head = snake.GetHeadPos();
+        if (anti_head.y <= down_head.y) {
+            std::cerr << "[FAIL] Snake reversed into itself! Direction lock failed!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Snake anti-reverse safety lock verified" << std::endl;
+
+        // 测试撞墙死亡
+        for (int i = 0; i < 40; ++i) {
+            snake.ForceStep();
+            if (snake.IsGameOver()) break;
+        }
+        if (!snake.IsGameOver()) {
+            std::cerr << "[FAIL] Snake failed to trigger GameOver on wall collision!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Snake wall collision & GameOver verified" << std::endl;
+    }
+
+    std::cout << "----------------------------------------" << std::endl;
+    std::cout << "[SUCCESS] ALL Day 2 Game Tests Passed 100%!" << std::endl;
+    std::cout << "========================================" << std::endl;
+}
+
+// 统一小游戏 60 FPS 宿主驱动器
+void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0) {
+    if (!game) return;
+
+    TerminalDriver& driver = TerminalDriver::Instance();
+    if (!driver.Init()) {
+        std::cerr << "Failed to initialize terminal VT100 driver!" << std::endl;
+        return;
+    }
+
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Open(); // 开启默认用户数据库
+
+    int term_cols = 120, term_rows = 40;
+    driver.GetTerminalSize(term_cols, term_rows);
+
+    // 默认自适应当前终端窗口尺寸，底部保留 1 行终端保护边距防止自动滚动
+    int canvas_w = custom_w > 0 ? custom_w : term_cols;
+    int canvas_h = custom_h > 0 ? custom_h : std::max(20, (term_rows - 1) * 2);
+
+    TerminalCanvas canvas(canvas_w, canvas_h);
+    driver.ClearScreen();
+    canvas.ForceRedraw();
+
+    game->Init(canvas_w, canvas_h);
+
+    auto last_frame_time = std::chrono::steady_clock::now();
+    int frame_counter = 0;
+
+    while (!game->ShouldExit()) {
+        auto frame_start = std::chrono::steady_clock::now();
+        std::chrono::duration<float> delta = frame_start - last_frame_time;
+        last_frame_time = frame_start;
+        float dt = delta.count();
+
+        // 1. 动态自适应：每 10 帧检测一次终端尺寸 (针对 VSCode 拖拽/缩放终端面板秒级自适应)
+        frame_counter++;
+        if (custom_w == 0 && custom_h == 0 && (frame_counter % 10 == 0)) {
+            int cur_cols = 0, cur_rows = 0;
+            if (driver.GetTerminalSize(cur_cols, cur_rows)) {
+                int target_w = cur_cols;
+                int target_h = std::max(20, (cur_rows - 1) * 2);
+                if (target_w != canvas.GetWidth() || target_h != canvas.GetHeight()) {
+                    canvas.Resize(target_w, target_h);
+                    driver.ClearScreen();
+                    canvas.ForceRedraw();
+                    game->OnResize(target_w, target_h);
+                }
+            }
+        }
+
+        // 2. 轮询并分发输入
+        KeyCode key = driver.PollKey();
+        while (key != KeyCode::None) {
+            game->HandleInput(key);
+            if (game->ShouldExit()) break;
+            key = driver.PollKey();
+        }
+        if (game->ShouldExit()) break;
+
+        // 3. 状态与物理更新
+        game->Update(dt);
+
+        // 4. 画面渲染
+        game->Render(canvas);
+
+        // 5. 双缓冲差量刷新
+        canvas.Present();
+
+        // 6. 60 FPS 帧率稳定锁定 (16.6ms)
+        auto frame_end = std::chrono::steady_clock::now();
+        auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(frame_end - frame_start);
+        int sleep_us = 16666 - static_cast<int>(elapsed.count());
+        if (sleep_us > 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
+        }
+    }
+
+    driver.Restore();
+    std::cout << "\n[Retro Arcade] Exited " << game->GetGameId() << " cleanly. Screen restored.\n" << std::endl;
+}
+
+// Day 1 弹球 Foundation Demo
 void RunInteractiveDemo(int custom_w = 0, int custom_h = 0, bool auto_resize = true) {
     TerminalDriver& driver = TerminalDriver::Instance();
     if (!driver.Init()) {
@@ -152,21 +363,13 @@ void RunInteractiveDemo(int custom_w = 0, int custom_h = 0, bool auto_resize = t
     }
 
     LocalDatabase& db = LocalDatabase::Instance();
-    db.Open(); // Open default user db
+    db.Open();
 
-    // Determine initial dimensions
-    int term_cols = 120;
-    int term_rows = 40;
+    int term_cols = 120, term_rows = 40;
     driver.GetTerminalSize(term_cols, term_rows);
 
-    int canvas_w = custom_w;
-    int canvas_h = custom_h;
-
-    if (canvas_w <= 0 || canvas_h <= 0) {
-        // Auto-fit terminal: leave 1 row safety margin at bottom to prevent auto-scroll
-        canvas_w = term_cols;
-        canvas_h = std::max(20, (term_rows - 1) * 2);
-    }
+    int canvas_w = custom_w <= 0 ? term_cols : custom_w;
+    int canvas_h = custom_h <= 0 ? std::max(20, (term_rows - 1) * 2) : custom_h;
 
     TerminalCanvas canvas(canvas_w, canvas_h);
     driver.ClearScreen();
@@ -176,8 +379,6 @@ void RunInteractiveDemo(int custom_w = 0, int custom_h = 0, bool auto_resize = t
     float ball_y = canvas_h / 2.0f;
     float vx = 1.5f;
     float vy = 1.0f;
-
-    // Player cursor
     int player_x = canvas_w / 2;
     int player_y = canvas_h / 2;
 
@@ -187,13 +388,12 @@ void RunInteractiveDemo(int custom_w = 0, int custom_h = 0, bool auto_resize = t
     auto last_fps_time = std::chrono::steady_clock::now();
     int frames_since_last_fps = 0;
 
-    std::string notification = "WASD/ARROWS: MOVE | SPACE: BURST | S: SAVE | Q: EXIT";
+    std::string notification = "WASD: MOVE | SPACE: BURST | Q: EXIT";
 
     bool running = true;
     while (running) {
         auto frame_start = std::chrono::steady_clock::now();
 
-        // 1. Process Input
         KeyCode key = driver.PollKey();
         while (key != KeyCode::None) {
             switch (key) {
@@ -222,12 +422,7 @@ void RunInteractiveDemo(int custom_w = 0, int custom_h = 0, bool auto_resize = t
                     vy = -vy * 1.05f;
                     if (std::abs(vx) > 3.0f) vx = (vx > 0 ? 1.5f : -1.5f);
                     if (std::abs(vy) > 2.5f) vy = (vy > 0 ? 1.2f : -1.2f);
-                    notification = "BALL SPEED BURST ACTIVATED!";
-                    break;
-                case KeyCode::KeyR:
-                    test_score += 100;
-                    db.SaveScore("dino", test_score, 1);
-                    notification = "SAVED NEW SCORE: " + std::to_string(test_score);
+                    notification = "BALL BURST ACTIVATED!";
                     break;
                 default:
                     break;
@@ -235,99 +430,37 @@ void RunInteractiveDemo(int custom_w = 0, int custom_h = 0, bool auto_resize = t
             key = driver.PollKey();
         }
 
-        // Check for terminal resize every 15 frames (if auto-sizing is active)
-        if (auto_resize && (frame_counter % 15 == 0)) {
-            int current_cols = 0, current_rows = 0;
-            if (driver.GetTerminalSize(current_cols, current_rows)) {
-                int target_w = current_cols;
-                int target_h = std::max(20, (current_rows - 1) * 2);
-                if (target_w != canvas.GetWidth() || target_h != canvas.GetHeight()) {
-                    canvas.Resize(target_w, target_h);
-                    driver.ClearScreen();
-                    ball_x = std::clamp(ball_x, 6.0f, static_cast<float>(target_w - 7));
-                    ball_y = std::clamp(ball_y, 6.0f, static_cast<float>(target_h - 7));
-                    player_x = std::clamp(player_x, 6, target_w - 7);
-                    player_y = std::clamp(player_y, 6, target_h - 7);
-                    notification = "RESIZED TO: " + std::to_string(target_w) + "x" + std::to_string(target_h);
-                }
-            }
-        }
-
         int cur_w = canvas.GetWidth();
         int cur_h = canvas.GetHeight();
 
-        // 2. Physics & Logic Update
         ball_x += vx;
         ball_y += vy;
+        if (ball_x <= 5.0f || ball_x >= cur_w - 6.0f) vx = -vx;
+        if (ball_y <= 5.0f || ball_y >= cur_h - 6.0f) vy = -vy;
 
-        if (ball_x <= 5.0f) {
-            ball_x = 5.0f;
-            vx = -vx;
-        } else if (ball_x >= cur_w - 6.0f) {
-            ball_x = cur_w - 6.0f;
-            vx = -vx;
-        }
-
-        if (ball_y <= 5.0f) {
-            ball_y = 5.0f;
-            vy = -vy;
-        } else if (ball_y >= cur_h - 6.0f) {
-            ball_y = cur_h - 6.0f;
-            vy = -vy;
-        }
-
-        // 3. Render
         canvas.Clear(colors::Black);
-
-        // Outer Frame
         canvas.DrawRect(0, 0, cur_w, cur_h, colors::DarkGray);
         canvas.DrawRect(1, 1, cur_w - 2, cur_h - 2, colors::RetroGreen);
 
-        // Header Title
-        std::string title = cur_w >= 70 ? "RETRO ARCADE // DAY 1 ENGINE FOUNDATION" : "RETRO ARCADE D1";
-        canvas.DrawText(4, 4, title, colors::CyberCyan);
-
-        // Subheader stats
+        canvas.DrawText(4, 4, "RETRO ARCADE // DAY 1 ENGINE FOUNDATION", colors::CyberCyan);
         canvas.DrawText(4, 11, "FPS: " + std::to_string(static_cast<int>(current_fps)), colors::AmberYellow);
-        canvas.DrawText(25, 11, "CANVAS: " + std::to_string(cur_w) + "x" + std::to_string(cur_h), colors::LightGray);
 
-        if (cur_w >= 85) {
-            canvas.DrawText(cur_w - 32, 11, "HIGH: " + std::to_string(db.GetHighScore("dino")), colors::CoinGold);
-        }
-
-        // Grid lines for retro aesthetic
-        for (int gy = 20; gy < cur_h - 10; gy += 10) {
-            canvas.DrawLine(2, gy, cur_w - 3, gy, Pixel{15, 25, 35});
-        }
-        for (int gx = 10; gx < cur_w - 3; gx += 15) {
-            canvas.DrawLine(gx, 20, gx, cur_h - 10, Pixel{15, 25, 35});
-        }
-
-        // Bouncing Colorful Ball
         uint8_t r = static_cast<uint8_t>((std::sin(frame_counter * 0.04f) + 1.0f) * 127.0f);
         uint8_t g = static_cast<uint8_t>((std::cos(frame_counter * 0.05f) + 1.0f) * 127.0f);
         uint8_t b = static_cast<uint8_t>((std::sin(frame_counter * 0.06f + 2.0f) + 1.0f) * 127.0f);
         canvas.FillCircle(static_cast<int>(ball_x), static_cast<int>(ball_y), 4, Pixel{r, g, b});
         canvas.DrawCircle(static_cast<int>(ball_x), static_cast<int>(ball_y), 5, colors::White);
 
-        // Interactive Player Cursor
         canvas.DrawRect(player_x - 3, player_y - 2, 7, 5, colors::NeonPink);
         canvas.SetPixel(player_x, player_y, colors::White);
 
-        // Bottom Notification Bar
         if (cur_h >= 24) {
             canvas.DrawLine(2, cur_h - 8, cur_w - 3, cur_h - 8, colors::DarkGray);
-            std::string disp_notice = notification;
-            if (cur_w < 65 && disp_notice.size() > 20) {
-                disp_notice = "WASD: MOVE | Q: EXIT";
-            }
-            canvas.DrawText(4, cur_h - 6, disp_notice, colors::RetroGreen);
+            canvas.DrawText(4, cur_h - 6, notification, colors::RetroGreen);
         }
 
-        // Present Delta Buffer to Terminal
         canvas.Present();
 
-        // 4. Frame rate timing & FPS Calculation
         frames_since_last_fps++;
         auto now = std::chrono::steady_clock::now();
         auto fps_dur = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_fps_time).count();
@@ -350,61 +483,64 @@ void RunInteractiveDemo(int custom_w = 0, int custom_h = 0, bool auto_resize = t
     std::cout << "[Retro Arcade] Exited cleanly. Screen restored." << std::endl;
 }
 
+// 终端快捷指引大厅 (针对无参数执行 retro 时)
+void ShowRetroGuide() {
+    std::cout << "\n=======================================================\n";
+    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   (Day 2)\n";
+    std::cout << "=======================================================\n\n";
+    std::cout << "  Direct Game Dispatch:\n";
+    std::cout << "    retro dino            Launch Google Chrome Dino Runner\n";
+    std::cout << "    retro snake           Launch Classic Retro Snake\n";
+    std::cout << "    retro demo            Launch Day 1 Bouncy Ball Engine Demo\n\n";
+    std::cout << "  Automated Verification:\n";
+    std::cout << "    retro --test-games    Run headless automated tests for all games\n";
+    std::cout << "    retro --test-db       Run SQLite3 automated integration tests\n";
+    std::cout << "    retro --test-render   Run 60 FPS delta rendering benchmark\n\n";
+    std::cout << "=======================================================\n";
+}
+
 int main(int argc, char* argv[]) {
     int custom_w = 0;
     int custom_h = 0;
-    bool auto_resize = true;
 
-    for (int i = 1; i < argc; ++i) {
-        std::string arg = argv[i];
-        if (arg == "--test-db") {
-            RunDatabaseSelfTest();
-            return 0;
-        } else if (arg == "--test-render") {
-            int frames = 180;
-            int tw = 120, th = 80;
-            if (i + 1 < argc && argv[i + 1][0] != '-') frames = std::atoi(argv[++i]);
-            if (i + 1 < argc && argv[i + 1][0] != '-') tw = std::atoi(argv[++i]);
-            if (i + 1 < argc && argv[i + 1][0] != '-') th = std::atoi(argv[++i]);
-            RunRenderSelfTest(frames, tw, th);
-            return 0;
-        } else if (arg == "--fixed") {
-            custom_w = 120;
-            custom_h = 80;
-            auto_resize = false;
-        } else if (arg == "-w" || arg == "--width") {
-            if (i + 1 < argc) {
-                custom_w = std::atoi(argv[++i]);
-                auto_resize = false;
-            }
-        } else if (arg == "-h" || arg == "--height") {
-            if (i + 1 < argc) {
-                custom_h = std::atoi(argv[++i]);
-                auto_resize = false;
-            }
-        } else if (arg == "--size") {
-            if (i + 1 < argc) {
-                std::string s = argv[++i];
-                auto pos = s.find('x');
-                if (pos == std::string::npos) pos = s.find('X');
-                if (pos != std::string::npos) {
-                    custom_w = std::atoi(s.substr(0, pos).c_str());
-                    custom_h = std::atoi(s.substr(pos + 1).c_str());
-                    auto_resize = false;
-                }
-            }
-        } else if (arg == "--help") {
-            std::cout << "Retro Arcade - Day 1 Foundation Demo" << std::endl;
-            std::cout << "Usage:" << std::endl;
-            std::cout << "  retro                     Auto-detect terminal size & dynamic adaptation" << std::endl;
-            std::cout << "  retro --fixed             Run in fixed standard 120x80 size" << std::endl;
-            std::cout << "  retro --size 80x50        Run in custom 80x50 size (or -w 80 -h 50)" << std::endl;
-            std::cout << "  retro --test-db           Run SQLite3 database automated tests" << std::endl;
-            std::cout << "  retro --test-render       Run 60 FPS delta rendering benchmark" << std::endl;
-            return 0;
-        }
+    if (argc <= 1) {
+        ShowRetroGuide();
+        return 0;
     }
 
-    RunInteractiveDemo(custom_w, custom_h, auto_resize);
+    std::string command = argv[1];
+
+    if (command == "dino") {
+        RunGameHost(std::make_unique<DinoGame>(), custom_w, custom_h);
+        return 0;
+    } else if (command == "snake") {
+        RunGameHost(std::make_unique<SnakeGame>(), custom_w, custom_h);
+        return 0;
+    } else if (command == "demo") {
+        RunInteractiveDemo(custom_w, custom_h, true);
+        return 0;
+    } else if (command == "--test-games") {
+        RunGamesSelfTest();
+        return 0;
+    } else if (command == "--test-db") {
+        RunDatabaseSelfTest();
+        return 0;
+    } else if (command == "--test-render") {
+        int frames = 180;
+        int tw = 120, th = 80;
+        if (argc > 2 && argv[2][0] != '-') frames = std::atoi(argv[2]);
+        if (argc > 3 && argv[3][0] != '-') tw = std::atoi(argv[3]);
+        if (argc > 4 && argv[4][0] != '-') th = std::atoi(argv[4]);
+        RunRenderSelfTest(frames, tw, th);
+        return 0;
+    } else if (command == "--help" || command == "-h") {
+        ShowRetroGuide();
+        return 0;
+    } else {
+        std::cerr << "Unknown command: " << command << "\n\n";
+        ShowRetroGuide();
+        return 1;
+    }
+
     return 0;
 }

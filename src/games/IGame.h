@@ -1,0 +1,54 @@
+#pragma once
+
+#include "engine/TerminalDriver.h"
+#include "engine/TerminalCanvas.h"
+#include <string>
+
+namespace retro {
+
+// 游戏局后战报与结算数据
+struct GameReport {
+    std::string game_id;
+    int current_score = 0;
+    int high_score = 0;
+    int coins_earned = 0;
+    bool is_new_record = false;
+};
+
+// 所有小游戏必须实现的统一生命周期抽象接口
+class IGame {
+public:
+    virtual ~IGame() = default;
+
+    // 初始化游戏画布尺寸与内部状态
+    virtual void Init(int canvas_w, int canvas_h) = 0;
+
+    // 终端窗口动态缩放时的自适应调整
+    virtual void OnResize(int new_w, int new_h) {
+        Init(new_w, new_h);
+    }
+
+    // 处理键盘输入事件
+    virtual void HandleInput(KeyCode key) = 0;
+
+    // 逻辑帧与物理更新 (dt 为秒数增量)
+    virtual void Update(float dt) = 0;
+
+    // 渲染游戏画面至双缓冲画布
+    virtual void Render(TerminalCanvas& canvas) = 0;
+
+    // 状态查询
+    virtual bool IsGameOver() const = 0;
+    virtual bool ShouldExit() const = 0;
+
+    // 重新开局
+    virtual void Reset() = 0;
+
+    // 获取当前游戏结算数据
+    virtual GameReport GetReport() const = 0;
+
+    // 获取游戏唯一标识符 ("dino", "snake", "tetris", "mario")
+    virtual std::string GetGameId() const = 0;
+};
+
+} // namespace retro
