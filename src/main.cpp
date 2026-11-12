@@ -6,6 +6,7 @@
 #include "games/dino/DinoGame.h"
 #include "games/snake/SnakeGame.h"
 #include "games/tetris/TetrisGame.h"
+#include "games/mario/MarioGame.h"
 
 #include <iostream>
 #include <chrono>
@@ -149,10 +150,10 @@ void RunRenderSelfTest(int frame_count = 180, int width = 120, int height = 80) 
               << ", Time: " << total_time.count() << "ms, Avg FPS: " << avg_fps << std::endl;
 }
 
-// Day 3 小游戏自动化无头逻辑自测 (Dino + Snake + Tetris)
+// Day 4 小游戏自动化无头逻辑自测 (Dino + Snake + Tetris + Mario)
 void RunGamesSelfTest() {
     std::cout << "========================================" << std::endl;
-    std::cout << "[Day 3] Running IGame Suite Self-Test..." << std::endl;
+    std::cout << "[Day 4] Running IGame Suite Self-Test..." << std::endl;
     std::cout << "========================================" << std::endl;
 
     LocalDatabase& db = LocalDatabase::Instance();
@@ -376,8 +377,117 @@ void RunGamesSelfTest() {
         std::cout << "  [PASS] Tetris Reset state clean" << std::endl;
     }
 
+    // 4. Pixel Mario Platformer 无头逻辑与物理自测 (Day 4)
+    std::cout << "[TEST] 4. MarioGame LevelMap & AABB Physics..." << std::endl;
+    {
+        MarioGame mario;
+        mario.Init(120, 80);
+
+        const LevelMap& map = mario.GetLevelMap();
+
+        // 4.1 关卡解析验证 (Task 4.1)
+        if (map.GetCols() < 120 || map.GetRows() < 12) {
+            std::cerr << "[FAIL] Mario LevelMap dimensions invalid: " << map.GetCols() << "x" << map.GetRows() << std::endl;
+            std::exit(1);
+        }
+        if (!map.IsSolid(0, 12) || map.IsSolid(0, 0)) {
+            std::cerr << "[FAIL] Mario LevelMap solid tile logic error!" << std::endl;
+            std::exit(1);
+        }
+        if (map.GetEntitySpawns().empty()) {
+            std::cerr << "[FAIL] Mario LevelMap entity spawns empty!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario LevelMap ASCII parsing verified (" << map.GetCols() << "x" << map.GetRows() 
+                  << ", Entities=" << map.GetEntitySpawns().size() << ")" << std::endl;
+
+        // 4.2 初始接地状态验证
+        mario.Update(0.016f);
+        if (!mario.IsGrounded()) {
+            std::cerr << "[FAIL] Mario should start grounded on terrain! Y=" << mario.GetMarioY() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario grounded terrain placement verified (Y=" << mario.GetMarioY() << ")" << std::endl;
+
+        // 4.3 起跳冲量与可变跳跃曲线 (Task 4.2: 50% 垂直初速度截断)
+        mario.SimulateJump();
+        float vy_full = mario.GetMarioVy();
+        if (vy_full >= 0.0f || mario.IsGrounded()) {
+            std::cerr << "[FAIL] Mario jump impulse failed! Vy=" << vy_full << std::endl;
+            std::exit(1);
+        }
+        mario.SimulateJumpRelease(); // 动态截断
+        float vy_cutoff = mario.GetMarioVy();
+        if (std::abs(vy_cutoff - vy_full * 0.5f) > 0.01f) {
+            std::cerr << "[FAIL] Mario jump cutoff factor 50% failed! vy_cutoff=" << vy_cutoff 
+                      << ", expected=" << vy_full * 0.5f << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario variable jump cutoff (50% damping) verified (vy=" << vy_cutoff << ")" << std::endl;
+
+        // 模拟重力下落与落地回弹
+        for (int i = 0; i < 90; ++i) mario.Update(0.016f);
+        if (!mario.IsGrounded() || mario.GetMarioVy() != 0.0f) {
+            std::cerr << "[FAIL] Mario did not land stably after jump! Grounded=" << mario.IsGrounded() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario gravity trajectory & landing verified" << std::endl;
+
+        // 4.4 水平走动与固体撞墙阻隔 (X 轴分离轴判定)
+        // 将马里奥放置在水管左侧 (地图中 col 29 为第一根水管，kTileSize=6，pipe Left = 29*6 = 174)
+        mario.ForceSetPosition(166.0f, 65.0f); // 距离水管 8 像素
+        for (int i = 0; i < 30; ++i) {
+            mario.SimulateMove(1.0f); // 向右跑
+            mario.Update(0.016f);
+        }
+        // 马里奥宽度为 5，水管左边界为 174，因此马里奥右边缘必须 <= 174，X 必须 <= 169
+        if (mario.GetMarioX() > 169.1f) {
+            std::cerr << "[FAIL] Mario clipped through solid pipe wall! X=" << mario.GetMarioX() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario horizontal wall collision & clamping verified (X=" << mario.GetMarioX() << ")" << std::endl;
+
+        // 4.5 摄像机单向向右平滑推进与禁止逆行 (Task 4.3)
+        float init_cam = mario.GetCameraX();
+        mario.ForceSetPosition(260.0f, 65.0f);
+        mario.Update(0.016f);
+        float new_cam = mario.GetCameraX();
+        if (new_cam <= init_cam) {
+            std::cerr << "[FAIL] Camera did not scroll right following Mario! cam=" << new_cam << std::endl;
+            std::exit(1);
+        }
+        // 测试逆行截断：向左移动至摄像机左边缘外，马里奥应被硬性阻挡在 camera_x
+        mario.ForceSetPosition(new_cam - 10.0f, 65.0f);
+        mario.Update(0.016f);
+        if (mario.GetMarioX() < new_cam) {
+            std::cerr << "[FAIL] Mario breached camera left boundary! MarioX=" << mario.GetMarioX() 
+                      << ", CameraX=" << new_cam << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario single-direction camera push & left-boundary clamp verified (CamX=" << new_cam << ")" << std::endl;
+
+        // 4.6 问号砖顶击与金币奖励判定
+        mario.ForceSetPosition(90.0f, 43.0f);
+        int coins_before = mario.GetCoins();
+        mario.SimulateJump();
+        mario.Update(0.016f); // 向上冲顶
+        if (mario.GetCoins() <= coins_before || mario.GetScore() <= 0) {
+            std::cerr << "[FAIL] Question box hit did not grant coin or score!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Question block head bump & coin award verified (Coins=" << mario.GetCoins() << ", Score=" << mario.GetScore() << ")" << std::endl;
+
+        // 4.7 状态复位验证
+        mario.Reset();
+        if (mario.GetScore() != 0 || mario.GetCoins() != 0 || mario.GetCameraX() != 0.0f) {
+            std::cerr << "[FAIL] Mario Reset failed!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario Reset state clean" << std::endl;
+    }
+
     std::cout << "----------------------------------------" << std::endl;
-    std::cout << "[SUCCESS] ALL Day 3 Game Tests Passed 100%!" << std::endl;
+    std::cout << "[SUCCESS] ALL Day 4 Game Tests Passed 100%!" << std::endl;
     std::cout << "========================================" << std::endl;
 }
 
@@ -595,12 +705,13 @@ void RunInteractiveDemo(int custom_w = 0, int custom_h = 0, bool auto_resize = t
 // 终端快捷指引大厅 (针对无参数执行 retro 时)
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   (Day 3)\n";
+    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   (Day 4)\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Direct Game Dispatch:\n";
     std::cout << "    retro dino            Launch Google Chrome Dino Runner\n";
     std::cout << "    retro snake           Launch Classic Retro Snake\n";
     std::cout << "    retro tetris          Launch Classic Retro Tetris\n";
+    std::cout << "    retro mario           Launch Retro Pixel Mario Platformer\n";
     std::cout << "    retro demo            Launch Day 1 Bouncy Ball Engine Demo\n\n";
     std::cout << "  Automated Verification:\n";
     std::cout << "    retro --test-games    Run headless automated tests for all games\n";
@@ -628,6 +739,9 @@ int main(int argc, char* argv[]) {
         return 0;
     } else if (command == "tetris") {
         RunGameHost(std::make_unique<TetrisGame>(), custom_w, custom_h);
+        return 0;
+    } else if (command == "mario") {
+        RunGameHost(std::make_unique<MarioGame>(), custom_w, custom_h);
         return 0;
     } else if (command == "demo") {
         RunInteractiveDemo(custom_w, custom_h, true);

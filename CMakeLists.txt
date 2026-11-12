@@ -21,6 +21,8 @@ set(SOURCES
     src/games/dino/DinoGame.cpp
     src/games/snake/SnakeGame.cpp
     src/games/tetris/TetrisGame.cpp
+    src/games/mario/LevelMap.cpp
+    src/games/mario/MarioGame.cpp
 )
 
 add_executable(retro ${SOURCES})

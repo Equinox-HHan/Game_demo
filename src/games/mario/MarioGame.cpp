@@ -1,0 +1,712 @@
+#include "MarioGame.h"
+#include "db/LocalDatabase.h"
+#include <iomanip>
+#include <sstream>
+#include <algorithm>
+
+namespace retro {
+
+MarioGame::MarioGame() {
+    level_map_.LoadDefaultLevel();
+}
+
+void MarioGame::Init(int canvas_w, int canvas_h) {
+    canvas_w_ = canvas_w;
+    canvas_h_ = canvas_h;
+    render_offset_y_ = canvas_h_ - level_map_.GetHeightPixels();
+
+    // 尝试拉取本地最高分
+    LocalDatabase& db = LocalDatabase::Instance();
+    high_score_ = db.GetHighScore("mario");
+
+    Reset();
+}
+
+void MarioGame::OnResize(int new_w, int new_h) {
+    canvas_w_ = new_w;
+    canvas_h_ = new_h;
+    render_offset_y_ = canvas_h_ - level_map_.GetHeightPixels();
+}
+
+void MarioGame::ResetPlayer() {
+    mario_box_.x = level_map_.GetPlayerStartX();
+    mario_box_.y = level_map_.GetPlayerStartY();
+    mario_box_.w = mario_physics::kMarioW;
+    mario_box_.h = mario_physics::kMarioH;
+    vx_ = 0.0f;
+    vy_ = 0.0f;
+    is_grounded_ = true;
+    facing_right_ = true;
+    is_jump_held_ = false;
+    state_ = MarioState::Normal;
+    death_timer_ = 0.0f;
+    clear_timer_ = 0.0f;
+    camera_x_ = 0.0f;
+    input_left_timer_ = 0.0f;
+    input_right_timer_ = 0.0f;
+    sprint_active_ = false;
+    anim_timer_ = 0.0f;
+    anim_frame_ = 0;
+}
+
+void MarioGame::Reset() {
+    level_map_.LoadDefaultLevel();
+    ResetPlayer();
+
+    score_ = 0;
+    coins_collected_ = 0;
+    time_remaining_ = 300.0f;
+    is_game_over_ = false;
+    should_exit_ = false;
+
+    // 根据地图实体锚点生成巡逻怪
+    goombas_.clear();
+    for (const auto& spawn : level_map_.GetEntitySpawns()) {
+        if (spawn.type == EntityType::Goomba) {
+            Goomba g;
+            g.box = RectF(spawn.pixel_x, spawn.pixel_y, 6.0f, 5.0f);
+            g.vx = -18.0f;
+            g.vy = 0.0f;
+            g.is_alive = true;
+            g.is_squished = false;
+            g.squish_timer = 0.0f;
+            g.is_grounded = false;
+            goombas_.push_back(g);
+        }
+    }
+}
+
+void MarioGame::SimulateMove(float direction) {
+    float max_speed = sprint_active_ ? mario_physics::kMaxSprintSpeed : mario_physics::kMaxWalkSpeed;
+    if (direction > 0.0f) {
+        facing_right_ = true;
+        input_right_timer_ = 0.16f;
+        input_left_timer_ = 0.0f;
+        vx_ = std::min(vx_ + 30.0f, max_speed);
+    } else if (direction < 0.0f) {
+        facing_right_ = false;
+        input_left_timer_ = 0.16f;
+        input_right_timer_ = 0.0f;
+        vx_ = std::max(vx_ - 30.0f, -max_speed);
+    } else {
+        input_left_timer_ = 0.0f;
+        input_right_timer_ = 0.0f;
+        vx_ = 0.0f;
+    }
+}
+
+void MarioGame::SimulateJump() {
+    if (is_grounded_ && state_ == MarioState::Normal) {
+        vy_ = -mario_physics::kJumpImpulse;
+        is_grounded_ = false;
+        is_jump_held_ = true;
+    }
+}
+
+void MarioGame::SimulateJumpRelease() {
+    is_jump_held_ = false;
+    if (vy_ < 0.0f) {
+        // 松开跳跃键衰减 50% 垂直速度，实现经典可变跳跃高度控制
+        vy_ *= mario_physics::kJumpCutoffFactor;
+    }
+}
+
+void MarioGame::ForceSetPosition(float x, float y) {
+    mario_box_.x = x;
+    mario_box_.y = y;
+    vx_ = 0.0f;
+    vy_ = 0.0f;
+    is_grounded_ = true;
+}
+
+void MarioGame::HandleInput(KeyCode key) {
+    if (state_ == MarioState::Dead || state_ == MarioState::LevelClear) {
+        if (key == KeyCode::Space || key == KeyCode::KeyR) {
+            Reset();
+        } else if (key == KeyCode::KeyQ || key == KeyCode::Escape) {
+            should_exit_ = true;
+        }
+        return;
+    }
+
+    switch (key) {
+        case KeyCode::KeyD:
+        case KeyCode::Right:
+            SimulateMove(1.0f);
+            break;
+        case KeyCode::KeyA:
+        case KeyCode::Left:
+            SimulateMove(-1.0f);
+            break;
+        case KeyCode::Space:
+        case KeyCode::KeyW:
+        case KeyCode::Up:
+            SimulateJump();
+            break;
+        case KeyCode::KeyZ:
+        case KeyCode::KeyC:
+            sprint_active_ = !sprint_active_;
+            break;
+        case KeyCode::KeyR:
+            Reset();
+            break;
+        case KeyCode::KeyQ:
+        case KeyCode::Escape:
+            should_exit_ = true;
+            break;
+        default:
+            break;
+    }
+}
+
+void MarioGame::OnHeadHitTile(const RectF& tile_box) {
+    int col = static_cast<int>((tile_box.x + 1.0f) / mario_physics::kTileSize);
+    int row = static_cast<int>((tile_box.y + 1.0f) / mario_physics::kTileSize);
+
+    TileType tile = level_map_.GetTile(col, row);
+    if (tile == TileType::Question) {
+        // 顶开问号砖：变为已开启空白铁箱，弹出金币
+        level_map_.SetTile(col, row, TileType::QuestionEmpty);
+        coins_collected_++;
+        score_ += 100;
+    } else if (tile == TileType::Brick) {
+        // 顶普通砖：敲击得分
+        score_ += 50;
+    }
+}
+
+void MarioGame::TriggerDeath() {
+    if (state_ == MarioState::Dead) return;
+    state_ = MarioState::Dead;
+    death_timer_ = 2.0f;
+    vy_ = -110.0f; // 阵亡后腾空跃起动画
+    vx_ = 0.0f;
+
+    // 同步结算并持久化至本地数据库
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.SaveScore("mario", score_, coins_collected_);
+    high_score_ = db.GetHighScore("mario");
+}
+
+void MarioGame::TriggerLevelClear() {
+    if (state_ == MarioState::LevelClear) return;
+    state_ = MarioState::LevelClear;
+    clear_timer_ = 3.0f;
+    vx_ = 0.0f;
+    vy_ = 0.0f;
+
+    // 通关大赏与剩余时间奖励
+    int time_bonus = std::max(0, static_cast<int>(time_remaining_)) * 5;
+    score_ += 1000 + time_bonus;
+
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.SaveScore("mario", score_, coins_collected_);
+    high_score_ = db.GetHighScore("mario");
+}
+
+void MarioGame::UpdatePlayerPhysics(float dt) {
+    float max_speed = sprint_active_ ? mario_physics::kMaxSprintSpeed : mario_physics::kMaxWalkSpeed;
+
+    // 1. 水平平滑动力学加速与摩擦阻尼
+    if (input_right_timer_ > 0.0f) {
+        input_right_timer_ -= dt;
+        vx_ = std::min(max_speed, vx_ + mario_physics::kRunAccel * dt);
+    } else if (input_left_timer_ > 0.0f) {
+        input_left_timer_ -= dt;
+        vx_ = std::max(-max_speed, vx_ - mario_physics::kRunAccel * dt);
+    } else {
+        float friction = is_grounded_ ? mario_physics::kFriction : mario_physics::kAirFriction;
+        if (vx_ > 0.0f) {
+            vx_ = std::max(0.0f, vx_ - friction * dt);
+        } else if (vx_ < 0.0f) {
+            vx_ = std::min(0.0f, vx_ + friction * dt);
+        }
+    }
+
+    // 2. 分离轴 AABB 动力学 - X 轴位移修正
+    float move_x = vx_ * dt;
+    mario_box_.x += move_x;
+
+    // 摄像机左边缘硬性截断：马里奥绝不允许穿出屏幕左视口 (经典街机不可逆退法则)
+    if (mario_box_.x < camera_x_) {
+        mario_box_.x = camera_x_;
+        if (vx_ < 0.0f) vx_ = 0.0f;
+    }
+
+    auto solid_tiles = level_map_.GetSurroundingSolidTiles(mario_box_);
+    for (const auto& tile : solid_tiles) {
+        if (mario_box_.Intersects(tile)) {
+            if (move_x > 0.0f) {
+                // 向右移动撞墙：修正右边缘至固体左边缘
+                mario_box_.x = tile.Left() - mario_box_.w;
+                vx_ = 0.0f;
+            } else if (move_x < 0.0f) {
+                // 向左移动撞墙：修正左边缘至固体右边缘
+                mario_box_.x = tile.Right();
+                vx_ = 0.0f;
+            }
+        }
+    }
+
+    // 3. 分离轴 AABB 动力学 - Y 轴重力与位移修正
+    vy_ += mario_physics::kGravity * dt;
+    if (vy_ > mario_physics::kMaxFallSpeed) {
+        vy_ = mario_physics::kMaxFallSpeed;
+    }
+
+    float move_y = vy_ * dt;
+    mario_box_.y += move_y;
+    is_grounded_ = false;
+
+    solid_tiles = level_map_.GetSurroundingSolidTiles(mario_box_);
+    for (const auto& tile : solid_tiles) {
+        if (mario_box_.Intersects(tile)) {
+            if (move_y > 0.0f) {
+                // 向下下落着陆：修正下底至图块上表面
+                mario_box_.y = tile.Top() - mario_box_.h;
+                vy_ = 0.0f;
+                is_grounded_ = true;
+            } else if (move_y < 0.0f) {
+                // 向上跳跃顶砖：修正头顶至图块下表面
+                mario_box_.y = tile.Bottom();
+                vy_ = 0.0f;
+                OnHeadHitTile(tile);
+            }
+        }
+    }
+
+    // 4. 金币拾取判定
+    int min_c = std::max(0, static_cast<int>(mario_box_.Left() / mario_physics::kTileSize));
+    int max_c = std::min(level_map_.GetCols() - 1, static_cast<int>(mario_box_.Right() / mario_physics::kTileSize));
+    int min_r = std::max(0, static_cast<int>(mario_box_.Top() / mario_physics::kTileSize));
+    int max_r = std::min(level_map_.GetRows() - 1, static_cast<int>(mario_box_.Bottom() / mario_physics::kTileSize));
+
+    for (int r = min_r; r <= max_r; ++r) {
+        for (int c = min_c; c <= max_c; ++c) {
+            if (level_map_.GetTile(c, r) == TileType::Coin) {
+                level_map_.SetTile(c, r, TileType::Air);
+                coins_collected_++;
+                score_ += 200;
+            }
+        }
+    }
+
+    // 5. 跌入深渊或触碰终点旗杆检测
+    if (mario_box_.y > level_map_.GetHeightPixels() + 10.0f) {
+        TriggerDeath();
+    } else if (mario_box_.Right() >= level_map_.GetFlagpoleX()) {
+        TriggerLevelClear();
+    }
+
+    // 6. 步态动画计时器更新
+    if (is_grounded_ && std::abs(vx_) > 2.0f) {
+        anim_timer_ += dt * (std::abs(vx_) * 0.25f);
+        if (anim_timer_ >= 1.0f) {
+            anim_timer_ = 0.0f;
+            anim_frame_ = (anim_frame_ + 1) % 3;
+        }
+    } else {
+        anim_frame_ = 0;
+    }
+}
+
+void MarioGame::UpdateCamera() {
+    // 摄像机视口跟随马里奥向右推移，单向推进禁止逆行退回
+    float threshold = canvas_w_ * 0.35f;
+    float target_cam = mario_box_.x - threshold;
+    if (target_cam > camera_x_) {
+        camera_x_ = target_cam;
+    }
+
+    float max_cam = std::max(0.0f, static_cast<float>(level_map_.GetWidthPixels() - canvas_w_));
+    if (camera_x_ > max_cam) {
+        camera_x_ = max_cam;
+    }
+}
+
+void MarioGame::UpdateEntities(float dt) {
+    for (auto& g : goombas_) {
+        if (!g.is_alive) continue;
+
+        if (g.is_squished) {
+            g.squish_timer -= dt;
+            if (g.squish_timer <= 0.0f) {
+                g.is_alive = false;
+            }
+            continue;
+        }
+
+        // 实体激活距离：只有在摄像机视口前方不远处的怪物才开始巡逻
+        if (g.box.Right() < camera_x_ - 20.0f || g.box.Left() > camera_x_ + canvas_w_ + 40.0f) {
+            continue;
+        }
+
+        // 1. 水平巡逻移动与遇阻掉头
+        float move_x = g.vx * dt;
+        g.box.x += move_x;
+
+        auto solids = level_map_.GetSurroundingSolidTiles(g.box);
+        for (const auto& tile : solids) {
+            if (g.box.Intersects(tile)) {
+                if (move_x > 0.0f) {
+                    g.box.x = tile.Left() - g.box.w;
+                    g.vx = -std::abs(g.vx);
+                } else if (move_x < 0.0f) {
+                    g.box.x = tile.Right();
+                    g.vx = std::abs(g.vx);
+                }
+            }
+        }
+
+        // 2. 垂直重力下落
+        g.vy += mario_physics::kGravity * dt;
+        if (g.vy > mario_physics::kMaxFallSpeed) g.vy = mario_physics::kMaxFallSpeed;
+
+        float move_y = g.vy * dt;
+        g.box.y += move_y;
+        g.is_grounded = false;
+
+        solids = level_map_.GetSurroundingSolidTiles(g.box);
+        for (const auto& tile : solids) {
+            if (g.box.Intersects(tile)) {
+                if (move_y > 0.0f) {
+                    g.box.y = tile.Top() - g.box.h;
+                    g.vy = 0.0f;
+                    g.is_grounded = true;
+                }
+            }
+        }
+
+        // 跌出地图坠亡
+        if (g.box.y > level_map_.GetHeightPixels() + 10.0f) {
+            g.is_alive = false;
+        }
+    }
+}
+
+void MarioGame::CheckEntityCollisions() {
+    if (state_ != MarioState::Normal) return;
+
+    for (auto& g : goombas_) {
+        if (!g.is_alive || g.is_squished) continue;
+
+        if (mario_box_.Intersects(g.box)) {
+            // 判定踩怪：下落中且马里奥底部位于板栗仔上半截
+            if (vy_ > 0.0f && mario_box_.Bottom() <= g.box.Top() + 3.5f) {
+                // 踩扁板栗仔，马里奥反弹升空
+                g.is_squished = true;
+                g.squish_timer = 0.35f;
+                vy_ = -88.0f;
+                score_ += 200;
+            } else {
+                // 侧面撞击受伤阵亡
+                TriggerDeath();
+                break;
+            }
+        }
+    }
+}
+
+void MarioGame::Update(float dt) {
+    if (state_ == MarioState::Dead) {
+        vy_ += mario_physics::kGravity * dt;
+        mario_box_.y += vy_ * dt;
+        death_timer_ -= dt;
+        if (death_timer_ <= 0.0f) {
+            is_game_over_ = true;
+        }
+        return;
+    }
+
+    if (state_ == MarioState::LevelClear) {
+        clear_timer_ -= dt;
+        if (clear_timer_ <= 0.0f) {
+            is_game_over_ = true;
+        }
+        return;
+    }
+
+    time_remaining_ -= dt;
+    if (time_remaining_ <= 0.0f) {
+        TriggerDeath();
+        return;
+    }
+
+    UpdatePlayerPhysics(dt);
+    UpdateCamera();
+    UpdateEntities(dt);
+    CheckEntityCollisions();
+}
+
+GameReport MarioGame::GetReport() const {
+    GameReport report;
+    report.game_id = "mario";
+    report.current_score = score_;
+    report.high_score = high_score_;
+    report.coins_earned = coins_collected_;
+    report.is_new_record = (score_ > high_score_);
+    return report;
+}
+
+// ---------------- 渲染实现 ----------------
+
+void MarioGame::DrawBackground(TerminalCanvas& canvas, int render_offset_y) {
+    // 经典超级马里奥湛蓝晴空底色
+    canvas.Clear(colors::SkyBlue);
+
+    // 飘逸悠扬白云 (带视差半速滚动)
+    const float cloud_xs[] = {30.0f, 110.0f, 220.0f, 360.0f, 500.0f, 680.0f, 850.0f};
+    for (float cx_world : cloud_xs) {
+        int cx = static_cast<int>(cx_world - camera_x_ * 0.4f);
+        int cy = 12 + render_offset_y;
+        if (cx >= -20 && cx < canvas_w_ + 20) {
+            canvas.FillCircle(cx, cy, 4, colors::White);
+            canvas.FillCircle(cx + 5, cy - 2, 5, colors::White);
+            canvas.FillCircle(cx + 10, cy, 4, colors::White);
+            canvas.FillRect(cx - 1, cy, 13, 4, colors::White);
+        }
+    }
+
+    // 远景翠绿山峦与矮灌木丛
+    const float hill_xs[] = {45.0f, 170.0f, 310.0f, 490.0f, 720.0f};
+    int ground_y = 12 * mario_physics::kTileSize + render_offset_y;
+    for (float hx_world : hill_xs) {
+        int hx = static_cast<int>(hx_world - camera_x_);
+        if (hx >= -25 && hx < canvas_w_ + 25) {
+            canvas.FillCircle(hx, ground_y - 2, 6, Pixel{0, 140, 40});
+            canvas.FillCircle(hx + 7, ground_y - 5, 8, Pixel{0, 160, 50});
+            canvas.FillCircle(hx + 14, ground_y - 2, 6, Pixel{0, 140, 40});
+        }
+    }
+}
+
+void MarioGame::DrawLevelTiles(TerminalCanvas& canvas, int render_offset_y) {
+    int start_col = std::max(0, static_cast<int>(camera_x_ / mario_physics::kTileSize) - 1);
+    int end_col = std::min(level_map_.GetCols() - 1, static_cast<int>((camera_x_ + canvas_w_) / mario_physics::kTileSize) + 1);
+
+    for (int r = 0; r < level_map_.GetRows(); ++r) {
+        for (int c = start_col; c <= end_col; ++c) {
+            TileType t = level_map_.GetTile(c, r);
+            if (t == TileType::Air) continue;
+
+            int x0 = c * mario_physics::kTileSize - static_cast<int>(camera_x_);
+            int y0 = r * mario_physics::kTileSize + render_offset_y;
+
+            if (x0 + 6 < 0 || x0 >= canvas_w_ || y0 + 6 < 0 || y0 >= canvas_h_) {
+                continue;
+            }
+
+            switch (t) {
+                case TileType::Ground: {
+                    canvas.FillRect(x0, y0, 6, 6, colors::GroundBrown);
+                    if (r == 12) {
+                        canvas.DrawLine(x0, y0, x0 + 5, y0, Pixel{45, 195, 45});
+                    }
+                    canvas.SetPixel(x0 + 1, y0 + 2, Pixel{90, 50, 20});
+                    canvas.SetPixel(x0 + 4, y0 + 4, Pixel{90, 50, 20});
+                    break;
+                }
+                case TileType::Brick: {
+                    canvas.FillRect(x0, y0, 6, 6, Pixel{185, 70, 35});
+                    canvas.DrawLine(x0, y0 + 2, x0 + 5, y0 + 2, Pixel{60, 20, 10});
+                    canvas.DrawLine(x0, y0 + 5, x0 + 5, y0 + 5, Pixel{60, 20, 10});
+                    canvas.SetPixel(x0 + 2, y0 + 1, Pixel{60, 20, 10});
+                    canvas.SetPixel(x0 + 4, y0 + 4, Pixel{60, 20, 10});
+                    break;
+                }
+                case TileType::Question: {
+                    canvas.FillRect(x0, y0, 6, 6, colors::CoinGold);
+                    canvas.DrawRect(x0, y0, 6, 6, Pixel{180, 120, 0});
+                    canvas.SetPixel(x0 + 2, y0 + 1, colors::White);
+                    canvas.SetPixel(x0 + 3, y0 + 1, colors::White);
+                    canvas.SetPixel(x0 + 3, y0 + 2, colors::White);
+                    canvas.SetPixel(x0 + 2, y0 + 3, colors::White);
+                    canvas.SetPixel(x0 + 2, y0 + 4, colors::White);
+                    break;
+                }
+                case TileType::QuestionEmpty: {
+                    canvas.FillRect(x0, y0, 6, 6, Pixel{120, 110, 95});
+                    canvas.DrawRect(x0, y0, 6, 6, Pixel{60, 55, 50});
+                    canvas.SetPixel(x0 + 1, y0 + 1, Pixel{60, 55, 50});
+                    canvas.SetPixel(x0 + 4, y0 + 1, Pixel{60, 55, 50});
+                    canvas.SetPixel(x0 + 1, y0 + 4, Pixel{60, 55, 50});
+                    canvas.SetPixel(x0 + 4, y0 + 4, Pixel{60, 55, 50});
+                    break;
+                }
+                case TileType::PipeTopLeft:
+                case TileType::PipeTopRight:
+                case TileType::PipeBodyLeft:
+                case TileType::PipeBodyRight: {
+                    canvas.FillRect(x0, y0, 6, 6, Pixel{0, 168, 0});
+                    canvas.DrawLine(x0 + 1, y0, x0 + 1, y0 + 5, Pixel{95, 225, 95});
+                    canvas.DrawLine(x0 + 5, y0, x0 + 5, y0 + 5, Pixel{0, 85, 0});
+                    break;
+                }
+                case TileType::Stair: {
+                    canvas.FillRect(x0, y0, 6, 6, Pixel{168, 132, 98});
+                    canvas.DrawRect(x0, y0, 6, 6, Pixel{90, 65, 45});
+                    break;
+                }
+                case TileType::Flagpole: {
+                    canvas.DrawLine(x0 + 2, y0, x0 + 2, y0 + 5, colors::LightGray);
+                    canvas.DrawLine(x0 + 3, y0, x0 + 3, y0 + 5, colors::White);
+                    if (r >= 2 && r <= 4) {
+                        canvas.DrawLine(x0 - 5, y0, x0 + 1, y0, colors::RetroGreen);
+                        canvas.DrawLine(x0 - 5, y0 + 2, x0 + 1, y0 + 2, colors::RetroGreen);
+                        canvas.DrawLine(x0 - 5, y0, x0 - 5, y0 + 2, colors::RetroGreen);
+                    }
+                    break;
+                }
+                case TileType::FlagTop: {
+                    canvas.FillCircle(x0 + 2, y0 + 3, 2, colors::CoinGold);
+                    break;
+                }
+                case TileType::Coin: {
+                    canvas.FillRect(x0 + 1, y0 + 1, 4, 4, colors::CoinGold);
+                    canvas.DrawRect(x0 + 1, y0 + 1, 4, 4, colors::AmberYellow);
+                    canvas.SetPixel(x0 + 2, y0 + 2, colors::White);
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+    }
+}
+
+void MarioGame::DrawGoombas(TerminalCanvas& canvas, int render_offset_y) {
+    for (const auto& g : goombas_) {
+        if (!g.is_alive) continue;
+
+        int gx = static_cast<int>(g.box.x - camera_x_);
+        int gy = static_cast<int>(g.box.y) + render_offset_y;
+
+        if (gx + 6 < 0 || gx >= canvas_w_ || gy + 5 < 0 || gy >= canvas_h_) {
+            continue;
+        }
+
+        if (g.is_squished) {
+            // 压扁成薄饼状
+            canvas.FillRect(gx, gy + 3, 6, 2, Pixel{160, 82, 45});
+            continue;
+        }
+
+        // 蘑菇伞盖
+        canvas.DrawLine(gx + 1, gy, gx + 4, gy, Pixel{160, 82, 45});
+        canvas.DrawLine(gx, gy + 1, gx + 5, gy + 1, Pixel{160, 82, 45});
+        // 明眸双目
+        canvas.DrawLine(gx, gy + 2, gx + 5, gy + 2, Pixel{160, 82, 45});
+        canvas.SetPixel(gx + 1, gy + 2, colors::White);
+        canvas.SetPixel(gx + 4, gy + 2, colors::White);
+        // 躯干与脚步
+        canvas.DrawLine(gx + 1, gy + 3, gx + 4, gy + 3, Pixel{220, 180, 130});
+        canvas.SetPixel(gx, gy + 4, Pixel{80, 40, 10});
+        canvas.SetPixel(gx + 5, gy + 4, Pixel{80, 40, 10});
+    }
+}
+
+void MarioGame::DrawMario(TerminalCanvas& canvas, int render_offset_y) {
+    int sx = static_cast<int>(mario_box_.x - camera_x_);
+    int sy = static_cast<int>(mario_box_.y) + render_offset_y;
+
+    if (sx + 5 < 0 || sx >= canvas_w_ || sy + 7 < 0 || sy >= canvas_h_) {
+        return;
+    }
+
+    const Pixel red = colors::ClassicRed;
+    const Pixel peach{255, 204, 153};
+    const Pixel brown{110, 55, 15};
+    const Pixel blue{30, 90, 200};
+
+    // 辅助点阵写入 (根据 facing_right_ 自动左右水平翻转)
+    auto Put = [&](int dx, int dy, Pixel color) {
+        int px = facing_right_ ? (sx + dx) : (sx + (4 - dx));
+        int py = sy + dy;
+        if (px >= 0 && px < canvas_w_ && py >= 0 && py < canvas_h_) {
+            canvas.SetPixel(px, py, color);
+        }
+    };
+
+    if (state_ == MarioState::Dead) {
+        // 阵亡状态双眸紧闭，身姿定格
+        Put(1, 0, red); Put(2, 0, red); Put(3, 0, red);
+        Put(1, 1, peach); Put(2, 1, brown); Put(3, 1, peach);
+        Put(1, 2, red); Put(2, 2, blue); Put(3, 2, red);
+        Put(1, 3, blue); Put(2, 3, blue); Put(3, 3, blue);
+        Put(0, 4, brown); Put(4, 4, brown);
+        return;
+    }
+
+    // 5x7 高精像素马里奥
+    // Row 0: 红帽子顶
+    Put(1, 0, red); Put(2, 0, red); Put(3, 0, red);
+    // Row 1: 鸭舌帽檐
+    Put(1, 1, red); Put(2, 1, red); Put(3, 1, red); Put(4, 1, red);
+    // Row 2: 脸颊与灵动黑目
+    Put(0, 2, brown); Put(1, 2, peach); Put(2, 2, peach); Put(3, 2, colors::Black); Put(4, 2, peach);
+    // Row 3: 翘须小胡子与鬓角
+    Put(0, 3, brown); Put(1, 3, brown); Put(2, 3, peach); Put(3, 3, brown); Put(4, 3, brown);
+    // Row 4: 红衬衫与背带裤扣
+    Put(1, 4, red); Put(2, 4, blue); Put(3, 4, red);
+    // Row 5: 蓝色牛仔背带裤
+    Put(1, 5, blue); Put(2, 5, blue); Put(3, 5, blue);
+
+    // Row 6: 步态/腾空鞋履动效
+    if (!is_grounded_) {
+        // 腾空飞跃姿势
+        Put(0, 6, brown); Put(4, 6, brown);
+    } else if (anim_frame_ == 0) {
+        Put(1, 6, brown); Put(3, 6, brown);
+    } else if (anim_frame_ == 1) {
+        Put(0, 6, brown); Put(2, 6, brown);
+    } else {
+        Put(2, 6, brown); Put(4, 6, brown);
+    }
+}
+
+void MarioGame::DrawHUD(TerminalCanvas& canvas) {
+    // 原生清晰矢量文本 HUD 看板
+    std::ostringstream ss_score;
+    ss_score << std::setw(6) << std::setfill('0') << score_;
+    std::string hud_score = "MARIO  " + ss_score.str();
+
+    std::string hud_coins = "$ x" + (coins_collected_ < 10 ? std::string("0") : "") + std::to_string(coins_collected_);
+    std::string hud_world = "WORLD 1-1";
+    std::string hud_time = "TIME " + std::to_string(std::max(0, static_cast<int>(time_remaining_)));
+
+    canvas.DrawText(3, 2, hud_score, colors::White);
+    canvas.DrawText(canvas_w_ * 0.30f, 2, hud_coins, colors::CoinGold);
+    canvas.DrawText(canvas_w_ * 0.54f, 2, hud_world, colors::White);
+    canvas.DrawText(canvas_w_ - 48, 2, hud_time, colors::AmberYellow);
+
+    // 局末弹窗结算
+    if (state_ == MarioState::Dead && is_game_over_) {
+        int box_w = 46;
+        int box_h = 10;
+        int bx = (canvas_w_ - box_w) / 2;
+        int by = (canvas_h_ - box_h) / 2;
+        canvas.FillRect(bx, by, box_w, box_h, colors::DarkGray);
+        canvas.DrawRect(bx, by, box_w, box_h, colors::ClassicRed);
+        canvas.DrawText(bx + 14, by + 2, "GAME OVER", colors::ClassicRed);
+        canvas.DrawText(bx + 6, by + 5, "PRESS [SPACE] TO RETRY", colors::White);
+    } else if (state_ == MarioState::LevelClear) {
+        int box_w = 48;
+        int box_h = 10;
+        int bx = (canvas_w_ - box_w) / 2;
+        int by = (canvas_h_ - box_h) / 2;
+        canvas.FillRect(bx, by, box_w, box_h, colors::DarkGray);
+        canvas.DrawRect(bx, by, box_w, box_h, colors::RetroGreen);
+        canvas.DrawText(bx + 8, by + 2, "★ STAGE CLEAR! ★", colors::CoinGold);
+        canvas.DrawText(bx + 6, by + 5, "CONGRATULATIONS MARIO!", colors::RetroGreen);
+    }
+}
+
+void MarioGame::Render(TerminalCanvas& canvas) {
+    DrawBackground(canvas, render_offset_y_);
+    DrawLevelTiles(canvas, render_offset_y_);
+    DrawGoombas(canvas, render_offset_y_);
+    DrawMario(canvas, render_offset_y_);
+    DrawHUD(canvas);
+}
+
+} // namespace retro
