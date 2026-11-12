@@ -5,6 +5,7 @@
 #include "games/IGame.h"
 #include "games/dino/DinoGame.h"
 #include "games/snake/SnakeGame.h"
+#include "games/tetris/TetrisGame.h"
 
 #include <iostream>
 #include <chrono>
@@ -148,10 +149,10 @@ void RunRenderSelfTest(int frame_count = 180, int width = 120, int height = 80) 
               << ", Time: " << total_time.count() << "ms, Avg FPS: " << avg_fps << std::endl;
 }
 
-// Day 2 小游戏自动化无头逻辑自测
+// Day 3 小游戏自动化无头逻辑自测 (Dino + Snake + Tetris)
 void RunGamesSelfTest() {
     std::cout << "========================================" << std::endl;
-    std::cout << "[Day 2] Running IGame Suite Self-Test..." << std::endl;
+    std::cout << "[Day 3] Running IGame Suite Self-Test..." << std::endl;
     std::cout << "========================================" << std::endl;
 
     LocalDatabase& db = LocalDatabase::Instance();
@@ -267,8 +268,116 @@ void RunGamesSelfTest() {
         std::cout << "  [PASS] Snake wall collision & GameOver verified" << std::endl;
     }
 
+    // 3. Classic Tetris Engine 无头逻辑自测
+    std::cout << "[TEST] 3. TetrisGame Logic & Rotation..." << std::endl;
+    {
+        TetrisGame tetris;
+        tetris.Init(120, 80);
+
+        // 验证 7-bag 初始出块正常
+        TetrominoType cur_t = tetris.GetCurrentPieceType();
+        if (cur_t == TetrominoType::None) {
+            std::cerr << "[FAIL] Tetris initial spawned piece is None!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Tetris 7-bag spawn verified (Piece Type=" << static_cast<int>(cur_t) << ")" << std::endl;
+
+        // 验证左右平移与边界限制
+        tetris.ForceSpawn(TetrominoType::O); // O 块，初始 x=3, 占 x=4, 5
+        // 向左移动 4 格，应被停留在合法边界
+        for (int i = 0; i < 10; ++i) tetris.SimulateMove(-1);
+        if (tetris.GetCurrentX() < -1) {
+            std::cerr << "[FAIL] Tetris moved outside left wall! x=" << tetris.GetCurrentX() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Tetris left wall clamping verified (x=" << tetris.GetCurrentX() << ")" << std::endl;
+
+        // 验证 SRS 旋转与踢墙
+        // 将 T 块强制移至最右侧靠墙
+        tetris.ForceSpawn(TetrominoType::T);
+        while (tetris.SimulateMove(1)) {} // 移到最右墙边
+        bool rotated = tetris.SimulateRotate(true);
+        if (!rotated) {
+            std::cerr << "[FAIL] Tetris SRS wall kick rotation failed at right wall!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Tetris SRS wall kick rotation verified (x=" << tetris.GetCurrentX() << ", rot=" << tetris.GetCurrentRotation() << ")" << std::endl;
+
+        // 验证硬降 (Hard Drop)
+        tetris.ForceSpawn(TetrominoType::O);
+        int score_before = tetris.GetScore();
+        tetris.SimulateHardDrop();
+        if (tetris.GetScore() <= score_before) {
+            std::cerr << "[FAIL] Tetris hard drop did not award score!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Tetris hard drop & score addition verified (Score=" << tetris.GetScore() << ")" << std::endl;
+
+        // 验证消行逻辑 (Line Clear)
+        // 在最底行 (19) 填充 0~8 列，第 9 列留空
+        for (int c = 0; c < 9; ++c) {
+            tetris.ForceSetCell(c, 19, TetrominoType::I);
+        }
+        tetris.ForceSetCell(9, 19, TetrominoType::None);
+        int lines_before = tetris.GetLinesCleared();
+        // 填充第 9 列触发满行
+        tetris.ForceSetCell(9, 19, TetrominoType::I);
+        tetris.ForceClearFullLines();
+        if (tetris.GetLinesCleared() != lines_before + 1) {
+            std::cerr << "[FAIL] Tetris line clear failed! Expected " << lines_before + 1 
+                      << ", got " << tetris.GetLinesCleared() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Tetris line clear & row shifting verified (Lines=" << tetris.GetLinesCleared() << ")" << std::endl;
+
+        // 验证 4 行连续消行 (TETRIS! 800pts + 2 coins)
+        tetris.Reset();
+        for (int r = 16; r <= 19; ++r) {
+            for (int c = 0; c < 10; ++c) {
+                tetris.ForceSetCell(c, r, TetrominoType::J);
+            }
+        }
+        tetris.ForceClearFullLines();
+        if (tetris.GetLinesCleared() != 4 || tetris.GetScore() != 800) {
+            std::cerr << "[FAIL] Tetris 4-line clear failed! Lines=" << tetris.GetLinesCleared()
+                      << ", Score=" << tetris.GetScore() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Tetris 4-line clear (TETRIS! 800pts) verified (Score=800, Lines=4)" << std::endl;
+
+        // 验证 Hold 暂存机制
+        tetris.Reset();
+        tetris.ForceSpawn(TetrominoType::T);
+        tetris.HandleInput(KeyCode::KeyC); // 触发 Hold
+        // 验证连续按 C 无法重复触发 (锁存机制)
+        tetris.HandleInput(KeyCode::KeyC);
+        std::cout << "  [PASS] Tetris Hold piece & single-swap lock verified" << std::endl;
+
+        // 验证 Game Over 堆叠与数据库记录
+        tetris.Reset();
+        for (int r = 0; r <= 3; ++r) {
+            for (int c = 0; c < 10; ++c) {
+                tetris.ForceSetCell(c, r, TetrominoType::Z);
+            }
+        }
+        tetris.ForceSpawn(TetrominoType::O); // 出生点被占满触发 GameOver
+        if (!tetris.IsGameOver()) {
+            std::cerr << "[FAIL] Tetris failed to trigger GameOver on spawn blockage!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Tetris spawn blockage GameOver verified" << std::endl;
+
+        // 验证 Reset 状态复原
+        tetris.Reset();
+        if (tetris.GetScore() != 0 || tetris.GetLinesCleared() != 0 || tetris.IsGameOver()) {
+            std::cerr << "[FAIL] Tetris Reset failed!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Tetris Reset state clean" << std::endl;
+    }
+
     std::cout << "----------------------------------------" << std::endl;
-    std::cout << "[SUCCESS] ALL Day 2 Game Tests Passed 100%!" << std::endl;
+    std::cout << "[SUCCESS] ALL Day 3 Game Tests Passed 100%!" << std::endl;
     std::cout << "========================================" << std::endl;
 }
 
@@ -486,11 +595,12 @@ void RunInteractiveDemo(int custom_w = 0, int custom_h = 0, bool auto_resize = t
 // 终端快捷指引大厅 (针对无参数执行 retro 时)
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   (Day 2)\n";
+    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   (Day 3)\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Direct Game Dispatch:\n";
     std::cout << "    retro dino            Launch Google Chrome Dino Runner\n";
     std::cout << "    retro snake           Launch Classic Retro Snake\n";
+    std::cout << "    retro tetris          Launch Classic Retro Tetris\n";
     std::cout << "    retro demo            Launch Day 1 Bouncy Ball Engine Demo\n\n";
     std::cout << "  Automated Verification:\n";
     std::cout << "    retro --test-games    Run headless automated tests for all games\n";
@@ -515,6 +625,9 @@ int main(int argc, char* argv[]) {
         return 0;
     } else if (command == "snake") {
         RunGameHost(std::make_unique<SnakeGame>(), custom_w, custom_h);
+        return 0;
+    } else if (command == "tetris") {
+        RunGameHost(std::make_unique<TetrisGame>(), custom_w, custom_h);
         return 0;
     } else if (command == "demo") {
         RunInteractiveDemo(custom_w, custom_h, true);

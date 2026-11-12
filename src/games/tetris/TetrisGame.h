@@ -1,0 +1,126 @@
+#pragma once
+
+#include "games/IGame.h"
+#include "games/tetris/TetrominoData.h"
+#include <vector>
+#include <deque>
+#include <random>
+
+namespace retro {
+
+class TetrisGame : public IGame {
+public:
+    static constexpr int kBoardWidth = 10;
+    static constexpr int kBoardHeight = 20;
+
+    TetrisGame();
+    ~TetrisGame() override = default;
+
+    // IGame 生命周期接口
+    void Init(int canvas_w, int canvas_h) override;
+    void OnResize(int new_w, int new_h) override;
+    void HandleInput(KeyCode key) override;
+    void Update(float dt) override;
+    void Render(TerminalCanvas& canvas) override;
+
+    bool IsGameOver() const override { return is_game_over_; }
+    bool ShouldExit() const override { return should_exit_; }
+    void Reset() override;
+    GameReport GetReport() const override;
+    std::string GetGameId() const override { return "tetris"; }
+
+    // 无头自动化测试辅助接口
+    void ForceSpawn(TetrominoType type);
+    bool SimulateMove(int dx);
+    bool SimulateRotate(bool clockwise);
+    void SimulateHardDrop();
+    void SimulateSoftDrop();
+    void ForceSetCell(int gx, int gy, TetrominoType type);
+    TetrominoType GetCell(int gx, int gy) const;
+    void ForceClearFullLines();
+
+    int GetScore() const { return score_; }
+    int GetLinesCleared() const { return lines_cleared_; }
+    int GetLevel() const { return level_; }
+    TetrominoType GetCurrentPieceType() const { return current_piece_; }
+    int GetCurrentX() const { return piece_x_; }
+    int GetCurrentY() const { return piece_y_; }
+    int GetCurrentRotation() const { return piece_rot_; }
+    int GetGhostY() const;
+
+private:
+    void InitBag();
+    TetrominoType NextFromBag();
+    void SpawnPiece(TetrominoType type = TetrominoType::None);
+    bool TryMove(int dx, int dy);
+    bool TryRotate(bool clockwise);
+    void HardDrop();
+    void SoftDrop();
+    void HoldCurrentPiece();
+    void LockPiece();
+    void CheckLineClears();
+    void CompleteLineClears();
+    bool IsValidPosition(int px, int py, int rot, TetrominoType type = TetrominoType::None) const;
+
+    // 渲染辅助函数
+    void CalculateLayout();
+    void DrawBlock(TerminalCanvas& canvas, int pixel_x, int pixel_y, Pixel base_color, bool ghost = false);
+    void DrawMiniTetromino(TerminalCanvas& canvas, int box_x, int box_y, TetrominoType type);
+    void DrawHUD(TerminalCanvas& canvas);
+
+    int canvas_w_ = 120;
+    int canvas_h_ = 80;
+
+    // 棋盘几何与自适应
+    int cell_size_ = 2; // 2 或 3 像素
+    int board_ox_ = 48; // 居中偏移 X
+    int board_oy_ = 10; // 居中偏移 Y
+
+    // 10x20 容器网格
+    std::vector<std::vector<TetrominoType>> grid_;
+
+    // 7-Bag 随机池与 Next 预览队列
+    std::vector<TetrominoType> bag_;
+    std::deque<TetrominoType> next_queue_;
+
+    // 当前活动方块状态
+    TetrominoType current_piece_ = TetrominoType::None;
+    int piece_x_ = 3;
+    int piece_y_ = 0;
+    int piece_rot_ = 0;
+
+    // Hold 暂存机制
+    TetrominoType hold_piece_ = TetrominoType::None;
+    bool can_hold_ = true;
+
+    // 下落与锁死计时 (0.5s Lock Delay)
+    float gravity_timer_ = 0.0f;
+    float gravity_interval_ = 0.8f;
+    float lock_delay_timer_ = 0.0f;
+    static constexpr float kLockDelayThreshold = 0.5f; // 500ms 触底锁死延迟
+    int lock_resets_count_ = 0;
+    static constexpr int kMaxLockResets = 15;
+    bool is_on_ground_ = false;
+
+    // 消行与闪烁特效
+    bool is_clearing_ = false;
+    float clear_anim_timer_ = 0.0f;
+    std::vector<int> cleared_rows_;
+    float tetris_splash_timer_ = 0.0f;
+
+    // 计分与统计
+    int score_ = 0;
+    int high_score_ = 0;
+    int lines_cleared_ = 0;
+    int level_ = 1;
+    int coins_ = 0;
+
+    bool is_game_over_ = false;
+    bool is_paused_ = false;
+    bool should_exit_ = false;
+    bool is_new_record_ = false;
+
+    std::mt19937 rng_;
+};
+
+} // namespace retro

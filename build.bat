@@ -19,8 +19,8 @@ if not exist "%BUILD_DIR%\sqlite3.o" (
     echo [INFO] Reusing cached SQLite3 object %BUILD_DIR%\sqlite3.o
 )
 
-echo [INFO] Compiling C++17 Arcade Engine ^& Day 2 Games...
-g++ -std=c++17 -O2 -Isrc -Isrc/engine -Isrc/db -Isrc/games src/main.cpp src/engine/TerminalDriver.cpp src/engine/TerminalCanvas.cpp src/db/LocalDatabase.cpp src/games/dino/DinoGame.cpp src/games/snake/SnakeGame.cpp "%BUILD_DIR%\sqlite3.o" -lkernel32 -luser32 -lshell32 -lwinmm -o "%BUILD_DIR%\retro.exe"
+echo [INFO] Compiling C++17 Arcade Engine ^& Day 3 Games...
+g++ -std=c++17 -O2 -Isrc -Isrc/engine -Isrc/db -Isrc/games src/main.cpp src/engine/TerminalDriver.cpp src/engine/TerminalCanvas.cpp src/db/LocalDatabase.cpp src/games/dino/DinoGame.cpp src/games/snake/SnakeGame.cpp src/games/tetris/TetrisGame.cpp "%BUILD_DIR%\sqlite3.o" -lkernel32 -luser32 -lshell32 -lwinmm -o "%BUILD_DIR%\retro.exe"
 
 if errorlevel 1 (
     echo [ERROR] C++ Engine compilation failed!
@@ -33,6 +33,7 @@ echo  [SUCCESS] Build successful! Binary: retro.exe
 echo ========================================================
 echo  Play Dino Runner:      .\retro.exe dino
 echo  Play Classic Snake:    .\retro.exe snake
+echo  Play Classic Tetris:   .\retro.exe tetris
 echo  Run Games Self-Test:   .\retro.exe --test-games
 echo  Run DB Automated Test: .\retro.exe --test-db
 echo  Run 60FPS Benchmark:   .\retro.exe --test-render

@@ -234,6 +234,12 @@ KeyCode TerminalDriver::PollKey() {
         case 'T': return KeyCode::KeyT;
         case 'r':
         case 'R': return KeyCode::KeyR;
+        case 'c':
+        case 'C': return KeyCode::KeyC;
+        case 'z':
+        case 'Z': return KeyCode::KeyZ;
+        case 'p':
+        case 'P': return KeyCode::KeyP;
         default: return KeyCode::Other;
     }
 #else
@@ -275,6 +281,12 @@ KeyCode TerminalDriver::PollKey() {
         case 'T': return KeyCode::KeyT;
         case 'r':
         case 'R': return KeyCode::KeyR;
+        case 'c':
+        case 'C': return KeyCode::KeyC;
+        case 'z':
+        case 'Z': return KeyCode::KeyZ;
+        case 'p':
+        case 'P': return KeyCode::KeyP;
         default: return KeyCode::Other;
     }
 #endif

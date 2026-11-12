@@ -20,6 +20,7 @@ set(SOURCES
     src/db/sqlite3.c
     src/games/dino/DinoGame.cpp
     src/games/snake/SnakeGame.cpp
+    src/games/tetris/TetrisGame.cpp
 )
 
 add_executable(retro ${SOURCES})
