@@ -463,7 +463,7 @@ flowchart LR
 
 ### Day 3：经典俄罗斯方块（Tetris Engine）与消行手感
 
-> **当前状态**：**已完成 Day 3 全量开发与自测闭环**，自动化测试通过率 100%（覆盖 7-bag 生成、左右夹持、SRS 踢墙、硬降、消行下沉、4行 TETRIS 爆奖、Hold 锁存与 Game Over 判定）。
+> **当前状态**：**已完成 Day 3 全量开发、自测闭环与宽幅优化**，自动化测试通过率 100%（覆盖 7-bag 生成、左右夹持、SRS 踢墙、硬降、消行下沉、4行 TETRIS 爆奖、Hold 锁存与 Game Over 判定；容器优化升级为 12 列宽幅街机布局）。
 
 * **前置回顾（Day 2 回顾清单）**：
   1. 回归运行小恐龙与贪吃蛇，确认按键与渲染无冲突；
@@ -472,7 +472,7 @@ flowchart LR
   * **代码文件**：`src/games/tetris/TetrominoData.h`（预定义 7 种经典形状 I/J/L/O/S/T/Z 各 4 个朝向位图、专属宝石色调与完整 SRS 踢墙偏移表）。
 * **Task 3.2：核心容器网格逻辑与下落锁死**
   * **代码文件**：`src/games/tetris/TetrisGame.h`, `src/games/tetris/TetrisGame.cpp`
-  * **核心逻辑**：$10 \times 20$ 核心网格、7-Bag 防发牌偏倚发生器、0.5s 触底锁死延迟（Lock Delay）、空格键硬降加分、Ghost 虚影投影下落定位、Hold 暂存机制（按 C 键单次置换）。
+  * **核心逻辑**：$12 \times 20$ 街机宽幅容器、7-Bag 防发牌偏倚发生器、0.5s 触底锁死延迟（Lock Delay）、空格键硬降加分、Ghost 虚影投影下落定位、Hold 暂存机制（按 C 键单次置换）。
 * **Task 3.3：踢墙检测（Wall Kick）与消行闪烁特效**
   * **核心逻辑**：标准 SRS 踢墙容错旋转；满行纯白高亮闪烁 10 帧后下沉消行并计分；4 行满消触发 `★ TETRIS! +800 ★` 霓虹弹窗与额外金币；Game Over 自动持久化得分至 `LocalDatabase`。
   * **验收标准**：完整体验一局俄罗斯方块，踢墙、锁死手感顺畅，消行判定无偏差，得分写入本地 DB。通过 `retro --test-games` 自动化测试。

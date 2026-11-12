@@ -314,14 +314,14 @@ void RunGamesSelfTest() {
         std::cout << "  [PASS] Tetris hard drop & score addition verified (Score=" << tetris.GetScore() << ")" << std::endl;
 
         // 验证消行逻辑 (Line Clear)
-        // 在最底行 (19) 填充 0~8 列，第 9 列留空
-        for (int c = 0; c < 9; ++c) {
+        // 在最底行 (19) 填充 0 ~ kBoardWidth-2 列，最后一列留空
+        for (int c = 0; c < TetrisGame::kBoardWidth - 1; ++c) {
             tetris.ForceSetCell(c, 19, TetrominoType::I);
         }
-        tetris.ForceSetCell(9, 19, TetrominoType::None);
+        tetris.ForceSetCell(TetrisGame::kBoardWidth - 1, 19, TetrominoType::None);
         int lines_before = tetris.GetLinesCleared();
-        // 填充第 9 列触发满行
-        tetris.ForceSetCell(9, 19, TetrominoType::I);
+        // 填充最后一列触发满行
+        tetris.ForceSetCell(TetrisGame::kBoardWidth - 1, 19, TetrominoType::I);
         tetris.ForceClearFullLines();
         if (tetris.GetLinesCleared() != lines_before + 1) {
             std::cerr << "[FAIL] Tetris line clear failed! Expected " << lines_before + 1 
@@ -333,7 +333,7 @@ void RunGamesSelfTest() {
         // 验证 4 行连续消行 (TETRIS! 800pts + 2 coins)
         tetris.Reset();
         for (int r = 16; r <= 19; ++r) {
-            for (int c = 0; c < 10; ++c) {
+            for (int c = 0; c < TetrisGame::kBoardWidth; ++c) {
                 tetris.ForceSetCell(c, r, TetrominoType::J);
             }
         }
@@ -356,7 +356,7 @@ void RunGamesSelfTest() {
         // 验证 Game Over 堆叠与数据库记录
         tetris.Reset();
         for (int r = 0; r <= 3; ++r) {
-            for (int c = 0; c < 10; ++c) {
+            for (int c = 0; c < TetrisGame::kBoardWidth; ++c) {
                 tetris.ForceSetCell(c, r, TetrominoType::Z);
             }
         }

@@ -115,15 +115,15 @@ void TetrisGame::SpawnPiece(TetrominoType type) {
     }
 
     piece_rot_ = 0;
-    // 居中生成
+    // 居中生成 (自适应 kBoardWidth)
     if (current_piece_ == TetrominoType::I) {
-        piece_x_ = 3;
+        piece_x_ = (kBoardWidth - 4) / 2;
         piece_y_ = -1; // I 的块在第 1 行，因此初始显现于 y = 0
     } else if (current_piece_ == TetrominoType::O) {
-        piece_x_ = 3;
+        piece_x_ = (kBoardWidth - 4) / 2; // O 块在 4x4 空间占 x=1,2，(W-4)/2 使其严格居中
         piece_y_ = 0;
     } else {
-        piece_x_ = 3;
+        piece_x_ = (kBoardWidth - 3) / 2; // 3x3 空间居中
         piece_y_ = 0;
     }
 

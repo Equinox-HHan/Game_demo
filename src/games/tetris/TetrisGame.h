@@ -10,7 +10,7 @@ namespace retro {
 
 class TetrisGame : public IGame {
 public:
-    static constexpr int kBoardWidth = 10;
+    static constexpr int kBoardWidth = 12; // 拓宽至 12 列街机宽幅容器 (原标准 10 列)
     static constexpr int kBoardHeight = 20;
 
     TetrisGame();
