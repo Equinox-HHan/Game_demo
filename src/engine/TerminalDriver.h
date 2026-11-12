@@ -34,6 +34,7 @@ public:
     bool Init();
     void Restore();
     KeyCode PollKey();
+    bool IsKeyDown(KeyCode key);
 
     void HideCursor();
     void ShowCursor();

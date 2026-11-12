@@ -292,4 +292,52 @@ KeyCode TerminalDriver::PollKey() {
 #endif
 }
 
+bool TerminalDriver::IsKeyDown(KeyCode key) {
+#if defined(_WIN32) || defined(_WIN64)
+    if (!initialized_) return false;
+
+    // 若当前控制台窗口不是前台激活窗口，则不接收按键，防止切屏误触
+    HWND console_wnd = GetConsoleWindow();
+    if (console_wnd && GetForegroundWindow() != console_wnd) {
+        return false;
+    }
+
+    switch (key) {
+        case KeyCode::KeyW:
+            return (GetAsyncKeyState('W') & 0x8000) != 0;
+        case KeyCode::KeyA:
+            return (GetAsyncKeyState('A') & 0x8000) != 0;
+        case KeyCode::KeyS:
+            return (GetAsyncKeyState('S') & 0x8000) != 0;
+        case KeyCode::KeyD:
+            return (GetAsyncKeyState('D') & 0x8000) != 0;
+        case KeyCode::Up:
+            return (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
+        case KeyCode::Down:
+            return (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
+        case KeyCode::Left:
+            return (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
+        case KeyCode::Right:
+            return (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
+        case KeyCode::Space:
+            return (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+        case KeyCode::KeyZ:
+            return (GetAsyncKeyState('Z') & 0x8000) != 0;
+        case KeyCode::KeyC:
+            return (GetAsyncKeyState('C') & 0x8000) != 0;
+        case KeyCode::KeyQ:
+            return (GetAsyncKeyState('Q') & 0x8000) != 0;
+        case KeyCode::KeyR:
+            return (GetAsyncKeyState('R') & 0x8000) != 0;
+        case KeyCode::Escape:
+            return (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+        default:
+            return false;
+    }
+#else
+    (void)key;
+    return false;
+#endif
+}
+
 } // namespace retro

@@ -477,7 +477,34 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Question block head bump & coin award verified (Coins=" << mario.GetCoins() << ", Score=" << mario.GetScore() << ")" << std::endl;
 
-        // 4.7 状态复位验证
+        // 4.7 障碍物跳跃越障验证 (24像素高管与跨沟大跳)
+        // 验证 4格高水管 (Col 57 = 342px, PipeTop = 48px, 高24px) 跑跳越障
+        mario.ForceSetPosition(326.0f, 65.0f);
+        mario.SimulateJump();
+        for (int i = 0; i < 45; ++i) {
+            mario.SimulateMove(1.0f); // 持续向右奔跑跳跃
+            mario.Update(0.016f);
+        }
+        if (mario.GetMarioX() < 355.0f || mario.IsGameOver()) {
+            std::cerr << "[FAIL] Mario failed to clear 24px high pipe! X=" << mario.GetMarioX() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario 24px tall pipe obstacle clearance verified (Cleared to X=" << mario.GetMarioX() << ")" << std::endl;
+
+        // 4.8 坑洞深渊跨越验证 (Col 69-70 = 414~426px 悬崖深渊)
+        mario.ForceSetPosition(400.0f, 65.0f);
+        mario.SimulateJump();
+        for (int i = 0; i < 40; ++i) {
+            mario.SimulateMove(1.0f);
+            mario.Update(0.016f);
+        }
+        if (mario.GetMarioX() < 430.0f || mario.IsGameOver()) {
+            std::cerr << "[FAIL] Mario failed to jump across chasm! X=" << mario.GetMarioX() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario chasm leap verified (Landed on far bank X=" << mario.GetMarioX() << ")" << std::endl;
+
+        // 4.9 状态复位验证
         mario.Reset();
         if (mario.GetScore() != 0 || mario.GetCoins() != 0 || mario.GetCameraX() != 0.0f) {
             std::cerr << "[FAIL] Mario Reset failed!" << std::endl;

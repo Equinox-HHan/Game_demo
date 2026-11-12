@@ -47,6 +47,9 @@ void MarioGame::ResetPlayer() {
     sprint_active_ = false;
     anim_timer_ = 0.0f;
     anim_frame_ = 0;
+    coyote_timer_ = 0.0f;
+    jump_buffer_timer_ = 0.0f;
+    last_jump_key_state_ = false;
 }
 
 void MarioGame::Reset() {
@@ -96,9 +99,12 @@ void MarioGame::SimulateMove(float direction) {
 }
 
 void MarioGame::SimulateJump() {
-    if (is_grounded_ && state_ == MarioState::Normal) {
+    jump_buffer_timer_ = mario_physics::kJumpBufferTime;
+    if ((is_grounded_ || coyote_timer_ > 0.0f) && state_ == MarioState::Normal) {
         vy_ = -mario_physics::kJumpImpulse;
         is_grounded_ = false;
+        coyote_timer_ = 0.0f;
+        jump_buffer_timer_ = 0.0f;
         is_jump_held_ = true;
     }
 }
@@ -205,9 +211,57 @@ void MarioGame::TriggerLevelClear() {
 }
 
 void MarioGame::UpdatePlayerPhysics(float dt) {
+    TerminalDriver& driver = TerminalDriver::Instance();
+
+    // 1. 底层高频键态采样 (彻底消除 Windows 控制台按键自动重复带来的输入迟滞与卡顿)
+    bool key_right = driver.IsKeyDown(KeyCode::KeyD) || driver.IsKeyDown(KeyCode::Right);
+    bool key_left = driver.IsKeyDown(KeyCode::KeyA) || driver.IsKeyDown(KeyCode::Left);
+    bool key_jump = driver.IsKeyDown(KeyCode::Space) || driver.IsKeyDown(KeyCode::KeyW) || driver.IsKeyDown(KeyCode::Up);
+    bool key_sprint = driver.IsKeyDown(KeyCode::KeyZ) || driver.IsKeyDown(KeyCode::KeyC);
+
+    if (key_sprint) {
+        sprint_active_ = true;
+    }
+
+    if (key_right && !key_left) {
+        facing_right_ = true;
+        input_right_timer_ = 0.12f;
+        input_left_timer_ = 0.0f;
+    } else if (key_left && !key_right) {
+        facing_right_ = false;
+        input_left_timer_ = 0.12f;
+        input_right_timer_ = 0.0f;
+    }
+
+    // 跳跃键实时边沿检测与释放截断
+    if (key_jump && !last_jump_key_state_) {
+        jump_buffer_timer_ = mario_physics::kJumpBufferTime;
+    } else if (!key_jump && last_jump_key_state_) {
+        SimulateJumpRelease();
+    }
+    last_jump_key_state_ = key_jump;
+
+    // 2. 土狼时间 (Coyote Time) 与预跳跃缓冲 (Jump Buffering)
+    if (is_grounded_) {
+        coyote_timer_ = mario_physics::kCoyoteTime;
+    } else {
+        if (coyote_timer_ > 0.0f) coyote_timer_ -= dt;
+    }
+
+    if (jump_buffer_timer_ > 0.0f) {
+        jump_buffer_timer_ -= dt;
+        if ((is_grounded_ || coyote_timer_ > 0.0f) && state_ == MarioState::Normal) {
+            vy_ = -mario_physics::kJumpImpulse;
+            is_grounded_ = false;
+            coyote_timer_ = 0.0f;
+            jump_buffer_timer_ = 0.0f;
+            is_jump_held_ = true;
+        }
+    }
+
     float max_speed = sprint_active_ ? mario_physics::kMaxSprintSpeed : mario_physics::kMaxWalkSpeed;
 
-    // 1. 水平平滑动力学加速与摩擦阻尼
+    // 3. 水平平滑动力学加速与摩擦阻尼
     if (input_right_timer_ > 0.0f) {
         input_right_timer_ -= dt;
         vx_ = std::min(max_speed, vx_ + mario_physics::kRunAccel * dt);
@@ -223,7 +277,7 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
         }
     }
 
-    // 2. 分离轴 AABB 动力学 - X 轴位移修正
+    // 4. 分离轴 AABB 动力学 - X 轴位移修正与边缘吸附助推 (Ledge Step Assist)
     float move_x = vx_ * dt;
     mario_box_.x += move_x;
 
@@ -236,6 +290,16 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
     auto solid_tiles = level_map_.GetSurroundingSolidTiles(mario_box_);
     for (const auto& tile : solid_tiles) {
         if (mario_box_.Intersects(tile)) {
+            // 台阶与水管上边缘微小挂角圆滑吸附 (Ledge Step Assist)
+            // 解决“脚尖切入顶部 1~2 像素就被当头横向撞停”的粗糙手感硬伤
+            float foot_overlap = (mario_box_.y + mario_box_.h) - tile.Top();
+            if (foot_overlap > 0.0f && foot_overlap <= mario_physics::kLedgeStepAssist && vy_ >= -35.0f) {
+                mario_box_.y = tile.Top() - mario_box_.h;
+                vy_ = 0.0f;
+                is_grounded_ = true;
+                continue; // 保留横向冲量，顺畅跨上台阶！
+            }
+
             if (move_x > 0.0f) {
                 // 向右移动撞墙：修正右边缘至固体左边缘
                 mario_box_.x = tile.Left() - mario_box_.w;
@@ -248,7 +312,7 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
         }
     }
 
-    // 3. 分离轴 AABB 动力学 - Y 轴重力与位移修正
+    // 5. 分离轴 AABB 动力学 - Y 轴重力与位移修正 (含顶头角部滑入优化)
     vy_ += mario_physics::kGravity * dt;
     if (vy_ > mario_physics::kMaxFallSpeed) {
         vy_ = mario_physics::kMaxFallSpeed;
@@ -267,7 +331,18 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
                 vy_ = 0.0f;
                 is_grounded_ = true;
             } else if (move_y < 0.0f) {
-                // 向上跳跃顶砖：修正头顶至图块下表面
+                // 顶头碰撞：角部微小挂角滑入判定
+                float left_overlap = mario_box_.Right() - tile.Left();
+                float right_overlap = tile.Right() - mario_box_.Left();
+                if (left_overlap <= 1.5f && vx_ <= 0.0f) {
+                    mario_box_.x = tile.Left() - mario_box_.w;
+                    continue;
+                } else if (right_overlap <= 1.5f && vx_ >= 0.0f) {
+                    mario_box_.x = tile.Right();
+                    continue;
+                }
+
+                // 向上跳跃真正顶中砖块：修正头顶至图块下表面
                 mario_box_.y = tile.Bottom();
                 vy_ = 0.0f;
                 OnHeadHitTile(tile);
@@ -275,7 +350,7 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
         }
     }
 
-    // 4. 金币拾取判定
+    // 6. 金币拾取判定
     int min_c = std::max(0, static_cast<int>(mario_box_.Left() / mario_physics::kTileSize));
     int max_c = std::min(level_map_.GetCols() - 1, static_cast<int>(mario_box_.Right() / mario_physics::kTileSize));
     int min_r = std::max(0, static_cast<int>(mario_box_.Top() / mario_physics::kTileSize));
@@ -291,14 +366,14 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
         }
     }
 
-    // 5. 跌入深渊或触碰终点旗杆检测
+    // 7. 跌入深渊或触碰终点旗杆检测
     if (mario_box_.y > level_map_.GetHeightPixels() + 10.0f) {
         TriggerDeath();
     } else if (mario_box_.Right() >= level_map_.GetFlagpoleX()) {
         TriggerLevelClear();
     }
 
-    // 6. 步态动画计时器更新
+    // 8. 步态动画计时器更新
     if (is_grounded_ && std::abs(vx_) > 2.0f) {
         anim_timer_ += dt * (std::abs(vx_) * 0.25f);
         if (anim_timer_ >= 1.0f) {
@@ -311,8 +386,8 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
 }
 
 void MarioGame::UpdateCamera() {
-    // 摄像机视口跟随马里奥向右推移，单向推进禁止逆行退回
-    float threshold = canvas_w_ * 0.35f;
+    // 摄像机视口前推：给予前方更充裕的视野（提前看清迎面水管、怪物与坑洞）
+    float threshold = canvas_w_ * 0.40f;
     float target_cam = mario_box_.x - threshold;
     if (target_cam > camera_x_) {
         camera_x_ = target_cam;

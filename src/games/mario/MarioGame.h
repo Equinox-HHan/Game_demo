@@ -106,12 +106,15 @@ private:
     bool is_game_over_ = false;
     bool should_exit_ = false;
 
-    // 输入平滑缓冲计时器
+    // 输入平滑缓冲与手感增强计时器
     float input_left_timer_ = 0.0f;
     float input_right_timer_ = 0.0f;
     bool sprint_active_ = false;
     float anim_timer_ = 0.0f;
     int anim_frame_ = 0;
+    float coyote_timer_ = 0.0f;
+    float jump_buffer_timer_ = 0.0f;
+    bool last_jump_key_state_ = false;
 
     // 敌人列表
     std::vector<Goomba> goombas_;
