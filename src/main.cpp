@@ -153,7 +153,7 @@ void RunRenderSelfTest(int frame_count = 180, int width = 120, int height = 80) 
 // Day 4 小游戏自动化无头逻辑自测 (Dino + Snake + Tetris + Mario)
 void RunGamesSelfTest() {
     std::cout << "========================================" << std::endl;
-    std::cout << "[Day 4] Running IGame Suite Self-Test..." << std::endl;
+    std::cout << "[Day 5] Running IGame Suite Self-Test..." << std::endl;
     std::cout << "========================================" << std::endl;
 
     LocalDatabase& db = LocalDatabase::Instance();
@@ -466,18 +466,7 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Mario single-direction camera push & left-boundary clamp verified (CamX=" << new_cam << ")" << std::endl;
 
-        // 4.6 问号砖顶击与金币奖励判定
-        mario.ForceSetPosition(90.0f, 43.0f);
-        int coins_before = mario.GetCoins();
-        mario.SimulateJump();
-        mario.Update(0.016f); // 向上冲顶
-        if (mario.GetCoins() <= coins_before || mario.GetScore() <= 0) {
-            std::cerr << "[FAIL] Question box hit did not grant coin or score!" << std::endl;
-            std::exit(1);
-        }
-        std::cout << "  [PASS] Question block head bump & coin award verified (Coins=" << mario.GetCoins() << ", Score=" << mario.GetScore() << ")" << std::endl;
-
-        // 4.7 障碍物跳跃越障验证 (24像素高管与跨沟大跳)
+        // 4.6 障碍物跳跃越障验证 (24像素高管与跨沟大跳)
         // 验证 4格高水管 (Col 57 = 342px, PipeTop = 48px, 高24px) 跑跳越障
         mario.ForceSetPosition(326.0f, 65.0f);
         mario.SimulateJump();
@@ -491,7 +480,7 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Mario 24px tall pipe obstacle clearance verified (Cleared to X=" << mario.GetMarioX() << ")" << std::endl;
 
-        // 4.8 坑洞深渊跨越验证 (Col 69-70 = 414~426px 悬崖深渊)
+        // 4.7 坑洞深渊跨越验证 (Col 69-70 = 414~426px 悬崖深渊)
         mario.ForceSetPosition(400.0f, 65.0f);
         mario.SimulateJump();
         for (int i = 0; i < 40; ++i) {
@@ -504,9 +493,160 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Mario chasm leap verified (Landed on far bank X=" << mario.GetMarioX() << ")" << std::endl;
 
-        // 4.9 状态复位验证
+        // 4.8 问号砖碰撞弹跳与金币跃出/飘字联动测试 (Task 5.1)
         mario.Reset();
-        if (mario.GetScore() != 0 || mario.GetCoins() != 0 || mario.GetCameraX() != 0.0f) {
+        mario.ForceSetPosition(90.0f, 43.0f);
+        int coins_before = mario.GetCoins();
+        int score_before = mario.GetScore();
+        mario.SimulateJump();
+        mario.Update(0.016f); // 向上冲顶撞砖
+        if (mario.GetCoins() != coins_before + 1 || mario.GetScore() < score_before + 200) {
+            std::cerr << "[FAIL] Question block hit did not grant coin (+1) or score (+200)! Coins=" 
+                      << mario.GetCoins() << ", Score=" << mario.GetScore() << std::endl;
+            std::exit(1);
+        }
+        if (mario.GetBouncingBlockCount() == 0 || mario.GetBouncingCoinCount() == 0 || mario.GetFloatingTextCount() == 0) {
+            std::cerr << "[FAIL] Question block hit did not generate bouncing block/coin/text effects!" << std::endl;
+            std::exit(1);
+        }
+        // 推进 0.5s 物理模拟，验证砖块弹性复位与金币回落消散
+        for (int i = 0; i < 35; ++i) {
+            mario.Update(0.016f);
+        }
+        if (mario.GetBouncingBlockCount() != 0 || mario.GetBouncingCoinCount() != 0) {
+            std::cerr << "[FAIL] Bouncing block/coin did not cleanly settle and despawn!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Question block hit, block bounce & coin pop-up verified (Coins=" 
+                  << mario.GetCoins() << ", Score=" << mario.GetScore() << ")" << std::endl;
+
+        // 4.9 普通红砖震颤弹跳与加分测试 (Task 5.1)
+        // Col 19 处为普通 Brick (X=114, Y=36, col=19, row=6)
+        mario.Reset();
+        mario.ForceSetPosition(114.0f, 43.0f);
+        score_before = mario.GetScore();
+        mario.SimulateJump();
+        mario.Update(0.016f);
+        if (mario.GetScore() != score_before + 50 || mario.GetBouncingBlockCount() == 0) {
+            std::cerr << "[FAIL] Brick bump failed to add score (+50) or trigger bounce! Score=" 
+                      << mario.GetScore() << ", Blocks=" << mario.GetBouncingBlockCount() << std::endl;
+            std::exit(1);
+        }
+        for (int i = 0; i < 30; ++i) mario.Update(0.016f);
+        std::cout << "  [PASS] Brick head bump & block tremor verified (Score=" << mario.GetScore() << ")" << std::endl;
+
+        // 4.10 板栗仔巡逻遇阻掉头 AI 与重力着陆验证 (Task 5.2)
+        mario.Reset();
+        mario.ForceClearEntities();
+        // 在空中 (Y=50) 生成一只板栗仔，验证其受重力平稳落至地面 (Y=67)
+        mario.ForceAddGoomba(60.0f, 50.0f, -18.0f);
+        for (int i = 0; i < 30; ++i) {
+            mario.Update(0.016f);
+        }
+        if (mario.GetGoombas().empty() || !mario.GetGoombas()[0].is_grounded || mario.GetGoombas()[0].box.y < 66.0f) {
+            std::cerr << "[FAIL] Goomba gravity or ground landing failed! Grounded=" 
+                      << (mario.GetGoombas().empty() ? false : mario.GetGoombas()[0].is_grounded)
+                      << ", Y=" << (mario.GetGoombas().empty() ? 0 : mario.GetGoombas()[0].box.y) << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Goomba patrol movement & gravity landing verified (Grounded Y=" 
+                  << mario.GetGoombas()[0].box.y << ")" << std::endl;
+
+        // 4.11 板栗仔踩怪压扁、马里奥腾空反弹与飘字验证 (Task 5.2)
+        mario.Reset();
+        mario.ForceClearEntities();
+        mario.ForceAddGoomba(50.0f, 67.0f, 0.0f); // 放置在平地 X=50
+        // 将马里奥放置在板栗仔头顶上方并处于下落状态
+        mario.ForceSetPosition(50.0f, 61.0f);
+        score_before = mario.GetScore();
+        // 模拟连续推进几帧下落踩压
+        for (int i = 0; i < 5; ++i) {
+            mario.Update(0.016f);
+            if (!mario.GetGoombas().empty() && mario.GetGoombas()[0].is_squished) break;
+        }
+        if (mario.GetGoombas().empty() || !mario.GetGoombas()[0].is_squished) {
+            std::cerr << "[FAIL] Goomba was not squished upon Mario head stomp!" << std::endl;
+            std::exit(1);
+        }
+        if (mario.GetMarioVy() >= 0.0f) {
+            std::cerr << "[FAIL] Mario did not rebound upward after squishing Goomba! Vy=" << mario.GetMarioVy() << std::endl;
+            std::exit(1);
+        }
+        if (mario.GetScore() < score_before + 200) {
+            std::cerr << "[FAIL] Squishing Goomba did not grant +200 score!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Goomba stomp & squish reaction verified (Squished=true, Rebound Vy=" 
+                  << mario.GetMarioVy() << ", Score=" << mario.GetScore() << ")" << std::endl;
+
+        // 验证 0.4s 之后薄饼残影自动消除
+        for (int i = 0; i < 30; ++i) mario.Update(0.016f);
+        if (mario.GetGoombas()[0].is_alive) {
+            std::cerr << "[FAIL] Squished Goomba pancake did not despawn after timer!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Squished Goomba pancake auto-despawn verified" << std::endl;
+
+        // 4.12 板栗仔侧面碰撞触发马里奥阵亡测试 (Task 5.2)
+        mario.Reset();
+        mario.ForceClearEntities();
+        mario.ForceAddGoomba(70.0f, 67.0f, 0.0f);
+        mario.ForceSetPosition(66.0f, 65.0f); // 侧向贴合发生横向擦碰
+        mario.Update(0.016f);
+        if (mario.GetMarioState() != MarioState::Dead) {
+            std::cerr << "[FAIL] Mario failed to trigger death upon side collision with Goomba!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Goomba side hit Mario death trigger verified (State=Dead)" << std::endl;
+
+        // 4.13 终点旗杆碰撞、顺杆滑落、旗帜降落、漫步终点与时间折算结算测试 (Task 5.3)
+        mario.Reset();
+        mario.ForceClearEntities();
+        // 放置在旗杆左侧
+        float pole_x = map.GetFlagpoleX();
+        mario.ForceSetPosition(pole_x - 1.0f, 30.0f);
+        mario.Update(0.016f); // 触碰旗杆
+        if (mario.GetMarioState() != MarioState::FlagSliding) {
+            std::cerr << "[FAIL] Touching flagpole failed to trigger FlagSliding state!" << std::endl;
+            std::exit(1);
+        }
+        float flag_init_y = mario.GetFlagY();
+        // 模拟沿杆滑落 30 帧
+        for (int i = 0; i < 30; ++i) mario.Update(0.016f);
+        if (mario.GetFlagY() <= flag_init_y) {
+            std::cerr << "[FAIL] Flag did not slide down the pole! FlagY=" << mario.GetFlagY() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Flagpole touch & slide animation verified (FlagY=" << mario.GetFlagY() << ")" << std::endl;
+
+        // 模拟滑落至地面，进入 WalkingToCastle
+        for (int i = 0; i < 60; ++i) mario.Update(0.016f);
+        if (mario.GetMarioState() != MarioState::WalkingToCastle && mario.GetMarioState() != MarioState::LevelClear) {
+            std::cerr << "[FAIL] Mario did not transition to WalkingToCastle after landing!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario reached ground & walking to castle verified" << std::endl;
+
+        // 模拟漫步完成进入 LevelClear 并快速折算时间
+        for (int i = 0; i < 50; ++i) mario.Update(0.016f);
+        mario.ForceFinishTimeTally();
+        if (!mario.IsGameOver()) {
+            std::cerr << "[FAIL] Level clear time tally did not complete with GameOver flag!" << std::endl;
+            std::exit(1);
+        }
+        // 验证数据库持久化
+        int mario_high = db.GetHighScore("mario");
+        if (mario_high < 1000) {
+            std::cerr << "[FAIL] Level clear score was not persisted to SQLite! HighScore=" << mario_high << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Level clear time score tally & SQLite persistence verified (Score=" 
+                  << mario.GetScore() << ", HighScore=" << mario_high << ")" << std::endl;
+
+        // 4.14 状态复位验证
+        mario.Reset();
+        if (mario.GetScore() != 0 || mario.GetCoins() != 0 || mario.GetCameraX() != 0.0f ||
+            mario.GetBouncingBlockCount() != 0 || mario.GetBouncingCoinCount() != 0) {
             std::cerr << "[FAIL] Mario Reset failed!" << std::endl;
             std::exit(1);
         }
@@ -514,7 +654,7 @@ void RunGamesSelfTest() {
     }
 
     std::cout << "----------------------------------------" << std::endl;
-    std::cout << "[SUCCESS] ALL Day 4 Game Tests Passed 100%!" << std::endl;
+    std::cout << "[SUCCESS] ALL Day 5 Game Tests Passed 100%!" << std::endl;
     std::cout << "========================================" << std::endl;
 }
 
@@ -732,7 +872,7 @@ void RunInteractiveDemo(int custom_w = 0, int custom_h = 0, bool auto_resize = t
 // 终端快捷指引大厅 (针对无参数执行 retro 时)
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   (Day 4)\n";
+    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   (Day 5)\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Direct Game Dispatch:\n";
     std::cout << "    retro dino            Launch Google Chrome Dino Runner\n";

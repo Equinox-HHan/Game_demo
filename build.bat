@@ -19,7 +19,7 @@ if not exist "%BUILD_DIR%\sqlite3.o" (
     echo [INFO] Reusing cached SQLite3 object %BUILD_DIR%\sqlite3.o
 )
 
-echo [INFO] Compiling C++17 Arcade Engine ^& Day 4 Games...
+echo [INFO] Compiling C++17 Arcade Engine ^& Day 5 Games (Dino + Snake + Tetris + Mario Full Polish)...
 g++ -std=c++17 -O2 -Isrc -Isrc/engine -Isrc/db -Isrc/games src/main.cpp src/engine/TerminalDriver.cpp src/engine/TerminalCanvas.cpp src/db/LocalDatabase.cpp src/games/dino/DinoGame.cpp src/games/snake/SnakeGame.cpp src/games/tetris/TetrisGame.cpp src/games/mario/LevelMap.cpp src/games/mario/MarioGame.cpp "%BUILD_DIR%\sqlite3.o" -lkernel32 -luser32 -lshell32 -lwinmm -o "%BUILD_DIR%\retro.exe"
 
 if errorlevel 1 (

@@ -13,6 +13,8 @@ enum class MarioState {
     Jumping,
     Falling,
     Dead,
+    FlagSliding,
+    WalkingToCastle,
     LevelClear
 };
 
@@ -24,6 +26,38 @@ struct Goomba {
     bool is_squished = false;
     float squish_timer = 0.0f;
     bool is_grounded = false;
+    int anim_frame = 0;
+    float anim_timer = 0.0f;
+};
+
+// 弹跳震颤砖块 (Task 5.1: 问号砖/普通砖被顶击时向上微弹 2~3 像素落回)
+struct BouncingBlock {
+    int col = 0;
+    int row = 0;
+    TileType type = TileType::Air;
+    float offset_y = 0.0f;
+    float vy = -32.0f;
+    bool active = true;
+};
+
+// 跃出并下落的金币动画实体 (Task 5.1: 顶问号砖跃出 5~7 像素并翻转)
+struct BouncingCoin {
+    float x = 0.0f;
+    float y = 0.0f;
+    float vy = -75.0f;
+    float life = 0.42f;
+    int anim_frame = 0;
+    bool active = true;
+};
+
+// 浮空得分飘字效果 (如踩怪 +200, 顶金币 +200)
+struct FloatingText {
+    float x = 0.0f;
+    float y = 0.0f;
+    std::string text;
+    Pixel color{255, 255, 255};
+    float life = 0.60f;
+    bool active = true;
 };
 
 class MarioGame : public IGame {
@@ -44,7 +78,7 @@ public:
     GameReport GetReport() const override;
     std::string GetGameId() const override { return "mario"; }
 
-    // Day 4 自动化/无头逻辑自测专用接口
+    // Day 4 & Day 5 自动化/无头逻辑自测专用接口
     float GetMarioX() const { return mario_box_.x; }
     float GetMarioY() const { return mario_box_.y; }
     float GetMarioVx() const { return vx_; }
@@ -53,30 +87,47 @@ public:
     float GetCameraX() const { return camera_x_; }
     int GetScore() const { return score_; }
     int GetCoins() const { return coins_collected_; }
+    MarioState GetMarioState() const { return state_; }
     bool IsLevelClear() const { return state_ == MarioState::LevelClear; }
+    float GetTimeRemaining() const { return time_remaining_; }
+    float GetFlagY() const { return flag_y_; }
     const LevelMap& GetLevelMap() const { return level_map_; }
+
+    // 实体与动效自测查询
+    size_t GetGoombaCount() const { return goombas_.size(); }
+    const std::vector<Goomba>& GetGoombas() const { return goombas_; }
+    std::vector<Goomba>& GetGoombasMutable() { return goombas_; }
+    size_t GetBouncingBlockCount() const { return bouncing_blocks_.size(); }
+    size_t GetBouncingCoinCount() const { return bouncing_coins_.size(); }
+    size_t GetFloatingTextCount() const { return floating_texts_.size(); }
 
     void SimulateMove(float direction); // -1.0f: left, +1.0f: right, 0.0f: stop
     void SimulateJump();
     void SimulateJumpRelease();
     void ForceSetPosition(float x, float y);
     void ForceClearEntities() { goombas_.clear(); }
+    void ForceAddGoomba(float x, float y, float vx = -18.0f);
+    void ForceTriggerFlagpoleHit();
+    void ForceFinishTimeTally();
 
 private:
     void ResetPlayer();
     void UpdatePlayerPhysics(float dt);
     void UpdateCamera();
     void UpdateEntities(float dt);
+    void UpdateEffects(float dt);
     void CheckEntityCollisions();
     void OnHeadHitTile(const RectF& tile_box);
     void TriggerDeath();
-    void TriggerLevelClear();
+    void TriggerFlagpoleHit();
+    void AddFloatingText(float x, float y, const std::string& text, Pixel color);
 
     // 绘制子模块
     void DrawBackground(TerminalCanvas& canvas, int render_offset_y);
     void DrawLevelTiles(TerminalCanvas& canvas, int render_offset_y);
     void DrawGoombas(TerminalCanvas& canvas, int render_offset_y);
     void DrawMario(TerminalCanvas& canvas, int render_offset_y);
+    void DrawEffects(TerminalCanvas& canvas, int render_offset_y);
     void DrawHUD(TerminalCanvas& canvas);
 
     int canvas_w_ = 120;
@@ -94,6 +145,9 @@ private:
     MarioState state_ = MarioState::Normal;
     float death_timer_ = 0.0f;
     float clear_timer_ = 0.0f;
+    float flag_y_ = 12.0f; // 终点旗帜当前高度 (随马里奥滑落)
+    float time_tally_accum_ = 0.0f;
+    bool score_persisted_ = false;
 
     // 摄像机单向卷轴
     float camera_x_ = 0.0f;
@@ -116,8 +170,11 @@ private:
     float jump_buffer_timer_ = 0.0f;
     bool last_jump_key_state_ = false;
 
-    // 敌人列表
+    // 实体与动态特效列表
     std::vector<Goomba> goombas_;
+    std::vector<BouncingBlock> bouncing_blocks_;
+    std::vector<BouncingCoin> bouncing_coins_;
+    std::vector<FloatingText> floating_texts_;
 };
 
 } // namespace retro
