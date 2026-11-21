@@ -4,6 +4,51 @@
 
 ---
 
+## 0. 当前项目进度总览（Progress Dashboard）
+
+> **最后同步基线**：Commit `9b938d4`（分支 `main`） · **整体完成度**：**5 / 7 阶段（约 71%）** · **当前状态**：本地引擎 + 本地 SQLite + 四合一游戏玩法全部闭环，自动化回归测试 100% 绿灯，即将进入 **Day 6（Cloudflare D1 云端同步）**。
+
+### 0.1 七日里程碑状态看板
+
+| 迭代阶段 | 核心主题 | 状态 | 关键提交（Commit） | 交付与验收摘要 |
+| :--- | :--- | :---: | :--- | :--- |
+| **Day 1** | 终端底层驱动、半字符真彩画布与嵌入式 SQLite 闭环 | ✅ 已完成 | `ca20fca` | VT100 驱动、120×80 差量双缓冲画布、静态内嵌 `sqlite3.c` 及自动建表持久化 |
+| **Day 2** | 双轻量基准玩法闭环（小恐龙 + 贪吃蛇）与自适应画布 | ✅ 已完成 | `7a76118`, `a44a292` | `IGame` 抽象接口、画布动态自适应、原生矢量文本层、复合碰撞体与 2×2 精细像素 |
+| **Day 3** | 经典俄罗斯方块引擎、SRS 踢墙与消行手感 | ✅ 已完成 | `b475ee8`, `d586d8e` | 12×20 街机宽幅容器、7-Bag、SRS 踢墙、0.5s 锁死延迟、Ghost 虚影、Hold 暂存 |
+| **Day 4** | 像素马里奥物理引擎、AABB 动力学与横向卷轴关卡 | ✅ 已完成 | `ef1112c`, `93d3c33` | 160×14 World 1-1 关卡解析、分离轴 AABB、60FPS 键态直采、土狼时间与台阶圆滑吸附 |
+| **Day 5** | 像素马里奥核心交互（顶砖、踩怪、金币、旗杆通关） | ✅ 已完成 | `9b938d4` | 问号砖/红砖弹跳与金币飘字、板栗仔巡逻/踩扁/侧碰、旗杆滑落与时间折算持久化 |
+| **Day 6** | 云端 Serverless（Cloudflare D1）与后台非阻塞异步同步 | ⬜ 待开发 | — | 待搭建 `cloud/` Worker+D1 REST API 与客户端 `CloudSyncWorker` 异步线程 |
+| **Day 7** | 终端 ASCII 艺术大厅、CLI 全量调度与一键发布脚本 | ⬜ 待开发 | — | 待实现 `AsciiLobby`、调色盘热切、`retro rank/sync` 以及 `build.bat`/`play.ps1`/`play.sh` |
+
+### 0.2 仓库代码资产盘点（不含第三方 `sqlite3.c/.h`）
+
+当前项目自研 C++17 核心代码共 **21 个源码文件、6,433 行**：
+
+| 模块 | 文件清单 | 代码行数 | 当前职责与状态 |
+| :--- | :--- | :---: | :--- |
+| **驱动与渲染引擎** | `src/engine/{Color.h, TerminalDriver.h/.cpp, TerminalCanvas.h/.cpp}` | 842 | ✅ VT100/Raw Input、`IsKeyDown` 硬件键态、`timeBeginPeriod(1)`、半字符差量双缓冲 + 原生矢量文本层 |
+| **本地数据库层** | `src/db/{LocalDatabase.h/.cpp}` + `sqlite3.h/.c` | 401（自研） | ✅ WAL 模式、匿名设备指纹 `retro-*`、最高分 MAX 聚合、累计局数/金币、本地配置存取 |
+| **宿主与自测框架** | `src/main.cpp`, `src/games/IGame.h` | 994 | ✅ 60 FPS `RunGameHost`（含 10 帧降频缩放检测）、CLI 路由、全量无头自动化测试套件 |
+| **Google 小恐龙** | `src/games/dino/DinoGame.h/.cpp` | 928 | ✅ 16×16 像素暴龙、多盒复合碰撞体、仙人掌/双帧翼龙、昼夜交替、扬尘微粒与整百金币 |
+| **经典贪吃蛇** | `src/games/snake/SnakeGame.h/.cpp` | 637 | ✅ 2×2 细密像素自适应网格、2 级输入缓冲队列、防反向锁、限时金苹果进度条 |
+| **经典俄罗斯方块** | `src/games/tetris/{TetrisGame.h/.cpp, TetrominoData.h}` | 1,058 | ✅ 12×20 街机宽幅网格、7-Bag、SRS 踢墙、0.5s Lock Delay、Ghost/Hold、4 行 TETRIS 爆奖 |
+| **像素马里奥** | `src/games/mario/{MarioGame.h/.cpp, LevelMap.h/.cpp, Physics.h}` | 1,573 | ✅ 160×14 关卡、分离轴 AABB、单向卷轴、顶砖出币、板栗仔 AI 与踩扁、旗杆通关时间折算 |
+| **构建与辅助环境** | `CMakeLists.txt`, `pyproject.toml`, `main.py`, `.gitignore` | — | ✅ C++17 CMake 静态链接配置（Win32 链接 `winmm`）与 `uv` Python 3.13 辅助环境骨架 |
+
+### 0.3 最新自动化验证基线
+
+当前 `retro.exe` 已编译就绪，基线回归测试 **100% 绿灯通过**：
+* `.\retro.exe --test-db`：**全部通过**（建库、设备 ID 生成、最高分 MAX 保护、累计统计 `play_count/total_coins`、本地配置读写）。
+* `.\retro.exe --test-games`：**全部通过（36 项 PASS 断言）**，覆盖：
+  * `DinoGame`（5 项）：起跳冲量、重力接地、下蹲状态、奔跑计分、Reset 复原；
+  * `SnakeGame`（4 项）：网格步进、转向、防反向自噬锁、撞墙 Game Over；
+  * `TetrisGame`（9 项）：7-Bag 出块、左墙夹持、右墙 SRS 踢墙、硬降加分、单行消行下沉、4 行 TETRIS 800 分、Hold 单次锁存、堆叠顶出 Game Over、Reset 复原；
+  * `MarioGame`（18 项）：160×14 关卡解析与 6 个实体锚点、初始接地、50% 可变跳跃截断、重力落地、水管 X 轴阻隔、单向卷轴与左边界截断、24px 高管越障、悬崖大跳、问号砖顶击弹跳与金币飘字、红砖震颤加分、板栗仔重力着陆、踩怪压扁反弹与薄饼消散、侧碰阵亡、旗杆滑落与旗帜下降、着陆漫步城堡、剩余时间折算加分及 SQLite 持久化、Reset 复原。
+
+---
+
+---
+
 ## 1. 核心定位与工程设计原则
 
 1. **终端原生沉浸（100% Terminal-Native）**：不依赖外部 GUI 弹窗，游戏画面直接渲染在用户的命令行终端（PowerShell、CMD、Windows Terminal、Linux Bash、macOS zsh）内部，尽显纯粹的 Unix/BBS 极客复古美感。
@@ -243,8 +288,10 @@ sequenceDiagram
 1. **降频检测**：主循环维持 60 FPS，但以 10 帧为一个检测步频（约 166ms 检测一次）。既能实现用户拖拽窗口时的“秒级跟手动感自适应”，又将系统调用开销压缩至每秒仅 6 次，CPU 占用率低于 0.1%。
 2. **缓存安全重置**：`canvas.Resize()` 动态重构 `front_buffer_`、`back_buffer_`、`text_grid_` 与 `front_text_grid_`，并触发 `driver.ClearScreen()` 与 `canvas.ForceRedraw()`，彻底消除拖拽过程中的脏像素、边缘幽灵字符与重影。
 3. **游戏逻辑无缝联动**：
-   * **DinoGame**：地面物理基准线 `ground_y_` 动态更新为 `canvas_h - 14`，云朵生成范围自适应拉伸，右侧障碍物刷新坐标自适应新边界；
-   * **SnakeGame**：网格单元格维持 $3 \times 3$ 像素，自动按新画布长宽重新计算最佳行列数（`grid_w_ = (canvas_w - 8) / 3`, `grid_h_ = (canvas_h - 12) / 3`），重新计算居中偏移量，并使用 `std::clamp` 安全截断已有蛇身与食物坐标，绝不产生越界越位。
+   * **DinoGame**：地面物理基准线 `ground_y_` 动态更新为 `canvas_h - 14`，云朵与夜空星月生成范围自适应拉伸，右侧障碍物刷新坐标自适应新边界；
+   * **SnakeGame**：单元格经 Day 2 打磨升级为高密度 $2 \times 2$ 像素（颗粒度减小 50%），按画布尺寸自适应重新计算网格行列数与居中偏移量，并使用 `std::clamp` 安全截断已有蛇身与食物坐标，绝不越界；
+   * **TetrisGame**：自动根据终端视口高度动态切换方块单元格像素尺寸（2×2 或 3×3）并重新居中 12×20 棋盘与两侧 Hold / Next / Score 面板；
+   * **MarioGame**：动态更新垂直渲染偏移 `render_offset_y_` 与横向卷轴视口宽度，确保 14 行关卡地形（84 像素高）始终贴合当前画布视窗。
 
 ### 4.6 混合渲染架构：终端原生矢量文本图层与半字符像素融合（Hybrid Text Layer）
 在低分辨率半字符像素画布（如 120×80）中，若使用点阵位图（如 3×5、4×6 像素字模）绘制文字，字符极其粗糙扭曲，数字 `8`、`0`、`6` 或字母 `B`、`D` 极难辨别，严重损害街机 HUD看板、比分面板与结算弹窗的观感。
@@ -278,39 +325,59 @@ sequenceDiagram
    * 若 `cur_text.ch == 0`：正常执行上半像素与下半像素比对，输出半字符 `▀`。
 3. **视觉效果**：既保留了纯粹复古的街机像素美学，又赋予了文字信息 100% 现代超清的极致可读性。
 
+### 4.7 高精度帧同步与双模输入架构（1ms Timer & Hardware Key Polling）
+1. **1ms 多媒体高精度时钟（Windows `winmm`）**：驱动初始化时调用 `timeBeginPeriod(1)`（退出时 `timeEndPeriod(1)`），消除默认 15.6ms 系统时钟粒度导致的 `sleep_for` 帧间隔抖动，锁定稳定 60 FPS。
+2. **事件轮询 + 硬件键态直采双模输入**：
+   * 离散操作游戏（贪吃蛇、俄罗斯方块、菜单导航）使用 `PollKey()` 非阻塞事件队列；
+   * 连续动作平台游戏（像素马里奥）叠加 `IsKeyDown(KeyCode)` 硬件级实时键态查询（并带窗口焦点校验），彻底消除操作系统按键自动重复延迟（Auto-Repeat Delay）带来的起步顿挫与长按断触。
+
 ---
 
-## 5. 四合一子游戏算法与设计规范
+## 5. 四合一子游戏算法与当前实现规范
 
-### 5.1 Google 经典小恐龙（Dino Runner）
-* **核心物理**：跳跃采用初速度加重力累加；长按空格持续施加小幅向上升力（可变跳跃高度）；按 `S` 键直接给向下的冲量（下蹲俯冲）。
-* **障碍物生成**：地面仙人掌（单棵、双连）、空中低飞翼龙（需下蹲避开）与高飞翼龙（可直接跑过）。
+### 5.1 Google 经典小恐龙（Dino Runner — ✅ 已闭环）
+* **核心物理**：起跳初速度 `-102.0f`、重力 `210.0f`（顶点跃升 24.8px），长按空格提供可变上升升力，空中按 `S` 键赋予向下俯冲冲量；采用**多盒复合碰撞体**（头部/躯干/腿部独立判定盒 + 障碍物内缩容错边距）。
+* **障碍物与氛围**：16×16 像素暴龙与 22×9 下蹲流线造型，支持单/双/巨型仙人掌与低/高空双帧扇翅翼龙；包含奔跑扬尘粒子、昼夜模式切换（夜空星月）、整百闪烁提速与街机金币奖励。
 
-### 5.2 经典贪吃蛇（Classic Snake）
-* **核心机制**：$30 \times 20$ 虚拟网格，`std::deque<Point>` 记录蛇身坐标，时钟分频器控制步进速度，支持加速金苹果与穿墙道具机制。
+### 5.2 经典贪吃蛇（Classic Snake — ✅ 已闭环）
+* **核心机制**：自适应画布的 **$2 \times 2$ 高密像素网格**（120×80 默认画布下为 $54 \times 34$ 网格），`std::deque<GridPoint>` 记录蛇身，初始步频 95ms 随吃果递增。
+* **手感与视觉**：2 级连按输入缓冲队列（`input_queue_`）+ 同帧防自噬反向锁；立体宝石倒角渐变蛇身、明眸吐信蛇头与收窄蛇尾；限时闪烁金苹果（7 秒倒计时 HUD 进度条 `GOLD [====--]`）与街机金币累计。
 
-### 5.3 经典俄罗斯方块（Tetris）
-* **核心机制**：$10 \times 20$ 核心方块容器，7 种标准骨牌，支持 0.5 秒触底锁死延迟（Lock Delay）、踢墙旋转与消除多行闪烁。
+### 5.3 经典俄罗斯方块（Tetris — ✅ 已闭环）
+* **核心机制**：由经典 10 列拓宽升级为 **$12 \times 20$ 街机宽幅容器**，7-Bag 公平随机发牌器与 Next 队列预览。
+* **现代街机手感**：完整标准 **SRS 踢墙旋转偏移表**、0.5s 触底锁死延迟（Lock Delay，最多支持 15 次移动/旋转重置）、Ghost 落点虚影投影、`C` 键 Hold 单次暂存锁存、空格硬降加分；满行纯白高亮闪烁消行，4 行满消触发 `★ TETRIS! +800 ★` 霓虹特效与双倍金币。
 
-### 5.4 像素马里奥（Mario Platformer）
-* **纯文本关卡构建**：代码中以字符数组定义地形（`#` 地面、`?` 问号砖、`E` 板栗仔怪、`|` 旗杆）。
-* **AABB 物理与核心交互**：
-  * 分离轴碰撞检测，长短按跳跃高度动态截断；
-  * 顶问号砖：砖块在画布中微弹跳 2 像素，跃出一枚金色金币；
-  * 踩怪判定：下落时踩中怪物头部，怪兽压扁并延迟消除，马里奥反弹腾空。
+### 5.4 像素马里奥（Mario Platformer — ✅ 已闭环）
+* **纯文本关卡构建**：`LevelMap` 解析 **160 列 × 14 行** World 1-1 复刻 ASCII 关卡（`kTileSize = 6`，涵盖 `#` 地面、`B` 红砖、`?` 问号箱、`[]/{}` 水管、`S` 阶梯、`|/*` 旗杆、`C` 金币、`E` 板栗仔）。
+* **AABB 物理与手感调优**：$5 \times 7$ 像素碰撞盒分离轴解算；60FPS 键态直采、起跳初速 $130.0$ px/s（最大跃升 33.8px，从容越过 24px 高管与悬崖）、松键 50% 垂直速度截断、土狼时间（0.12s）、预跳跃缓冲（0.14s）、台阶边缘圆滑吸附（2.2px）及单向向右平滑卷轴摄像机。
+* **完整交互与通关闭环**：
+  * 顶击问号砖/红砖：砖块上弹 2~3px 弹性回落，问号砖转为铁砖并跃出 3 帧旋转金币 + `+200` 飘字，红砖震颤 `+50`；
+  * 板栗仔巡逻 AI：遇阻自动掉头、重力落体；下落踩头压扁为薄饼残影（0.35s 自动消散）并赋予标准/蓄力反弹（-85 / -120 px/s），侧碰触发死亡抛物线；
+  * 旗杆终点结算：`FlagSliding`（顺杆滑落 + 绿旗同步下降）→ `WalkingToCastle`（自动漫步城堡）→ `LevelClear`（剩余时间每秒 50 分飞速折算 + 1000 通关大奖 → 自动持久化写入 SQLite）。
 
 ---
 
 ## 6. CLI 指令式启动与一键分发机制
 
+### 6.1 当前已实现指令（Day 1 ~ Day 5）
 ```bash
-retro            # 默认唤起交互式终端 ASCII 艺术大厅
-retro dino       # 直达小恐龙跑酷
-retro snake      # 直达贪吃蛇
-retro tetris     # 直达俄罗斯方块
-retro mario      # 直达像素马里奥
-retro rank       # 打印四款游戏的本地与云端最高分榜单
-retro sync       # 手动触发一次本地未提交分数的云端强制同步
+retro                 # 当前打印快捷指令指引看板（Day 7 升级为交互式 ASCII 大厅）
+retro dino            # ✅ 直达 Google 小恐龙跑酷
+retro snake           # ✅ 直达经典贪吃蛇
+retro tetris          # ✅ 直达经典俄罗斯方块
+retro mario           # ✅ 直达像素马里奥
+retro demo            # ✅ 启动 Day 1 弹球渲染引擎基准演示
+retro --test-games    # ✅ 执行四合一游戏全量无头自动化回归测试（36 项断言）
+retro --test-db       # ✅ 执行本地 SQLite3 集成自测
+retro --test-render   # ✅ 执行 60 FPS 差量渲染性能基准测试
+retro --help          # ✅ 查看命令行帮助
+```
+
+### 6.2 待接入指令（Day 6 ~ Day 7 规划）
+```bash
+retro                 # ⬜ 唤起全屏交互式终端 ASCII 艺术大厅（支持 T 键切换调色盘）
+retro rank            # ⬜ 打印四款游戏的本地最高分与云端 D1 全球 Top 10 榜单
+retro sync            # ⬜ 手动触发一次本地未提交分数的云端强制对齐同步
 ```
 
 ---
@@ -377,17 +444,19 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    D1["Day 1<br/>引擎底座与本地DB"] --> D2["Day 2<br/>小恐龙与贪吃蛇闭环"]
-    D2 --> D3["Day 3<br/>经典俄罗斯方块"]
-    D3 --> D4["Day 4<br/>马里奥物理与地图"]
-    D4 --> D5["Day 5<br/>马里奥交互与结算"]
-    D5 --> D6["Day 6<br/>Serverless云端DB"]
-    D6 --> D7["Day 7<br/>大厅与一行流发布"]
+    D1["✅ Day 1<br/>引擎底座与本地DB"] --> D2["✅ Day 2<br/>小恐龙与贪吃蛇闭环"]
+    D2 --> D3["✅ Day 3<br/>经典俄罗斯方块"]
+    D3 --> D4["✅ Day 4<br/>马里奥物理与地图"]
+    D4 --> D5["✅ Day 5<br/>马里奥交互与结算"]
+    D5 --> D6["⬜ Day 6 (Next)<br/>Serverless云端DB"]
+    D6 --> D7["⬜ Day 7<br/>大厅与一行流发布"]
 ```
 
 ---
 
 ### Day 1：终端底层驱动、半字符真彩画布与嵌入式 SQLite 闭环
+
+> **当前状态**：✅ **已完成并提交 (Commit: `ca20fca`)**，`retro --test-db` 与 `retro --test-render` 全量通过。
 
 * **前置回顾**：项目环境与依赖确认（C++17 编译器可用性、`uv` 虚拟环境管理正常）。
 * **Task 1.1：终端虚拟终端（VT100）驱动与非阻塞键盘监听**
@@ -420,7 +489,7 @@ flowchart LR
 
 ### Day 2：双轻量基准玩法闭环（Google 小恐龙 + 经典贪吃蛇）
 
-> **当前状态**：**已完成首轮闭环与提交 (Commit: `7a76118`)**，自动化测试通过率 100%，现阶段进入体验调优与手感打磨。
+> **当前状态**：✅ **已完成全量闭环、体验打磨与提交 (Commits: `7a76118`, `a44a292`)**，自动化测试通过率 100%。
 
 * **前置回顾（Day 1 回顾清单）**：
   1. 验证 `TerminalDriver` 光标恢复与按键捕获稳定性；
@@ -463,7 +532,7 @@ flowchart LR
 
 ### Day 3：经典俄罗斯方块（Tetris Engine）与消行手感
 
-> **当前状态**：**已完成 Day 3 全量开发、自测闭环与宽幅优化**，自动化测试通过率 100%（覆盖 7-bag 生成、左右夹持、SRS 踢墙、硬降、消行下沉、4行 TETRIS 爆奖、Hold 锁存与 Game Over 判定；容器优化升级为 12 列宽幅街机布局）。
+> **当前状态**：✅ **已完成全量开发、宽幅优化与提交 (Commits: `b475ee8`, `d586d8e`)**，自动化测试通过率 100%（覆盖 7-bag 生成、左右夹持、SRS 踢墙、硬降、消行下沉、4 行 TETRIS 爆奖、Hold 锁存与 Game Over 判定；容器优化升级为 12 列宽幅街机布局）。
 
 * **前置回顾（Day 2 回顾清单）**：
   1. 回归运行小恐龙与贪吃蛇，确认按键与渲染无冲突；
@@ -481,14 +550,14 @@ flowchart LR
 
 ### Day 4：像素马里奥基础物理引擎与横向卷轴关卡
 
-> **当前状态**：**已完成 Day 4 全量开发与手感/碰撞深度优化**，自动化测试通过率 100%（覆盖 160 列关卡 ASCII 解析、实体锚点映射、5×7 分离轴 AABB 动力学、50% 可变跳跃高度截断、单向平滑卷轴摄像机、土狼时间、跳跃缓冲与台阶边缘圆滑吸附 Ledge Step Assist）。
+> **当前状态**：✅ **已完成全量开发、手感/碰撞深度优化与提交 (Commits: `ef1112c`, `93d3c33`)**，自动化测试通过率 100%（覆盖 160 列关卡 ASCII 解析、实体锚点映射、5×7 分离轴 AABB 动力学、50% 可变跳跃高度截断、单向平滑卷轴摄像机、土狼时间、跳跃缓冲与台阶边缘圆滑吸附 Ledge Step Assist）。
 
 * **前置回顾（Day 3 回顾清单）**：
   1. 回归俄罗斯方块连续消行逻辑与边界检测；
   2. 检查本地数据库各游戏最高分隔离记录情况。
 * **Task 4.1：ASCII 纯文本字符关卡解析器**
   * **代码文件**：`src/games/mario/LevelMap.h`, `src/games/mario/LevelMap.cpp`
-  * **实现细节**：解析 120+ 字符宽度关卡文本，映射硬砖（`#`）、问号箱（`?`）、怪物（`E`）、旗杆（`|`）。
+  * **实现细节**：解析 160 列 × 14 行经典 World 1-1 ASCII 关卡文本，映射地面（`#`）、红砖（`B`）、问号箱（`?`）、水管（`[]/{}`）、阶梯（`S`）、金币（`C`）、怪物（`E`）、旗杆（`|/*`）。
 * **Task 4.2：分离轴 AABB 动力学与可变跳跃曲线**
   * **代码文件**：`src/games/mario/Physics.h`, `src/games/mario/MarioGame.h`, `src/games/mario/MarioGame.cpp`
   * **核心算法**：$5 \times 7$ 像素碰撞盒；先 X 轴位移修正，再 Y 轴位移修正并更新接地；松开跳跃键衰减 50% 垂直速度。
@@ -507,7 +576,7 @@ flowchart LR
 
 ### Day 5：像素马里奥核心交互打磨（顶砖、踩怪、金币与通关）
 
-> **当前状态**：**已完成 Day 5 全量核心交互开发与动效打磨**，自动化无头测试套件通过率 100%（全量覆盖：问号砖碰撞弹跳、金币腾空翻转与浮空分、普通红砖震颤弹跳、板栗仔巡逻遇阻掉头 AI、重力着陆、下落垂直踩扁压扁残影、按键蓄力高低反弹、侧碰阵亡、终点旗杆碰撞触碰、顺杆滑落动画、旗帜同步降落、落地漫步走向城堡、剩余时间飞速折算加分以及本地 SQLite 数据持久化）。
+> **当前状态**：✅ **已完成全量核心交互开发、动效打磨与提交 (Commit: `9b938d4`)**，自动化无头测试套件通过率 100%（四款游戏共 36 项 PASS 断言全部绿灯）。
 
 * **前置回顾（Day 4 回顾清单）**：
   1. 回归马里奥 AABB 落地与跳跃手感；
@@ -521,81 +590,87 @@ flowchart LR
   * **实现细节**：触碰旗杆触发状态机切换为 `FlagSliding`，马里奥双手攀杆匀速滑落；终点绿色锦旗同步向下滑降；触底后翻转至右侧进入 `WalkingToCastle` 自动漫步；漫步完成后进入 `LevelClear`，剩余时间以每秒 50 分飞速扣减倒算累计至总分；最终加上 1000 分通关大奖并自动持久化写入本地 SQLite 数据库，弹出街机金色结算面板。
 * **Task 5.4：Day 5 自动化无头回归自测套件扩展**
   * **命令行接口**：`retro --test-games`
-  * **覆盖项**：全量回归 Google 小恐龙、贪吃蛇、俄罗斯方块，以及马里奥 Day 4 动力学与 Day 5 核心交互（共 14 项精细化自测点，100% 绿灯全通）。
+  * **覆盖项**：全量回归 Google 小恐龙（5 项）、贪吃蛇（4 项）、俄罗斯方块（9 项），以及马里奥 Day 4~5 动力学与核心交互（14 组用例 / 18 项断言），100% 绿灯全通。
 
 ---
 
 ### Day 6：云端 Serverless（Cloudflare D1）与后台非阻塞异步同步
 
-* **前置回顾（Day 5 回顾清单）**：
-  1. 完整走通四款游戏的单机游玩与本地计分流程；
-  2. 确认本地 SQLite 表数据完整、结构统一。
+> **当前状态**：⬜ **待开发（下一阶段核心目标）**。Day 1 ~ Day 5 基线已全部验收完毕，可在用户确认后直接启动。
+
+* **前置回顾（Day 5 回顾清单 — 已核验绿灯）**：
+  1. 四款游戏（`dino` / `snake` / `tetris` / `mario`）单机游玩与本地 SQLite 计分闭环完毕；
+  2. 运行 `.\retro.exe --test-db` 与 `.\retro.exe --test-games` 均 100% 通过，本地表结构（`users` / `leaderboards` / `local_inventory`）与第 3.2 节规范完全一致。
 * **Task 6.1：Cloudflare D1 数据库初始化与 Worker REST API 编写**
   * **代码文件**：`cloud/wrangler.toml`, `cloud/schema.sql`, `cloud/src/index.ts`
   * **核心接口**：`POST /api/score`（UPSERT 记录最高分）、`GET /api/leaderboard?game=xxx`。
 * **Task 6.2：客户端后台异步网络同步线程（`CloudSyncWorker`）**
   * **代码文件**：`src/db/CloudSyncWorker.h`, `src/db/CloudSyncWorker.cpp`
-  * **核心设计**：独立 `std::thread` 任务队列，2.0 秒超时保护，弱网离线不卡顿。
-* **Task 6.3：断网降级与脏数据重试验证**
-  * **验收标准**：拔网线游玩 60 FPS 稳定运行；网络恢复后执行 `retro sync` 自动补交。
+  * **核心设计**：独立 `std::thread` 任务队列，Windows 使用 WinHTTP（免第三方依赖）/ Linux 使用 libcurl 或轻量 socket，2.0 秒超时保护，弱网离线不卡顿。
+* **Task 6.3：断网降级、`retro sync` / `retro rank` 联调与脏数据重试验证**
+  * **验收标准**：拔网线游玩 60 FPS 稳定运行；网络恢复后执行 `retro sync` 自动补交，`retro rank` 展示本地与云端榜单。
 
 ---
 
 ### Day 7：终端 ASCII 大厅、CLI 调度器与一键安装脚本交付
 
+> **当前状态**：⬜ **待开发（收官交付阶段）**。
+
 * **前置回顾（Day 6 回顾清单）**：
   1. 验证云端 D1 排行榜拉取与本地缓存一致性；
   2. 确认后台同步线程无内存泄漏或死锁。
 * **Task 7.1：极客复古 ASCII 艺术大厅（`AsciiLobby`）**
-  * **目标**：终端大标题、四合一卡带列表、按 `T` 键即时切换调色盘（NES、Matrix、GameBoy、Amber）。
-* **Task 7.2：命令行调度器分发（`main.cpp`）**
-  * **目标**：解析参数，支持 `retro`、`retro dino`、`retro rank` 等指令直达。
-* **Task 7.3：一键启动脚本与最终单文件打包交付**
-  * **代码文件**：`play.ps1`（Windows）、`play.sh`（Linux/macOS）
+  * **代码文件**：`src/lobby/AsciiLobby.h`, `src/lobby/AsciiLobby.cpp`
+  * **目标**：终端大标题、四合一卡带列表、按 `T` 键即时切换调色盘（NES、Matrix、GameBoy、Amber）并持久化至 `local_inventory`。
+* **Task 7.2：命令行调度器分发完善（`main.cpp`）**
+  * **目标**：无参数执行 `retro` 直接进入 `AsciiLobby`，完整支持 `retro [dino|snake|tetris|mario|rank|sync]` 与 `README.md` 同步更新。
+* **Task 7.3：一键构建/启动脚本与最终单文件打包交付**
+  * **代码文件**：`build.bat`（本地一键构建）、`play.ps1`（Windows 一行流）、`play.sh`（Linux/macOS 一行流）
   * **验收标准**：全新终端执行一行脚本，5 秒内拉起并呈现终端大厅，全链路闭环，正式上线！
 
 ---
 
-## 10. 代码工程结构规范
+## 10. 代码工程结构规范与落地状态
 
 ```text
 game_demo/
-├── ANTIGRAVITY.md              # 完整架构蓝图与落地细化路线图
-├── README.md                   # 面向开发者与玩家的展示文档
-├── pyproject.toml              # 基于 uv 的 Python 辅助工具配置
-├── .python-version             # Python 运行约束
-├── .gitignore                  # Git 忽略配置（过滤 .venv、build、*.db 等）
-├── CMakeLists.txt              # CMake 静态编译构建脚本
-├── build.bat                   # Windows 极速一键本地构建
-├── play.ps1                    # 面向 Windows 用户的一键启动 PowerShell 脚本
-├── play.sh                     # 面向 Linux/macOS 用户的一键启动 Bash 脚本
-├── cloud/                      # 云端 Serverless 部署目录 (Cloudflare Worker)
-│   ├── wrangler.toml           # D1 与 Worker 配置文件
-│   ├── schema.sql              # 云端 D1 数据库初始化建表脚本
+├── ANTIGRAVITY.md                  # [✅ 已落地] 完整架构蓝图、进度总览与落地细化路线图
+├── README.md                       # [✅ 已落地] 面向开发者与玩家的展示文档（Day 7 同步终版状态）
+├── pyproject.toml                  # [✅ 已落地] 基于 uv 的 Python 3.13 辅助工具配置
+├── .python-version                 # [✅ 已落地] Python 运行版本约束
+├── main.py                         # [✅ 已落地] Python 辅助工具骨架入口
+├── .gitignore                      # [✅ 已落地] Git 忽略配置（过滤 .venv、build、*.exe、*.db 等）
+├── CMakeLists.txt                  # [✅ 已落地] C++17 CMake 静态编译脚本（Win32 含 winmm 链接）
+├── build.bat                       # [⬜ 待建 - Day 7] Windows 极速一键本地构建脚本
+├── play.ps1                        # [⬜ 待建 - Day 7] 面向 Windows 用户的一键启动 PowerShell 脚本
+├── play.sh                         # [⬜ 待建 - Day 7] 面向 Linux/macOS 用户的一键启动 Bash 脚本
+├── cloud/                          # [⬜ 待建 - Day 6] 云端 Serverless 部署目录 (Cloudflare Worker)
+│   ├── wrangler.toml               # D1 与 Worker 配置文件
+│   ├── schema.sql                  # 云端 D1 数据库初始化建表脚本
 │   └── src/
-│       └── index.ts            # Worker REST API (上报分数 / 获取排行榜)
+│       └── index.ts                # Worker REST API (上报分数 / 获取排行榜)
 └── src/
-    ├── main.cpp                # CLI 参数分发与主循环入口
+    ├── main.cpp                    # [✅ 已落地, 940 行] CLI 路由、60FPS 游戏宿主与 36 项无头自测套件
     ├── engine/
-    │   ├── TerminalDriver.h/.cpp   # ANSI 虚拟终端配置、Raw Input 驱动
-    │   ├── TerminalCanvas.h/.cpp   # 半字符(▀)真彩像素双缓冲画布
-    │   └── Color.h                 # 复古调色盘色彩定义
+    │   ├── TerminalDriver.h/.cpp   # [✅ 已落地, 409 行] VT100 驱动、Raw Input、IsKeyDown 与 1ms 定时器
+    │   ├── TerminalCanvas.h/.cpp   # [✅ 已落地, 383 行] 半字符(▀)真彩双缓冲画布 + 原生矢量文本层
+    │   └── Color.h                 # [✅ 已落地,  50 行] 24-bit TrueColor 与复古调色盘色彩定义
     ├── db/
-    │   ├── sqlite3.h / sqlite3.c   # 官方 SQLite 单源文件（静态编译内嵌）
-    │   ├── LocalDatabase.h/.cpp    # 本地 SQLite 操作封装（自动建表、增删改查）
-    │   └── CloudSyncWorker.h/.cpp  # 后台非阻塞异步网络同步线程
+    │   ├── sqlite3.h / sqlite3.c   # [✅ 已落地] 官方 SQLite 单源文件（静态编译内嵌）
+    │   ├── LocalDatabase.h/.cpp    # [✅ 已落地, 401 行] 本地 SQLite WAL 封装（自动建表、设备ID、读写）
+    │   └── CloudSyncWorker.h/.cpp  # [⬜ 待建 - Day 6] 后台非阻塞异步网络同步线程
     ├── lobby/
-    │   └── AsciiLobby.h/.cpp       # 终端 ASCII 艺术大厅
+    │   └── AsciiLobby.h/.cpp       # [⬜ 待建 - Day 7] 终端 ASCII 艺术大厅与调色盘热切
     └── games/
-        ├── IGame.h                 # 小游戏统一抽象接口
-        ├── dino/                   # Google 小恐龙
+        ├── IGame.h                 # [✅ 已落地,  54 行] 小游戏统一抽象生命周期与战报接口
+        ├── dino/                   # [✅ 已落地, 928 行] Google 小恐龙（多盒碰撞、16×16 暴龙、昼夜微粒）
         │   └── DinoGame.h/.cpp
-        ├── snake/                  # 经典贪吃蛇
+        ├── snake/                  # [✅ 已落地, 637 行] 经典贪吃蛇（2×2 高密像素、2级输入队列、金苹果）
         │   └── SnakeGame.h/.cpp
-        ├── tetris/                 # 俄罗斯方块
+        ├── tetris/                 # [✅ 已落地,1058 行] 经典俄罗斯方块（12×20 宽幅、7-Bag、SRS、Hold）
         │   ├── TetrisGame.h/.cpp
         │   └── TetrominoData.h
-        └── mario/                  # 像素马里奥
+        └── mario/                  # [✅ 已落地,1573 行] 像素马里奥（160×14 关卡、AABB、顶砖/踩怪/通关）
             ├── MarioGame.h/.cpp
             ├── LevelMap.h/.cpp
             └── Physics.h
