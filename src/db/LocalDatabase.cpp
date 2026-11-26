@@ -1,12 +1,12 @@
 #include "LocalDatabase.h"
 #include "sqlite3.h"
 
-#include <filesystem>
 #include <cstdlib>
-#include <random>
-#include <sstream>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <random>
+#include <sstream>
 
 #if defined(_WIN32) || defined(_WIN64)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -26,6 +26,16 @@ LocalDatabase::LocalDatabase() = default;
 
 LocalDatabase::~LocalDatabase() {
     Close();
+}
+
+bool LocalDatabase::IsOpen() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return db_ != nullptr;
+}
+
+std::string LocalDatabase::GetDbPath() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return db_path_;
 }
 
 std::string LocalDatabase::ResolveDefaultDbPath() {
@@ -53,6 +63,7 @@ std::string LocalDatabase::ResolveDefaultDbPath() {
 }
 
 bool LocalDatabase::Open(const std::string& custom_path) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (db_) return true;
 
     db_path_ = custom_path.empty() ? ResolveDefaultDbPath() : custom_path;
@@ -63,7 +74,7 @@ bool LocalDatabase::Open(const std::string& custom_path) {
             std::filesystem::create_directories(p.parent_path());
         }
     } catch (const std::exception& e) {
-        std::cerr << "[LocalDatabase] Failed to create directories for: " << db_path_ 
+        std::cerr << "[LocalDatabase] Failed to create directories for: " << db_path_
                   << " (" << e.what() << ")" << std::endl;
         return false;
     }
@@ -78,7 +89,8 @@ bool LocalDatabase::Open(const std::string& custom_path) {
         return false;
     }
 
-    // Enable WAL and foreign keys
+    // Enable WAL, busy timeout (for concurrent background sync), and foreign keys
+    sqlite3_busy_timeout(db_, 1500);
     sqlite3_exec(db_, "PRAGMA journal_mode = WAL;", nullptr, nullptr, nullptr);
     sqlite3_exec(db_, "PRAGMA foreign_keys = ON;", nullptr, nullptr, nullptr);
 
@@ -94,10 +106,12 @@ bool LocalDatabase::Open(const std::string& custom_path) {
 }
 
 void LocalDatabase::Close() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (db_) {
         sqlite3_close(db_);
         db_ = nullptr;
     }
+    device_id_.clear();
 }
 
 bool LocalDatabase::InitSchema() {
@@ -132,6 +146,18 @@ bool LocalDatabase::InitSchema() {
             updated_at      DATETIME DEFAULT CURRENT_TIMESTAMP
         );
 
+        -- 4. Local-only cloud sync outbox (Day 6)
+        CREATE TABLE IF NOT EXISTS sync_queue (
+            game_id         TEXT PRIMARY KEY,
+            high_score      INTEGER NOT NULL DEFAULT 0,
+            play_count      INTEGER NOT NULL DEFAULT 0,
+            total_coins     INTEGER NOT NULL DEFAULT 0,
+            synced          INTEGER NOT NULL DEFAULT 0,
+            retry_count     INTEGER NOT NULL DEFAULT 0,
+            last_error      TEXT NOT NULL DEFAULT '',
+            updated_at      DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+
         -- Index for fast ranking lookup
         CREATE INDEX IF NOT EXISTS idx_game_rank ON leaderboards(game_id, high_score DESC);
     )";
@@ -139,7 +165,7 @@ bool LocalDatabase::InitSchema() {
     char* err_msg = nullptr;
     int rc = sqlite3_exec(db_, schema, nullptr, nullptr, &err_msg);
     if (rc != SQLITE_OK) {
-        std::cerr << "[LocalDatabase] Schema creation failed: " 
+        std::cerr << "[LocalDatabase] Schema creation failed: "
                   << (err_msg ? err_msg : "unknown error") << std::endl;
         sqlite3_free(err_msg);
         return false;
@@ -164,6 +190,7 @@ std::string LocalDatabase::GenerateDeviceId() {
 }
 
 std::string LocalDatabase::GetDeviceId() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!device_id_.empty()) return device_id_;
     if (!db_) return "";
 
@@ -173,21 +200,72 @@ std::string LocalDatabase::GetDeviceId() {
     } else {
         device_id_ = GenerateDeviceId();
         SetConfig("device_id", device_id_);
+    }
 
-        // Also insert into users table
-        sqlite3_stmt* stmt = nullptr;
-        const char* sql = "INSERT OR IGNORE INTO users (device_id, nickname) VALUES (?, 'RetroGeek');";
-        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-            sqlite3_bind_text(stmt, 1, device_id_.c_str(), -1, SQLITE_STATIC);
-            sqlite3_step(stmt);
-            sqlite3_finalize(stmt);
-        }
+    // Ensure user row exists
+    sqlite3_stmt* stmt = nullptr;
+    const char* sql = "INSERT OR IGNORE INTO users (device_id, nickname) VALUES (?, 'RetroGeek');";
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, device_id_.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
     }
 
     return device_id_;
 }
 
+std::string LocalDatabase::GetNickname() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_) return "RetroGeek";
+
+    std::string dev_id = GetDeviceId();
+    const char* sql = "SELECT nickname FROM users WHERE device_id = ?;";
+    sqlite3_stmt* stmt = nullptr;
+    std::string nick = "RetroGeek";
+
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, dev_id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char* text = sqlite3_column_text(stmt, 0);
+            if (text && text[0] != '\0') nick = reinterpret_cast<const char*>(text);
+        }
+        sqlite3_finalize(stmt);
+    }
+    return nick;
+}
+
+bool LocalDatabase::SetNickname(const std::string& nickname) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_) return false;
+
+    std::string clean = nickname;
+    while (!clean.empty() && (clean.front() == ' ' || clean.front() == '\t')) clean.erase(clean.begin());
+    while (!clean.empty() && (clean.back() == ' ' || clean.back() == '\t')) clean.pop_back();
+    if (clean.empty()) clean = "RetroGeek";
+    if (clean.size() > 24) clean.resize(24);
+
+    std::string dev_id = GetDeviceId();
+    const char* sql = "UPDATE users SET nickname = ?, last_active_at = CURRENT_TIMESTAMP WHERE device_id = ?;";
+    sqlite3_stmt* stmt = nullptr;
+    bool ok = false;
+
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, clean.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, dev_id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_DONE) {
+            ok = true;
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    if (ok) {
+        SetConfig("nickname", clean);
+    }
+    return ok;
+}
+
 int LocalDatabase::GetHighScore(const std::string& game_id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!db_) return 0;
 
     std::string dev_id = GetDeviceId();
@@ -196,8 +274,8 @@ int LocalDatabase::GetHighScore(const std::string& game_id) {
     int high_score = 0;
 
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, game_id.c_str(), -1, SQLITE_STATIC);
-        sqlite3_bind_text(stmt, 2, dev_id.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 1, game_id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, dev_id.c_str(), -1, SQLITE_TRANSIENT);
 
         if (sqlite3_step(stmt) == SQLITE_ROW) {
             high_score = sqlite3_column_int(stmt, 0);
@@ -208,41 +286,86 @@ int LocalDatabase::GetHighScore(const std::string& game_id) {
     return high_score;
 }
 
-bool LocalDatabase::SaveScore(const std::string& game_id, int score, int coins) {
+bool LocalDatabase::EnqueueSyncRecordLocked(const std::string& game_id, int high_score, int play_count, int total_coins) {
     if (!db_) return false;
 
-    std::string dev_id = GetDeviceId();
-
-    // UPSERT style logic
     const char* sql = R"(
-        INSERT INTO leaderboards (game_id, device_id, high_score, play_count, total_coins, updated_at)
-        VALUES (?, ?, ?, 1, ?, CURRENT_TIMESTAMP)
-        ON CONFLICT(game_id, device_id) DO UPDATE SET
-            high_score = MAX(leaderboards.high_score, excluded.high_score),
-            play_count = leaderboards.play_count + 1,
-            total_coins = leaderboards.total_coins + excluded.total_coins,
-            updated_at = CURRENT_TIMESTAMP;
+        INSERT INTO sync_queue (game_id, high_score, play_count, total_coins, synced, retry_count, last_error, updated_at)
+        VALUES (?, ?, ?, ?, 0, 0, '', CURRENT_TIMESTAMP)
+        ON CONFLICT(game_id) DO UPDATE SET
+            high_score  = MAX(sync_queue.high_score, excluded.high_score),
+            play_count  = MAX(sync_queue.play_count, excluded.play_count),
+            total_coins = MAX(sync_queue.total_coins, excluded.total_coins),
+            synced      = 0,
+            updated_at  = CURRENT_TIMESTAMP;
     )";
 
     sqlite3_stmt* stmt = nullptr;
-    bool success = false;
-
+    bool ok = false;
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, game_id.c_str(), -1, SQLITE_STATIC);
-        sqlite3_bind_text(stmt, 2, dev_id.c_str(), -1, SQLITE_STATIC);
-        sqlite3_bind_int(stmt, 3, score);
-        sqlite3_bind_int(stmt, 4, coins);
-
+        sqlite3_bind_text(stmt, 1, game_id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 2, high_score);
+        sqlite3_bind_int(stmt, 3, play_count);
+        sqlite3_bind_int(stmt, 4, total_coins);
         if (sqlite3_step(stmt) == SQLITE_DONE) {
-            success = true;
+            ok = true;
         }
         sqlite3_finalize(stmt);
+    }
+    return ok;
+}
+
+bool LocalDatabase::SaveScore(const std::string& game_id, int score, int coins) {
+    std::function<void(const std::string&)> cb_copy;
+    bool success = false;
+
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        if (!db_) return false;
+
+        std::string dev_id = GetDeviceId();
+
+        // UPSERT style logic
+        const char* sql = R"(
+            INSERT INTO leaderboards (game_id, device_id, high_score, play_count, total_coins, updated_at)
+            VALUES (?, ?, ?, 1, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(game_id, device_id) DO UPDATE SET
+                high_score = MAX(leaderboards.high_score, excluded.high_score),
+                play_count = leaderboards.play_count + 1,
+                total_coins = leaderboards.total_coins + excluded.total_coins,
+                updated_at = CURRENT_TIMESTAMP;
+        )";
+
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_text(stmt, 1, game_id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 2, dev_id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int(stmt, 3, score);
+            sqlite3_bind_int(stmt, 4, coins);
+
+            if (sqlite3_step(stmt) == SQLITE_DONE) {
+                success = true;
+            }
+            sqlite3_finalize(stmt);
+        }
+
+        if (success) {
+            GameStats agg = GetGameStats(game_id);
+            EnqueueSyncRecordLocked(game_id, agg.high_score, agg.play_count, agg.total_coins);
+            cb_copy = score_saved_callback_;
+        }
+    }
+
+    // Invoke asynchronous cloud sync notification outside database mutex
+    if (success && cb_copy) {
+        cb_copy(game_id);
     }
 
     return success;
 }
 
 GameStats LocalDatabase::GetGameStats(const std::string& game_id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     GameStats stats;
     stats.game_id = game_id;
     if (!db_) return stats;
@@ -252,8 +375,8 @@ GameStats LocalDatabase::GetGameStats(const std::string& game_id) {
     sqlite3_stmt* stmt = nullptr;
 
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, game_id.c_str(), -1, SQLITE_STATIC);
-        sqlite3_bind_text(stmt, 2, dev_id.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 1, game_id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, dev_id.c_str(), -1, SQLITE_TRANSIENT);
 
         if (sqlite3_step(stmt) == SQLITE_ROW) {
             stats.high_score = sqlite3_column_int(stmt, 0);
@@ -269,6 +392,7 @@ GameStats LocalDatabase::GetGameStats(const std::string& game_id) {
 }
 
 std::vector<GameStats> LocalDatabase::GetAllGameStats() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     std::vector<GameStats> list;
     if (!db_) return list;
 
@@ -277,7 +401,7 @@ std::vector<GameStats> LocalDatabase::GetAllGameStats() {
     sqlite3_stmt* stmt = nullptr;
 
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, dev_id.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 1, dev_id.c_str(), -1, SQLITE_TRANSIENT);
 
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             GameStats s;
@@ -298,6 +422,7 @@ std::vector<GameStats> LocalDatabase::GetAllGameStats() {
 }
 
 std::string LocalDatabase::GetConfig(const std::string& key, const std::string& default_val) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!db_) return default_val;
 
     const char* sql = "SELECT item_value FROM local_inventory WHERE item_key = ?;";
@@ -305,7 +430,7 @@ std::string LocalDatabase::GetConfig(const std::string& key, const std::string& 
     std::string val = default_val;
 
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(stmt) == SQLITE_ROW) {
             const unsigned char* text = sqlite3_column_text(stmt, 0);
             if (text) val = reinterpret_cast<const char*>(text);
@@ -317,6 +442,7 @@ std::string LocalDatabase::GetConfig(const std::string& key, const std::string& 
 }
 
 bool LocalDatabase::SetConfig(const std::string& key, const std::string& val) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!db_) return false;
 
     const char* sql = R"(
@@ -331,8 +457,8 @@ bool LocalDatabase::SetConfig(const std::string& key, const std::string& val) {
     bool success = false;
 
     if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_STATIC);
-        sqlite3_bind_text(stmt, 2, val.c_str(), -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, val.c_str(), -1, SQLITE_TRANSIENT);
 
         if (sqlite3_step(stmt) == SQLITE_DONE) {
             success = true;
@@ -341,6 +467,159 @@ bool LocalDatabase::SetConfig(const std::string& key, const std::string& val) {
     }
 
     return success;
+}
+
+void LocalDatabase::SetScoreSavedCallback(std::function<void(const std::string&)> cb) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    score_saved_callback_ = std::move(cb);
+}
+
+std::vector<PendingSyncRecord> LocalDatabase::GetPendingSyncRecords() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    std::vector<PendingSyncRecord> list;
+    if (!db_) return list;
+
+    std::string dev_id = GetDeviceId();
+    std::string nick = GetNickname();
+
+    const char* sql = R"(
+        SELECT game_id, high_score, play_count, total_coins, retry_count, last_error, updated_at
+        FROM sync_queue
+        WHERE synced = 0
+        ORDER BY updated_at ASC;
+    )";
+
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            PendingSyncRecord rec;
+            const unsigned char* gid = sqlite3_column_text(stmt, 0);
+            if (gid) rec.game_id = reinterpret_cast<const char*>(gid);
+            rec.device_id = dev_id;
+            rec.nickname = nick;
+            rec.high_score = sqlite3_column_int(stmt, 1);
+            rec.play_count = sqlite3_column_int(stmt, 2);
+            rec.total_coins = sqlite3_column_int(stmt, 3);
+            rec.retry_count = sqlite3_column_int(stmt, 4);
+            const unsigned char* err = sqlite3_column_text(stmt, 5);
+            if (err) rec.last_error = reinterpret_cast<const char*>(err);
+            const unsigned char* upd = sqlite3_column_text(stmt, 6);
+            if (upd) rec.updated_at = reinterpret_cast<const char*>(upd);
+            list.push_back(std::move(rec));
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    return list;
+}
+
+int LocalDatabase::GetPendingSyncCount() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_) return 0;
+
+    const char* sql = "SELECT COUNT(*) FROM sync_queue WHERE synced = 0;";
+    sqlite3_stmt* stmt = nullptr;
+    int count = 0;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            count = sqlite3_column_int(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+    return count;
+}
+
+bool LocalDatabase::IsGameSynced(const std::string& game_id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_) return false;
+
+    const char* sql = "SELECT synced FROM sync_queue WHERE game_id = ?;";
+    sqlite3_stmt* stmt = nullptr;
+    bool synced = false;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, game_id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            synced = (sqlite3_column_int(stmt, 0) == 1);
+        }
+        sqlite3_finalize(stmt);
+    }
+    return synced;
+}
+
+bool LocalDatabase::MarkSynced(const std::string& game_id, int synced_high_score, int synced_play_count) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_) return false;
+
+    // 仅当期间没有更新更高的成绩或更多局数时才置 synced = 1，防止并发丢失新分数
+    const char* sql = R"(
+        UPDATE sync_queue
+        SET synced = CASE
+                WHEN high_score <= ? AND play_count <= ? THEN 1
+                ELSE 0
+            END,
+            retry_count = CASE
+                WHEN high_score <= ? AND play_count <= ? THEN 0
+                ELSE retry_count
+            END,
+            last_error = '',
+            updated_at = CURRENT_TIMESTAMP
+        WHERE game_id = ?;
+    )";
+
+    sqlite3_stmt* stmt = nullptr;
+    bool ok = false;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, synced_high_score);
+        sqlite3_bind_int(stmt, 2, synced_play_count);
+        sqlite3_bind_int(stmt, 3, synced_high_score);
+        sqlite3_bind_int(stmt, 4, synced_play_count);
+        sqlite3_bind_text(stmt, 5, game_id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_DONE) {
+            ok = true;
+        }
+        sqlite3_finalize(stmt);
+    }
+    return ok;
+}
+
+bool LocalDatabase::RecordSyncFailure(const std::string& game_id, const std::string& error_msg) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_) return false;
+
+    const char* sql = R"(
+        UPDATE sync_queue
+        SET synced = 0,
+            retry_count = retry_count + 1,
+            last_error = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE game_id = ?;
+    )";
+
+    sqlite3_stmt* stmt = nullptr;
+    bool ok = false;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, error_msg.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, game_id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_DONE) {
+            ok = true;
+        }
+        sqlite3_finalize(stmt);
+    }
+    return ok;
+}
+
+int LocalDatabase::QueueAllStatsForSync() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!db_) return 0;
+
+    auto all_stats = GetAllGameStats();
+    int queued = 0;
+    for (const auto& s : all_stats) {
+        if (EnqueueSyncRecordLocked(s.game_id, s.high_score, s.play_count, s.total_coins)) {
+            queued++;
+        }
+    }
+    return queued;
 }
 
 } // namespace retro

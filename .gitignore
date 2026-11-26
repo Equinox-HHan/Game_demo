@@ -36,3 +36,8 @@ local_arcade.db
 *.log
 tmp/
 scratch/
+
+# Cloud Worker (Node / Wrangler)
+node_modules/
+.wrangler/
+.dev.vars

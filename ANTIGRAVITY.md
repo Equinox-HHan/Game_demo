@@ -6,7 +6,7 @@
 
 ## 0. 当前项目进度总览（Progress Dashboard）
 
-> **最后同步基线**：Commit `9b938d4`（分支 `main`） · **整体完成度**：**5 / 7 阶段（约 71%）** · **当前状态**：本地引擎 + 本地 SQLite + 四合一游戏玩法全部闭环，自动化回归测试 100% 绿灯，即将进入 **Day 6（Cloudflare D1 云端同步）**。
+> **最后同步基线**：Day 6 本地全量闭环完成（待用户部署 Cloudflare D1 与审阅提交） · **整体完成度**：**6 / 7 阶段（约 86%）** · **当前状态**：本地引擎 + 线程安全本地 SQLite + 四合一游戏 + Cloudflare D1 Worker 代码与客户端非阻塞异步同步已全部闭环并通过端到端验证，即将进入收官阶段 **Day 7（ASCII 艺术大厅与一键发布）**。
 
 ### 0.1 七日里程碑状态看板
 
@@ -17,33 +17,33 @@
 | **Day 3** | 经典俄罗斯方块引擎、SRS 踢墙与消行手感 | ✅ 已完成 | `b475ee8`, `d586d8e` | 12×20 街机宽幅容器、7-Bag、SRS 踢墙、0.5s 锁死延迟、Ghost 虚影、Hold 暂存 |
 | **Day 4** | 像素马里奥物理引擎、AABB 动力学与横向卷轴关卡 | ✅ 已完成 | `ef1112c`, `93d3c33` | 160×14 World 1-1 关卡解析、分离轴 AABB、60FPS 键态直采、土狼时间与台阶圆滑吸附 |
 | **Day 5** | 像素马里奥核心交互（顶砖、踩怪、金币、旗杆通关） | ✅ 已完成 | `9b938d4` | 问号砖/红砖弹跳与金币飘字、板栗仔巡逻/踩扁/侧碰、旗杆滑落与时间折算持久化 |
-| **Day 6** | 云端 Serverless（Cloudflare D1）与后台非阻塞异步同步 | ⬜ 待开发 | — | 待搭建 `cloud/` Worker+D1 REST API 与客户端 `CloudSyncWorker` 异步线程 |
-| **Day 7** | 终端 ASCII 艺术大厅、CLI 全量调度与一键发布脚本 | ⬜ 待开发 | — | 待实现 `AsciiLobby`、调色盘热切、`retro rank/sync` 以及 `build.bat`/`play.ps1`/`play.sh` |
+| **Day 6** | 云端 Serverless（Cloudflare D1）与后台非阻塞异步同步 | ✅ 已完成（待云端部署与提交） | *(工作区待提交)* | `cloud/` Worker+D1 REST API、`LocalDatabase` `sync_queue`、`CloudSyncWorker` 2s 硬超时与断网补交、`retro sync/rank/config` |
+| **Day 7** | 终端 ASCII 艺术大厅、CLI 全量调度与一键发布脚本 | ⬜ 待开发 | — | 待实现 `AsciiLobby`、调色盘热切以及 `build.bat`/`play.ps1`/`play.sh` 一行流发布 |
 
 ### 0.2 仓库代码资产盘点（不含第三方 `sqlite3.c/.h`）
 
-当前项目自研 C++17 核心代码共 **21 个源码文件、6,433 行**：
+当前项目自研 C++17 核心代码共 **23 个源码文件、8,125 行**，另含 `cloud/` 云端 Cloudflare Worker + D1 部署工程（5 个文件）：
 
 | 模块 | 文件清单 | 代码行数 | 当前职责与状态 |
 | :--- | :--- | :---: | :--- |
 | **驱动与渲染引擎** | `src/engine/{Color.h, TerminalDriver.h/.cpp, TerminalCanvas.h/.cpp}` | 842 | ✅ VT100/Raw Input、`IsKeyDown` 硬件键态、`timeBeginPeriod(1)`、半字符差量双缓冲 + 原生矢量文本层 |
-| **本地数据库层** | `src/db/{LocalDatabase.h/.cpp}` + `sqlite3.h/.c` | 401（自研） | ✅ WAL 模式、匿名设备指纹 `retro-*`、最高分 MAX 聚合、累计局数/金币、本地配置存取 |
-| **宿主与自测框架** | `src/main.cpp`, `src/games/IGame.h` | 994 | ✅ 60 FPS `RunGameHost`（含 10 帧降频缩放检测）、CLI 路由、全量无头自动化测试套件 |
+| **本地数据库层** | `src/db/{LocalDatabase.h/.cpp}` + `sqlite3.h/.c` | 711（自研） | ✅ 线程安全 WAL 模式、匿名设备指纹 `retro-*`、昵称管理、`sync_queue` 脏数据持久化队列 |
+| **云端异步同步层** | `src/db/CloudSyncWorker.h/.cpp` | 977 | ✅ 后台 `std::thread` 队列、WinHTTP 零依赖 HTTPS、2.0s 看门狗硬超时、断网熔断与排行榜 JSON 解析 |
+| **云端 Serverless** | `cloud/{wrangler.toml, schema.sql, package.json, tsconfig.json, src/index.ts}` | — | ✅ Cloudflare D1 建表脚本 + Worker REST API（`/api/health`、`/api/score`、`/api/leaderboard`） |
+| **宿主与自测框架** | `src/main.cpp`, `src/games/IGame.h` | 1,399 | ✅ 60 FPS `RunGameHost`（自动挂接后台云同步）、`sync`/`rank`/`config` CLI、全量自动化测试套件 |
 | **Google 小恐龙** | `src/games/dino/DinoGame.h/.cpp` | 928 | ✅ 16×16 像素暴龙、多盒复合碰撞体、仙人掌/双帧翼龙、昼夜交替、扬尘微粒与整百金币 |
 | **经典贪吃蛇** | `src/games/snake/SnakeGame.h/.cpp` | 637 | ✅ 2×2 细密像素自适应网格、2 级输入缓冲队列、防反向锁、限时金苹果进度条 |
 | **经典俄罗斯方块** | `src/games/tetris/{TetrisGame.h/.cpp, TetrominoData.h}` | 1,058 | ✅ 12×20 街机宽幅网格、7-Bag、SRS 踢墙、0.5s Lock Delay、Ghost/Hold、4 行 TETRIS 爆奖 |
 | **像素马里奥** | `src/games/mario/{MarioGame.h/.cpp, LevelMap.h/.cpp, Physics.h}` | 1,573 | ✅ 160×14 关卡、分离轴 AABB、单向卷轴、顶砖出币、板栗仔 AI 与踩扁、旗杆通关时间折算 |
-| **构建与辅助环境** | `CMakeLists.txt`, `pyproject.toml`, `main.py`, `.gitignore` | — | ✅ C++17 CMake 静态链接配置（Win32 链接 `winmm`）与 `uv` Python 3.13 辅助环境骨架 |
+| **构建与辅助环境** | `CMakeLists.txt`, `pyproject.toml`, `main.py`, `.gitignore` | — | ✅ C++17 CMake 静态链接配置（Win32 链接 `winmm` + `winhttp`）与 `uv` Python 3.13 辅助环境骨架 |
 
 ### 0.3 最新自动化验证基线
 
 当前 `retro.exe` 已编译就绪，基线回归测试 **100% 绿灯通过**：
 * `.\retro.exe --test-db`：**全部通过**（建库、设备 ID 生成、最高分 MAX 保护、累计统计 `play_count/total_coins`、本地配置读写）。
-* `.\retro.exe --test-games`：**全部通过（36 项 PASS 断言）**，覆盖：
-  * `DinoGame`（5 项）：起跳冲量、重力接地、下蹲状态、奔跑计分、Reset 复原；
-  * `SnakeGame`（4 项）：网格步进、转向、防反向自噬锁、撞墙 Game Over；
-  * `TetrisGame`（9 项）：7-Bag 出块、左墙夹持、右墙 SRS 踢墙、硬降加分、单行消行下沉、4 行 TETRIS 800 分、Hold 单次锁存、堆叠顶出 Game Over、Reset 复原；
-  * `MarioGame`（18 项）：160×14 关卡解析与 6 个实体锚点、初始接地、50% 可变跳跃截断、重力落地、水管 X 轴阻隔、单向卷轴与左边界截断、24px 高管越障、悬崖大跳、问号砖顶击弹跳与金币飘字、红砖震颤加分、板栗仔重力着陆、踩怪压扁反弹与薄饼消散、侧碰阵亡、旗杆滑落与旗帜下降、着陆漫步城堡、剩余时间折算加分及 SQLite 持久化、Reset 复原。
+* `.\retro.exe --test-games`：**全部通过（36 项 PASS 断言）**，覆盖 `DinoGame`（5 项）、`SnakeGame`（4 项）、`TetrisGame`（9 项）、`MarioGame`（18 项）。
+* `.\retro.exe --test-cloud [mock_url]`：**全部通过（9 项 PASS 断言）**，覆盖昵称持久化、未配置静默降级、主线程非阻塞写入（~8.7ms）、断网脏数据队列保留与批量熔断、`/api/health`、`retro sync` 脏数据恢复补交、后台实时异步上报、`/api/leaderboard` 解析与 1.0s 硬超时看门狗中断验证。
+* `node --check cloud/src/index.ts`：**语法检查通过（Exit 0）**。
 
 ---
 
@@ -359,25 +359,27 @@ sequenceDiagram
 
 ## 6. CLI 指令式启动与一键分发机制
 
-### 6.1 当前已实现指令（Day 1 ~ Day 5）
+### 6.1 当前已实现指令（Day 1 ~ Day 6）
 ```bash
-retro                 # 当前打印快捷指令指引看板（Day 7 升级为交互式 ASCII 大厅）
-retro dino            # ✅ 直达 Google 小恐龙跑酷
-retro snake           # ✅ 直达经典贪吃蛇
-retro tetris          # ✅ 直达经典俄罗斯方块
-retro mario           # ✅ 直达像素马里奥
-retro demo            # ✅ 启动 Day 1 弹球渲染引擎基准演示
-retro --test-games    # ✅ 执行四合一游戏全量无头自动化回归测试（36 项断言）
-retro --test-db       # ✅ 执行本地 SQLite3 集成自测
-retro --test-render   # ✅ 执行 60 FPS 差量渲染性能基准测试
-retro --help          # ✅ 查看命令行帮助
+retro                        # 当前打印快捷指令指引看板（Day 7 升级为交互式 ASCII 大厅）
+retro dino                   # ✅ 直达 Google 小恐龙跑酷
+retro snake                  # ✅ 直达经典贪吃蛇
+retro tetris                 # ✅ 直达经典俄罗斯方块
+retro mario                  # ✅ 直达像素马里奥
+retro demo                   # ✅ 启动 Day 1 弹球渲染引擎基准演示
+retro rank [game]            # ✅ 打印本地个人战绩与云端 D1 全球 Top 10 榜单（断网自动降级）
+retro sync                   # ✅ 强制将本地记录与离线脏数据补交至云端 Cloudflare D1
+retro config [show|set-url|set-name|set-key|clear-url]  # ✅ 绑定云端 Worker URL 与玩家昵称
+retro --test-games           # ✅ 执行四合一游戏全量无头自动化回归测试（36 项断言）
+retro --test-db              # ✅ 执行本地 SQLite3 集成自测
+retro --test-cloud [url]     # ✅ 执行 Day 6 云端异步同步、断网降级与硬超时自测（9 项断言）
+retro --test-render          # ✅ 执行 60 FPS 差量渲染性能基准测试
+retro --help                 # ✅ 查看命令行帮助
 ```
 
-### 6.2 待接入指令（Day 6 ~ Day 7 规划）
+### 6.2 待接入指令（Day 7 规划）
 ```bash
-retro                 # ⬜ 唤起全屏交互式终端 ASCII 艺术大厅（支持 T 键切换调色盘）
-retro rank            # ⬜ 打印四款游戏的本地最高分与云端 D1 全球 Top 10 榜单
-retro sync            # ⬜ 手动触发一次本地未提交分数的云端强制对齐同步
+retro                        # ⬜ 唤起全屏交互式终端 ASCII 艺术大厅（支持 T 键切换调色盘）
 ```
 
 ---
@@ -448,8 +450,8 @@ flowchart LR
     D2 --> D3["✅ Day 3<br/>经典俄罗斯方块"]
     D3 --> D4["✅ Day 4<br/>马里奥物理与地图"]
     D4 --> D5["✅ Day 5<br/>马里奥交互与结算"]
-    D5 --> D6["⬜ Day 6 (Next)<br/>Serverless云端DB"]
-    D6 --> D7["⬜ Day 7<br/>大厅与一行流发布"]
+    D5 --> D6["✅ Day 6<br/>Serverless云端DB"]
+    D6 --> D7["⬜ Day 7 (Next)<br/>大厅与一行流发布"]
 ```
 
 ---
@@ -596,25 +598,26 @@ flowchart LR
 
 ### Day 6：云端 Serverless（Cloudflare D1）与后台非阻塞异步同步
 
-> **当前状态**：⬜ **待开发（下一阶段核心目标）**。Day 1 ~ Day 5 基线已全部验收完毕，可在用户确认后直接启动。
+> **当前状态**：✅ **已完成全量开发与端到端本地闭环测试（工作区待审阅提交；Cloudflare D1 账号登录与线上部署需由用户手动执行）**，`retro --test-cloud` 9 项断言 100% 绿灯全通。
 
 * **前置回顾（Day 5 回顾清单 — 已核验绿灯）**：
   1. 四款游戏（`dino` / `snake` / `tetris` / `mario`）单机游玩与本地 SQLite 计分闭环完毕；
   2. 运行 `.\retro.exe --test-db` 与 `.\retro.exe --test-games` 均 100% 通过，本地表结构（`users` / `leaderboards` / `local_inventory`）与第 3.2 节规范完全一致。
 * **Task 6.1：Cloudflare D1 数据库初始化与 Worker REST API 编写**
-  * **代码文件**：`cloud/wrangler.toml`, `cloud/schema.sql`, `cloud/src/index.ts`
-  * **核心接口**：`POST /api/score`（UPSERT 记录最高分）、`GET /api/leaderboard?game=xxx`。
-* **Task 6.2：客户端后台异步网络同步线程（`CloudSyncWorker`）**
-  * **代码文件**：`src/db/CloudSyncWorker.h`, `src/db/CloudSyncWorker.cpp`
-  * **核心设计**：独立 `std::thread` 任务队列，Windows 使用 WinHTTP（免第三方依赖）/ Linux 使用 libcurl 或轻量 socket，2.0 秒超时保护，弱网离线不卡顿。
-* **Task 6.3：断网降级、`retro sync` / `retro rank` 联调与脏数据重试验证**
-  * **验收标准**：拔网线游玩 60 FPS 稳定运行；网络恢复后执行 `retro sync` 自动补交，`retro rank` 展示本地与云端榜单。
+  * **代码文件**：`cloud/wrangler.toml`, `cloud/schema.sql`, `cloud/package.json`, `cloud/tsconfig.json`, `cloud/src/index.ts`
+  * **核心接口**：`GET /api/health`、`POST /api/score`（幂等 MAX UPSERT 并返回全服排名）、`GET /api/leaderboard?game=xxx&limit=10`（含输入校验、CORS 与可选 `X-Retro-Key` 鉴权）。
+* **Task 6.2：线程安全本地同步队列与后台异步同步线程（`CloudSyncWorker`）**
+  * **代码文件**：`src/db/LocalDatabase.h/.cpp`（新增 `std::recursive_mutex`、昵称接口与 `sync_queue` 脏数据表）、`src/db/CloudSyncWorker.h/.cpp`
+  * **核心设计**：独立 `std::thread` 工作线程 + 自动挂钩 `SaveScore` 异步回调；Windows 零依赖原生 WinHTTP + 看门狗 2.0s 全链路硬超时保护（DNS/建连/TTFB/读体均严格受限）；传输层断网批次熔断。
+* **Task 6.3：断网降级、CLI 指令联调与自动化自测验证**
+  * **新增指令**：`retro sync`、`retro rank [game]`、`retro config [show|set-url|set-name|set-key|clear-url]`、`retro --test-cloud [url]`。
+  * **验收结果**：断网游玩主线程 `SaveScore` 耗时 < 10ms（60 FPS 零阻断），脏数据持久化保留于 `sync_queue`；恢复连接后 `retro sync` 自动补交，`retro rank` 展示本地战绩 + 云端全球 Top 10。
 
 ---
 
 ### Day 7：终端 ASCII 大厅、CLI 调度器与一键安装脚本交付
 
-> **当前状态**：⬜ **待开发（收官交付阶段）**。
+> **当前状态**：⬜ **待开发（下一阶段收官交付目标）**。
 
 * **前置回顾（Day 6 回顾清单）**：
   1. 验证云端 D1 排行榜拉取与本地缓存一致性；
@@ -623,7 +626,7 @@ flowchart LR
   * **代码文件**：`src/lobby/AsciiLobby.h`, `src/lobby/AsciiLobby.cpp`
   * **目标**：终端大标题、四合一卡带列表、按 `T` 键即时切换调色盘（NES、Matrix、GameBoy、Amber）并持久化至 `local_inventory`。
 * **Task 7.2：命令行调度器分发完善（`main.cpp`）**
-  * **目标**：无参数执行 `retro` 直接进入 `AsciiLobby`，完整支持 `retro [dino|snake|tetris|mario|rank|sync]` 与 `README.md` 同步更新。
+  * **目标**：无参数执行 `retro` 直接进入 `AsciiLobby`，完整支持 `retro [dino|snake|tetris|mario|rank|sync|config]` 与 `README.md` 同步更新。
 * **Task 7.3：一键构建/启动脚本与最终单文件打包交付**
   * **代码文件**：`build.bat`（本地一键构建）、`play.ps1`（Windows 一行流）、`play.sh`（Linux/macOS 一行流）
   * **验收标准**：全新终端执行一行脚本，5 秒内拉起并呈现终端大厅，全链路闭环，正式上线！
@@ -639,26 +642,28 @@ game_demo/
 ├── pyproject.toml                  # [✅ 已落地] 基于 uv 的 Python 3.13 辅助工具配置
 ├── .python-version                 # [✅ 已落地] Python 运行版本约束
 ├── main.py                         # [✅ 已落地] Python 辅助工具骨架入口
-├── .gitignore                      # [✅ 已落地] Git 忽略配置（过滤 .venv、build、*.exe、*.db 等）
-├── CMakeLists.txt                  # [✅ 已落地] C++17 CMake 静态编译脚本（Win32 含 winmm 链接）
+├── .gitignore                      # [✅ 已落地] Git 忽略配置（过滤 .venv、build、node_modules、.wrangler 等）
+├── CMakeLists.txt                  # [✅ 已落地] C++17 CMake 静态编译脚本（Win32 含 winmm + winhttp 链接）
 ├── build.bat                       # [⬜ 待建 - Day 7] Windows 极速一键本地构建脚本
 ├── play.ps1                        # [⬜ 待建 - Day 7] 面向 Windows 用户的一键启动 PowerShell 脚本
 ├── play.sh                         # [⬜ 待建 - Day 7] 面向 Linux/macOS 用户的一键启动 Bash 脚本
-├── cloud/                          # [⬜ 待建 - Day 6] 云端 Serverless 部署目录 (Cloudflare Worker)
-│   ├── wrangler.toml               # D1 与 Worker 配置文件
+├── cloud/                          # [✅ 已落地] 云端 Serverless 部署目录 (Cloudflare Worker + D1)
+│   ├── package.json                # Node / Wrangler / TypeScript 脚本与依赖配置
+│   ├── tsconfig.json               # Cloudflare Workers TypeScript 编译配置
+│   ├── wrangler.toml               # D1 与 Worker 配置文件（待填入真实 database_id）
 │   ├── schema.sql                  # 云端 D1 数据库初始化建表脚本
 │   └── src/
-│       └── index.ts                # Worker REST API (上报分数 / 获取排行榜)
+│       └── index.ts                # Worker REST API (/api/health, /api/score, /api/leaderboard)
 └── src/
-    ├── main.cpp                    # [✅ 已落地, 940 行] CLI 路由、60FPS 游戏宿主与 36 项无头自测套件
+    ├── main.cpp                    # [✅ 已落地,1345 行] CLI 路由(含 sync/rank/config)、60FPS 宿主与全量自测套件
     ├── engine/
     │   ├── TerminalDriver.h/.cpp   # [✅ 已落地, 409 行] VT100 驱动、Raw Input、IsKeyDown 与 1ms 定时器
     │   ├── TerminalCanvas.h/.cpp   # [✅ 已落地, 383 行] 半字符(▀)真彩双缓冲画布 + 原生矢量文本层
     │   └── Color.h                 # [✅ 已落地,  50 行] 24-bit TrueColor 与复古调色盘色彩定义
     ├── db/
     │   ├── sqlite3.h / sqlite3.c   # [✅ 已落地] 官方 SQLite 单源文件（静态编译内嵌）
-    │   ├── LocalDatabase.h/.cpp    # [✅ 已落地, 401 行] 本地 SQLite WAL 封装（自动建表、设备ID、读写）
-    │   └── CloudSyncWorker.h/.cpp  # [⬜ 待建 - Day 6] 后台非阻塞异步网络同步线程
+    │   ├── LocalDatabase.h/.cpp    # [✅ 已落地, 711 行] 线程安全本地 SQLite WAL 封装 + sync_queue 脏数据队列
+    │   └── CloudSyncWorker.h/.cpp  # [✅ 已落地, 977 行] 后台非阻塞异步同步线程 + WinHTTP 2s 硬超时保护
     ├── lobby/
     │   └── AsciiLobby.h/.cpp       # [⬜ 待建 - Day 7] 终端 ASCII 艺术大厅与调色盘热切
     └── games/

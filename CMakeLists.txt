@@ -17,6 +17,7 @@ set(SOURCES
     src/engine/TerminalDriver.cpp
     src/engine/TerminalCanvas.cpp
     src/db/LocalDatabase.cpp
+    src/db/CloudSyncWorker.cpp
     src/db/sqlite3.c
     src/games/dino/DinoGame.cpp
     src/games/snake/SnakeGame.cpp
@@ -34,7 +35,7 @@ target_compile_definitions(retro PRIVATE
 )
 
 if (WIN32)
-    target_link_libraries(retro PRIVATE kernel32 user32 shell32 winmm)
+    target_link_libraries(retro PRIVATE kernel32 user32 shell32 winmm winhttp)
 else()
     target_link_libraries(retro PRIVATE pthread dl)
 endif()

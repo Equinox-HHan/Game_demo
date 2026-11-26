@@ -2,6 +2,7 @@
 #include "engine/TerminalCanvas.h"
 #include "engine/Color.h"
 #include "db/LocalDatabase.h"
+#include "db/CloudSyncWorker.h"
 #include "games/IGame.h"
 #include "games/dino/DinoGame.h"
 #include "games/snake/SnakeGame.h"
@@ -9,6 +10,7 @@
 #include "games/mario/MarioGame.h"
 
 #include <iostream>
+#include <iomanip>
 #include <chrono>
 #include <thread>
 #include <cmath>
@@ -671,6 +673,10 @@ void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0
     LocalDatabase& db = LocalDatabase::Instance();
     db.Open(); // 开启默认用户数据库
 
+    // Day 6: 启动后台非阻塞云端异步同步线程 (弱网/断网静默降级，永不阻塞 60 FPS 主循环)
+    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    cloud.Start();
+
     int term_cols = 120, term_rows = 40;
     driver.GetTerminalSize(term_cols, term_rows);
 
@@ -736,8 +742,14 @@ void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0
         }
     }
 
+    // 退出前短暂等待进行中的异步上报 (最多 300ms)，随后优雅回收后台线程
+    cloud.WaitForIdle(300);
+    cloud.Stop();
+
     driver.Restore();
-    std::cout << "\n[Retro Arcade] Exited " << game->GetGameId() << " cleanly. Screen restored.\n" << std::endl;
+    std::cout << "\n[Retro Arcade] Exited " << game->GetGameId()
+              << " cleanly. Screen restored. [Cloud: " << cloud.GetStateLabel()
+              << ", Pending: " << db.GetPendingSyncCount() << "]\n" << std::endl;
 }
 
 // Day 1 弹球 Foundation Demo
@@ -869,10 +881,387 @@ void RunInteractiveDemo(int custom_w = 0, int custom_h = 0, bool auto_resize = t
     std::cout << "[Retro Arcade] Exited cleanly. Screen restored." << std::endl;
 }
 
+// Day 6 云端异步同步、断网降级与脏数据重试自动化自测
+void RunCloudSelfTest(const std::string& mock_url = "") {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[Day 6] Running CloudSyncWorker Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_cloud_arcade.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_cloud_arcade.db")) {
+        std::cerr << "[FAIL] Failed to open test_cloud_arcade.db!" << std::endl;
+        std::exit(1);
+    }
+
+    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    cloud.Stop();
+    cloud.SetTimeoutMs(1000);
+
+    // 1. 验证未配置端点时的静默本地优先降级
+    cloud.SetEndpoint("");
+    db.SetNickname("CloudTester");
+    if (db.GetNickname() != "CloudTester") {
+        std::cerr << "[FAIL] Nickname persistence failed!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Nickname persistence verified (CloudTester)" << std::endl;
+
+    db.SaveScore("dino", 880, 5);
+    if (db.GetPendingSyncCount() != 1) {
+        std::cerr << "[FAIL] Expected 1 pending sync record after SaveScore, got: "
+                  << db.GetPendingSyncCount() << std::endl;
+        std::exit(1);
+    }
+    SyncSummary uncfg = cloud.SyncAllBlocking(false);
+    if (uncfg.configured || db.GetPendingSyncCount() != 1) {
+        std::cerr << "[FAIL] Unconfigured cloud sync should gracefully keep dirty record!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Unconfigured local-only graceful fallback verified (Pending=1)" << std::endl;
+
+    // 2. 验证断网/不可达地址非阻塞写入与脏数据保留 (模拟拔网线 60 FPS 零阻断)
+    cloud.SetEndpoint("http://127.0.0.1:1");
+    cloud.Start();
+
+    auto t0 = std::chrono::steady_clock::now();
+    db.SaveScore("snake", 420, 4);
+    db.SaveScore("tetris", 1600, 3);
+    auto t1 = std::chrono::steady_clock::now();
+    auto main_thread_us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+
+    if (main_thread_us > 150000) {
+        std::cerr << "[FAIL] SaveScore blocked main thread too long: " << main_thread_us << "us" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Non-blocking SaveScore main-thread latency verified (" << main_thread_us << " us)" << std::endl;
+
+    // 等待后台线程完成失败尝试
+    if (!cloud.WaitForIdle(6000)) {
+        std::cerr << "[FAIL] CloudSyncWorker did not become idle within timeout!" << std::endl;
+        std::exit(1);
+    }
+
+    auto pending_after_offline = db.GetPendingSyncRecords();
+    if (pending_after_offline.size() != 3) {
+        std::cerr << "[FAIL] Expected 3 dirty records preserved after offline failure, got: "
+                  << pending_after_offline.size() << std::endl;
+        std::exit(1);
+    }
+    bool has_retry_and_err = true;
+    for (const auto& rec : pending_after_offline) {
+        if (rec.retry_count < 1 || rec.last_error.empty()) {
+            has_retry_and_err = false;
+        }
+    }
+    if (!has_retry_and_err || cloud.GetState() != CloudState::Offline) {
+        std::cerr << "[FAIL] Offline failure metadata not recorded properly! State="
+                  << cloud.GetStateLabel() << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Offline degradation & dirty outbox preservation verified (Pending=3, State=OFFLINE)" << std::endl;
+
+    cloud.Stop();
+
+    // 3. 若提供了本地 Mock Server 或真实 Worker URL，则执行全链路 HTTP 联调、补交、排行拉取与超时验证
+    if (!mock_url.empty()) {
+        std::cout << "[TEST] End-to-End Cloud HTTP Sync against: " << mock_url << std::endl;
+        cloud.SetEndpoint(mock_url);
+        cloud.SetTimeoutMs(2000);
+
+        // 3.1 健康检查
+        std::string health_detail;
+        if (!cloud.CheckHealth(health_detail)) {
+            std::cerr << "[FAIL] Health check failed: " << health_detail << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] GET /api/health verified (" << health_detail << ")" << std::endl;
+
+        // 3.2 断网恢复后执行补交 (模拟 `retro sync`)
+        SyncSummary resync = cloud.SyncAllBlocking(false);
+        if (resync.attempted != 3 || resync.succeeded != 3 || resync.failed != 0 || db.GetPendingSyncCount() != 0) {
+            std::cerr << "[FAIL] Dirty records re-sync failed! attempted=" << resync.attempted
+                      << ", ok=" << resync.succeeded << ", fail=" << resync.failed
+                      << ", remaining=" << db.GetPendingSyncCount() << std::endl;
+            std::exit(1);
+        }
+        if (!db.IsGameSynced("dino") || !db.IsGameSynced("snake") || !db.IsGameSynced("tetris")) {
+            std::cerr << "[FAIL] Synced flags not updated in SQLite!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Offline dirty records recovery (retro sync) verified (3/3 synced, Pending=0)" << std::endl;
+
+        // 3.3 后台线程实时异步上报测试 (模拟游戏中触发 SaveScore)
+        cloud.Start();
+        db.SaveScore("mario", 16350, 12);
+        if (!cloud.WaitForIdle(4000)) {
+            std::cerr << "[FAIL] Async mario score sync timed out!" << std::endl;
+            std::exit(1);
+        }
+        if (!db.IsGameSynced("mario") || db.GetPendingSyncCount() != 0) {
+            std::cerr << "[FAIL] Background thread failed to sync mario score!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Live background async sync verified (mario=16350, Pending=0)" << std::endl;
+        cloud.Stop();
+
+        // 3.4 拉取云端排行榜并验证 JSON 解析与排序
+        std::vector<CloudRankEntry> board;
+        std::string lb_err;
+        if (!cloud.FetchLeaderboard("mario", 10, board, lb_err)) {
+            std::cerr << "[FAIL] FetchLeaderboard(mario) failed: " << lb_err << std::endl;
+            std::exit(1);
+        }
+        bool found_self = false;
+        for (const auto& entry : board) {
+            if (entry.device_id == db.GetDeviceId() && entry.high_score == 16350 && entry.nickname == "CloudTester") {
+                found_self = true;
+                break;
+            }
+        }
+        if (!found_self) {
+            std::cerr << "[FAIL] Uploaded mario score not found in cloud leaderboard!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] GET /api/leaderboard & JSON parser verified (entries=" << board.size()
+                  << ", top=" << board[0].nickname << ":" << board[0].high_score << ")" << std::endl;
+
+        // 3.5 超时保护测试 (针对 /slow 路由模拟 3 秒阻塞，设置 1000ms 超时必须在 2.0s 内中断返回)
+        cloud.SetEndpoint(mock_url + "/slow");
+        cloud.SetTimeoutMs(1000);
+        auto st0 = std::chrono::steady_clock::now();
+        std::vector<CloudRankEntry> slow_board;
+        std::string slow_err;
+        bool slow_ok = cloud.FetchLeaderboard("dino", 5, slow_board, slow_err);
+        auto st1 = std::chrono::steady_clock::now();
+        auto slow_ms = std::chrono::duration_cast<std::chrono::milliseconds>(st1 - st0).count();
+        if (slow_ok || slow_ms > 2200) {
+            std::cerr << "[FAIL] Timeout protection failed! ok=" << slow_ok
+                      << ", elapsed=" << slow_ms << "ms, err=" << slow_err << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Strict timeout guard verified (aborted in " << slow_ms
+                  << "ms, err=" << slow_err << ")" << std::endl;
+    }
+
+    db.Close();
+    std::remove("test_cloud_arcade.db");
+    std::cout << "----------------------------------------" << std::endl;
+    std::cout << "[SUCCESS] ALL Day 6 Cloud Sync Tests Passed!" << std::endl;
+    std::cout << "========================================" << std::endl;
+}
+
+// CLI: retro sync — 手动触发本地未同步分数的云端强行补交
+int RunSyncCommand() {
+    LocalDatabase& db = LocalDatabase::Instance();
+    if (!db.Open()) {
+        std::cerr << "[ERROR] Failed to open local SQLite database.\n";
+        return 1;
+    }
+
+    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    std::string endpoint = cloud.GetEndpoint();
+
+    std::cout << "\n=======================================================\n";
+    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C\n";
+    std::cout << "=======================================================\n";
+    std::cout << "  Device ID : " << db.GetDeviceId() << "\n";
+    std::cout << "  Nickname  : " << db.GetNickname() << "\n";
+    std::cout << "  Endpoint  : " << (endpoint.empty() ? "(not configured)" : endpoint) << "\n";
+    std::cout << "-------------------------------------------------------\n";
+
+    if (!cloud.IsConfigured()) {
+        int pending = db.GetPendingSyncCount();
+        std::cout << "  [LOCAL-ONLY] Cloud endpoint is not configured yet.\n";
+        std::cout << "  Pending local records waiting for sync: " << pending << "\n\n";
+        std::cout << "  Bind your Cloudflare Worker URL via:\n";
+        std::cout << "    retro config set-url https://retro-arcade-cloud.<subdomain>.workers.dev\n";
+        std::cout << "  Or set environment variable RETRO_CLOUD_URL.\n";
+        std::cout << "=======================================================\n\n";
+        db.Close();
+        return 0;
+    }
+
+    SyncSummary summary = cloud.SyncAllBlocking(true);
+    if (summary.attempted == 0) {
+        std::cout << "  No local game scores recorded yet. Play a game first!\n";
+    } else {
+        std::cout << "  " << std::left << std::setw(10) << "GAME"
+                  << std::setw(10) << "HIGH"
+                  << std::setw(8) << "PLAYS"
+                  << std::setw(8) << "COINS"
+                  << "STATUS\n";
+        std::cout << "  ---------------------------------------------------\n";
+        for (const auto& item : summary.items) {
+            std::cout << "  " << std::left << std::setw(10) << item.game_id
+                      << std::setw(10) << item.high_score
+                      << std::setw(8) << item.play_count
+                      << std::setw(8) << item.total_coins;
+            if (item.success) {
+                std::cout << "SYNCED";
+                if (item.cloud_rank > 0) std::cout << " (Global #" << item.cloud_rank << ")";
+            } else {
+                std::cout << "OFFLINE-QUEUED (" << item.error_message << ")";
+            }
+            std::cout << "\n";
+        }
+        std::cout << "-------------------------------------------------------\n";
+        std::cout << "  Summary   : " << summary.succeeded << "/" << summary.attempted
+                  << " synced, " << summary.failed << " pending (" << summary.elapsed_ms << "ms)\n";
+    }
+
+    std::cout << "=======================================================\n\n";
+    db.Close();
+    return summary.failed == 0 ? 0 : 2;
+}
+
+// CLI: retro rank [game] — 展示本地最高分与云端全球 Top 10 榜单
+int RunRankCommand(const std::string& filter_game = "") {
+    LocalDatabase& db = LocalDatabase::Instance();
+    if (!db.Open()) {
+        std::cerr << "[ERROR] Failed to open local SQLite database.\n";
+        return 1;
+    }
+
+    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    const std::vector<std::string> all_games = {"dino", "snake", "tetris", "mario"};
+    std::vector<std::string> target_games;
+
+    if (filter_game.empty() || filter_game == "all") {
+        target_games = all_games;
+    } else if (std::find(all_games.begin(), all_games.end(), filter_game) != all_games.end()) {
+        target_games.push_back(filter_game);
+    } else {
+        std::cerr << "Unknown game filter: " << filter_game << " (use: dino, snake, tetris, mario)\n";
+        db.Close();
+        return 1;
+    }
+
+    std::cout << "\n===============================================================\n";
+    std::cout << "   R E T R O   A R C A D E   //   L E A D E R B O A R D\n";
+    std::cout << "===============================================================\n";
+    std::cout << "  Player    : " << db.GetNickname() << " (" << db.GetDeviceId().substr(0, 14) << "...)\n";
+    std::cout << "  Database  : " << db.GetDbPath() << "\n";
+    std::cout << "---------------------------------------------------------------\n";
+    std::cout << "  [LOCAL PERSONAL RECORDS]\n";
+    std::cout << "  " << std::left << std::setw(10) << "GAME"
+              << std::setw(12) << "HIGH SCORE"
+              << std::setw(9) << "PLAYS"
+              << std::setw(9) << "COINS"
+              << "CLOUD SYNC\n";
+    std::cout << "  -----------------------------------------------------------\n";
+
+    for (const auto& g : target_games) {
+        GameStats s = db.GetGameStats(g);
+        std::string sync_tag = (s.play_count == 0) ? "-" : (db.IsGameSynced(g) ? "SYNCED" : "PENDING");
+        std::cout << "  " << std::left << std::setw(10) << g
+                  << std::setw(12) << s.high_score
+                  << std::setw(9) << s.play_count
+                  << std::setw(9) << s.total_coins
+                  << sync_tag << "\n";
+    }
+
+    std::cout << "---------------------------------------------------------------\n";
+    std::cout << "  [CLOUD GLOBAL TOP 10]\n";
+    if (!cloud.IsConfigured()) {
+        std::cout << "  Cloud endpoint not configured (running in local-first offline mode).\n";
+        std::cout << "  Configure via: retro config set-url <your-worker-url>\n";
+    } else {
+        std::string my_dev = db.GetDeviceId();
+        for (const auto& g : target_games) {
+            std::vector<CloudRankEntry> entries;
+            std::string err;
+            std::cout << "\n  >> " << g << " <<\n";
+            if (!cloud.FetchLeaderboard(g, 10, entries, err)) {
+                std::cout << "     [OFFLINE] Cloud unavailable (" << err << "). Showing local records only.\n";
+                continue;
+            }
+            if (entries.empty()) {
+                std::cout << "     (No cloud scores submitted yet)\n";
+                continue;
+            }
+            std::cout << "     " << std::left << std::setw(6) << "RANK"
+                      << std::setw(18) << "PLAYER"
+                      << std::setw(12) << "HIGH SCORE"
+                      << std::setw(8) << "PLAYS"
+                      << "COINS\n";
+            for (const auto& e : entries) {
+                std::string marker = (e.device_id == my_dev) ? " *" : "";
+                std::cout << "     " << std::left << std::setw(6) << ("#" + std::to_string(e.rank))
+                          << std::setw(18) << (e.nickname + marker)
+                          << std::setw(12) << e.high_score
+                          << std::setw(8) << e.play_count
+                          << e.total_coins << "\n";
+            }
+        }
+    }
+
+    std::cout << "===============================================================\n\n";
+    db.Close();
+    return 0;
+}
+
+// CLI: retro config [show | set-url <url> | set-name <name> | set-key <key> | clear-url]
+int RunConfigCommand(int argc, char* argv[]) {
+    LocalDatabase& db = LocalDatabase::Instance();
+    if (!db.Open()) {
+        std::cerr << "[ERROR] Failed to open local SQLite database.\n";
+        return 1;
+    }
+
+    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    std::string action = (argc >= 3) ? argv[2] : "show";
+
+    if (action == "set-url" && argc >= 4) {
+        std::string url = argv[3];
+        if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+            std::cerr << "[ERROR] URL must start with http:// or https://\n";
+            db.Close();
+            return 1;
+        }
+        cloud.SetEndpoint(url);
+        std::cout << "[OK] Cloud endpoint saved: " << cloud.GetEndpoint() << "\n";
+    } else if (action == "clear-url") {
+        cloud.SetEndpoint("");
+        std::cout << "[OK] Cloud endpoint cleared (switched to local-only mode).\n";
+    } else if (action == "set-name" && argc >= 4) {
+        db.SetNickname(argv[3]);
+        db.QueueAllStatsForSync();
+        std::cout << "[OK] Player nickname updated: " << db.GetNickname() << "\n";
+    } else if (action == "set-key" && argc >= 4) {
+        cloud.SetApiKey(argv[3]);
+        std::cout << "[OK] Cloud API key saved.\n";
+    } else if (action == "show") {
+        std::string ep = cloud.GetEndpoint();
+        std::string key = cloud.GetApiKey();
+        std::cout << "\n=======================================================\n";
+        std::cout << "   R E T R O   A R C A D E   //   C O N F I G\n";
+        std::cout << "=======================================================\n";
+        std::cout << "  DB Path        : " << db.GetDbPath() << "\n";
+        std::cout << "  Device ID      : " << db.GetDeviceId() << "\n";
+        std::cout << "  Nickname       : " << db.GetNickname() << "\n";
+        std::cout << "  Cloud Endpoint : " << (ep.empty() ? "(not configured)" : ep) << "\n";
+        std::cout << "  Cloud API Key  : " << (key.empty() ? "(none)" : "***configured***") << "\n";
+        std::cout << "  Pending Sync   : " << db.GetPendingSyncCount() << " record(s)\n";
+        std::cout << "=======================================================\n\n";
+    } else {
+        std::cout << "Usage:\n"
+                  << "  retro config show\n"
+                  << "  retro config set-url <https://your-worker.workers.dev>\n"
+                  << "  retro config clear-url\n"
+                  << "  retro config set-name <nickname>\n"
+                  << "  retro config set-key <api-key>\n";
+    }
+
+    db.Close();
+    return 0;
+}
+
 // 终端快捷指引大厅 (针对无参数执行 retro 时)
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   (Day 5)\n";
+    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   (Day 6)\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Direct Game Dispatch:\n";
     std::cout << "    retro dino            Launch Google Chrome Dino Runner\n";
@@ -880,9 +1269,14 @@ void ShowRetroGuide() {
     std::cout << "    retro tetris          Launch Classic Retro Tetris\n";
     std::cout << "    retro mario           Launch Retro Pixel Mario Platformer\n";
     std::cout << "    retro demo            Launch Day 1 Bouncy Ball Engine Demo\n\n";
+    std::cout << "  Cloud Leaderboard & Sync:\n";
+    std::cout << "    retro rank [game]     Show local records & cloud global Top 10\n";
+    std::cout << "    retro sync            Force sync offline scores to Cloudflare D1\n";
+    std::cout << "    retro config          View or configure cloud URL & nickname\n\n";
     std::cout << "  Automated Verification:\n";
     std::cout << "    retro --test-games    Run headless automated tests for all games\n";
     std::cout << "    retro --test-db       Run SQLite3 automated integration tests\n";
+    std::cout << "    retro --test-cloud    Run Day 6 cloud sync & offline tests\n";
     std::cout << "    retro --test-render   Run 60 FPS delta rendering benchmark\n\n";
     std::cout << "=======================================================\n";
 }
@@ -913,11 +1307,22 @@ int main(int argc, char* argv[]) {
     } else if (command == "demo") {
         RunInteractiveDemo(custom_w, custom_h, true);
         return 0;
+    } else if (command == "sync") {
+        return RunSyncCommand();
+    } else if (command == "rank") {
+        std::string game_filter = (argc >= 3) ? argv[2] : "";
+        return RunRankCommand(game_filter);
+    } else if (command == "config") {
+        return RunConfigCommand(argc, argv);
     } else if (command == "--test-games") {
         RunGamesSelfTest();
         return 0;
     } else if (command == "--test-db") {
         RunDatabaseSelfTest();
+        return 0;
+    } else if (command == "--test-cloud") {
+        std::string mock_url = (argc >= 3) ? argv[2] : "";
+        RunCloudSelfTest(mock_url);
         return 0;
     } else if (command == "--test-render") {
         int frames = 180;
