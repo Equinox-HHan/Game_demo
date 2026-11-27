@@ -22,16 +22,19 @@
 - **100% 终端原生（Terminal-Native）**：无任何 GUI 窗口弹窗，原生嵌入终端，支持 SSH 远程串流游玩，梦回 Unix/BBS 黄金极客时代。
 - **半字符真彩高密像素（Half-Block Engine）**：利用 UTF-8 字符 `▀` 纵向一分为二的特性，配合 ANSI 前景/背景着色，单字符位呈现双倍纵向像素，差量缓冲（Delta Buffering）彻底消灭终端全屏刷新闪烁。
 - **四合一复古游戏矩阵**：
-  1. 🦖 **Google 经典小恐龙（Dino Runner）**：动态加速度、可变跳跃曲线、低空翼龙俯冲下蹲避障。
-  2. 🐍 **经典贪吃蛇（Snake）**：平滑网格平移、环形双向链表身体、穿墙药水与闪烁金苹果。
-  3. 🧱 **经典俄罗斯方块（Tetris）**：标准 10×20 网格、SRS 7 种骨牌旋转、踢墙判定、0.5秒触底锁死延迟与消行闪烁。
-  4. 🍄 **像素马里奥（Mario Platformer）**：分离轴 AABB 碰撞、纯文本关卡构建、顶问号砖弹金币、踩扁板栗仔与横向卷轴。
+  1. 🦖 **Google 经典小恐龙（Dino Runner）**：16×16 高密暴龙、多盒复合碰撞体、可变跳跃曲线、低空翼龙俯冲下蹲、昼夜星月与扬尘粒子。
+  2. 🐍 **经典贪吃蛇（Snake）**：2×2 高密自适应宝石网格、2 级输入缓冲队列防丢键、同帧防反向锁与限时倒计时金苹果。
+  3. 🧱 **经典俄罗斯方块（Tetris）**：12×20 街机宽幅网格、7-Bag 发牌、完整 SRS 踢墙、0.5s 触底锁死延迟、Ghost 虚影、Hold 暂存与 4 行 `TETRIS!` 爆奖。
+  4. 🍄 **像素马里奥（Mario Platformer）**：160×14 World 1-1 关卡、分离轴 AABB + 土狼时间 + 台阶圆滑吸附、问号砖顶金币、板栗仔踩扁反弹与旗杆滑落通关。
 - **全链路免运维数据库（Local-First DB Architecture）**：
   - **本地端**：静态内嵌官方单源文件 SQLite，自动于 `%LOCALAPPDATA%` 生成单文件数据库，断网 100% 畅玩。
   - **云端**：接入 Cloudflare D1（分布式 Serverless SQLite）+ Cloudflare Workers，全球 HTTPS API 节点，开发者零服务器支出。
-  - **异步无感同步**：游戏主循环（60 FPS）与网络线程物理隔离，弱网/断网静默降级，永不卡顿。
-- **极简命令直达（CLI Dispatcher）**：终端键入 `retro [dino|snake|tetris|mario|rank]` 秒级进入。
-- **一行命令即装即玩（One-Line Bootstrap）**：单个静态编译可执行文件压缩后仅约 1MB，无需安装环境与运行库。
+  - **异步无感同步**：游戏主循环（60 FPS）与网络线程物理隔离，2.0 秒硬超时看门狗 + 离线脏数据持久化队列，永不卡顿。
+- **交互式 ASCII 艺术大厅与全局调色盘热切**：
+  - 无参数键入 `retro` 进入全屏动态卡带选单大厅（实时精灵预览 + 战绩面板 + 内置排行榜覆盖层）；
+  - 随时按 `T` 键即时轮播 4 大复古主题（**NES TrueColor / Matrix 绿 / GameBoy DMG / 琥珀 CRT**），大厅与四款游戏全链路实时生效并自动持久化。
+- **极简命令直达（CLI Dispatcher）**：终端键入 `retro [dino|snake|tetris|mario|rank|sync|config]` 秒级进入。
+- **一行命令即装即玩（One-Line Bootstrap）**：静态编译零运行时 DLL 依赖，可执行文件仅约 2.5MB（压缩后约 1MB），无需安装环境与运行库。
 
 ---
 
@@ -39,10 +42,10 @@
 
 | 游戏名称 | CLI 快速直达 | 核心机制与手感亮点 | 状态 |
 | :--- | :--- | :--- | :---: |
-| **Google 小恐龙** | `retro dino` | 长短按跳跃高度动态截断、`S` 键俯冲下蹲、视差滚动背景 | ✅ 规划就绪 |
-| **经典贪吃蛇** | `retro snake` | 独立步频平滑网格、转向缓冲防反向自毙、加速金苹果 | ✅ 规划就绪 |
-| **俄罗斯方块** | `retro tetris` | 标准 SRS 旋转算法、踢墙容错、0.5s 触底锁死延迟、消行高亮 | ✅ 规划就绪 |
-| **像素马里奥** | `retro mario` | 分离轴 AABB 重力与滑步、问号砖弹跳出币、板栗仔巡逻与踩扁判定 | ✅ 规划就绪 |
+| **Google 小恐龙** | `retro dino` | 16×16 暴龙、多盒复合碰撞体、`S` 键俯冲下蹲、昼夜星月与扬尘粒子 | ✅ 已上线 |
+| **经典贪吃蛇** | `retro snake` | 2×2 宝石自适应网格、2 级输入缓冲防反向自毙、倒计时金苹果 | ✅ 已上线 |
+| **俄罗斯方块** | `retro tetris` | 12×20 宽幅容器、7-Bag、完整 SRS 踢墙、0.5s 锁死延迟、Ghost/Hold | ✅ 已上线 |
+| **像素马里奥** | `retro mario` | 160×14 关卡、60FPS 键态直采、土狼时间/台阶吸附、顶砖/踩怪/旗杆通关 | ✅ 已上线 |
 
 ---
 
@@ -65,14 +68,16 @@ curl -fsSL https://raw.githubusercontent.com/yourname/retro-arcade/main/play.sh 
 游戏拉起或安装后，可以直接在终端使用别名：
 
 ```bash
-retro            # 进入主交互 ASCII 艺术卡带大厅
-retro dino       # 直达 Google 小恐龙
-retro snake      # 直达经典贪吃蛇
-retro tetris     # 直达俄罗斯方块
-retro mario      # 直达像素马里奥
-retro rank       # 在终端打印四款游戏的本地最高分与全服 Top 10 榜单
-retro sync       # 手动触发一次离线分数的云端强行对齐上报
-retro help       # 查看按键与参数帮助
+retro                 # 进入全屏交互式 ASCII 艺术卡带大厅
+retro dino            # 直达 Google 小恐龙
+retro snake           # 直达经典贪吃蛇
+retro tetris          # 直达俄罗斯方块
+retro mario           # 直达像素马里奥
+retro rank [game]     # 打印本地最高分与云端全服 Top 10 榜单
+retro sync            # 手动触发离线分数的云端强制对齐补交
+retro config show     # 查看/配置云端 Worker URL、玩家昵称与默认主题
+retro --test-all      # 一键运行 DB + 四合一游戏 + 大厅 + 云端同步全量自测
+retro help            # 查看按键与参数帮助
 ```
 
 ---

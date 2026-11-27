@@ -55,9 +55,14 @@ public:
     void Present();
     void ForceRedraw();
 
+    // Day 7: 全局复古调色盘热切支持
+    void SetPalette(PaletteTheme theme);
+    PaletteTheme GetPalette() const { return palette_; }
+
 private:
     int width_;
     int height_;
+    PaletteTheme palette_ = PaletteTheme::NES;
     std::vector<Pixel> front_buffer_;
     std::vector<Pixel> back_buffer_;
     std::vector<bool> front_buffer_valid_;

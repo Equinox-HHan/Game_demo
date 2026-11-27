@@ -24,6 +24,12 @@ enum class KeyCode {
     KeyC,
     KeyZ,
     KeyP,
+    KeyL,
+    KeyY,
+    Key1,
+    Key2,
+    Key3,
+    Key4,
     Other
 };
 

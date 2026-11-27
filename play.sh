@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Terminal Retro Arcade v1.0 - Linux / macOS One-Line Bootstrap Launcher
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/main/play.sh | bash
+#   ./play.sh [dino|snake|tetris|mario|rank|sync|help]
+
+set -euo pipefail
+
+INSTALL_DIR="${HOME}/.local/bin"
+INSTALLED_BIN="${INSTALL_DIR}/retro"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
+
+OS_NAME="$(uname -s | tr '[:upper:]' '[:lower:]')"
+ARCH_NAME="$(uname -m)"
+case "${ARCH_NAME}" in
+    x86_64|amd64) ARCH_TAG="x64" ;;
+    arm64|aarch64) ARCH_TAG="arm64" ;;
+    *) ARCH_TAG="${ARCH_NAME}" ;;
+esac
+
+DEFAULT_RELEASE_URL="https://github.com/Equinox-HHan/retro-arcade/releases/latest/download/retro-${OS_NAME}-${ARCH_TAG}"
+RELEASE_URL="${RETRO_RELEASE_URL:-${DEFAULT_RELEASE_URL}}"
+
+echo ""
+echo "========================================================"
+echo "   T E R M I N A L   R E T R O   A R C A D E   v1.0"
+echo "========================================================"
+
+mkdir -p "${INSTALL_DIR}"
+
+build_from_source() {
+    local src_root="$1"
+    local cxx=""
+    if command -v g++ >/dev/null 2>&1; then
+        cxx="g++"
+    elif command -v clang++ >/dev/null 2>&1; then
+        cxx="clang++"
+    else
+        return 1
+    fi
+
+    echo "[BUILD] Compiling retro from local C++17 source using ${cxx}..."
+    mkdir -p "${src_root}/build"
+    if [ ! -f "${src_root}/build/sqlite3.o" ]; then
+        cc -O2 -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION=1 \
+            -c "${src_root}/src/db/sqlite3.c" -o "${src_root}/build/sqlite3.o"
+    fi
+
+    "${cxx}" -std=c++17 -O2 \
+        -I"${src_root}/src" -I"${src_root}/src/engine" -I"${src_root}/src/db" \
+        -I"${src_root}/src/lobby" -I"${src_root}/src/games" \
+        "${src_root}/src/main.cpp" \
+        "${src_root}/src/engine/TerminalDriver.cpp" \
+        "${src_root}/src/engine/TerminalCanvas.cpp" \
+        "${src_root}/src/db/LocalDatabase.cpp" \
+        "${src_root}/src/db/CloudSyncWorker.cpp" \
+        "${src_root}/src/lobby/AsciiLobby.cpp" \
+        "${src_root}/src/games/dino/DinoGame.cpp" \
+        "${src_root}/src/games/snake/SnakeGame.cpp" \
+        "${src_root}/src/games/tetris/TetrisGame.cpp" \
+        "${src_root}/src/games/mario/LevelMap.cpp" \
+        "${src_root}/src/games/mario/MarioGame.cpp" \
+        "${src_root}/build/sqlite3.o" \
+        -lpthread -ldl -o "${INSTALLED_BIN}"
+    chmod +x "${INSTALLED_BIN}"
+    echo "[OK] Built and installed to ${INSTALLED_BIN}"
+    return 0
+}
+
+if [ -x "${SCRIPT_DIR}/retro" ]; then
+    echo "[LOCAL] Using local binary: ${SCRIPT_DIR}/retro"
+    cp -f "${SCRIPT_DIR}/retro" "${INSTALLED_BIN}"
+    chmod +x "${INSTALLED_BIN}"
+elif [ -f "${SCRIPT_DIR}/src/main.cpp" ] && build_from_source "${SCRIPT_DIR}"; then
+    :
+elif [ ! -x "${INSTALLED_BIN}" ] || [ "${RETRO_FORCE_DOWNLOAD:-0}" = "1" ]; then
+    echo "[FETCH] Downloading prebuilt binary (${OS_NAME}/${ARCH_TAG})..."
+    echo "        ${RELEASE_URL}"
+    if ! curl -fsSL --connect-timeout 15 --max-time 30 "${RELEASE_URL}" -o "${INSTALLED_BIN}"; then
+        echo "[WARN] Failed to download prebuilt binary."
+        echo "       Tip: Clone the repo and run './play.sh' to compile from source, or set RETRO_RELEASE_URL."
+        exit 1
+    fi
+    chmod +x "${INSTALLED_BIN}"
+    echo "[OK] Installed to ${INSTALLED_BIN}"
+else
+    echo "[CACHE] Using installed binary: ${INSTALLED_BIN}"
+fi
+
+export PATH="${INSTALL_DIR}:${PATH}"
+
+if [ "${RETRO_INSTALL_ONLY:-0}" = "1" ]; then
+    echo "[READY] Installed! Run 'retro' to open the ASCII Art Lobby."
+    exit 0
+fi
+
+echo "[LAUNCH] Starting Terminal Retro Arcade..."
+exec "${INSTALLED_BIN}" "$@"

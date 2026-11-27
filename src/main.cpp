@@ -3,6 +3,7 @@
 #include "engine/Color.h"
 #include "db/LocalDatabase.h"
 #include "db/CloudSyncWorker.h"
+#include "lobby/AsciiLobby.h"
 #include "games/IGame.h"
 #include "games/dino/DinoGame.h"
 #include "games/snake/SnakeGame.h"
@@ -660,35 +661,17 @@ void RunGamesSelfTest() {
     std::cout << "========================================" << std::endl;
 }
 
-// 统一小游戏 60 FPS 宿主驱动器
-void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0) {
+// 内部可复用的 60 FPS 游戏会话循环 (供单游戏直达与 ASCII 大厅无缝共享)
+void RunGameSession(std::unique_ptr<IGame> game,
+                    TerminalDriver& driver,
+                    TerminalCanvas& canvas,
+                    int custom_w = 0,
+                    int custom_h = 0) {
     if (!game) return;
 
-    TerminalDriver& driver = TerminalDriver::Instance();
-    if (!driver.Init()) {
-        std::cerr << "Failed to initialize terminal VT100 driver!" << std::endl;
-        return;
-    }
-
-    LocalDatabase& db = LocalDatabase::Instance();
-    db.Open(); // 开启默认用户数据库
-
-    // Day 6: 启动后台非阻塞云端异步同步线程 (弱网/断网静默降级，永不阻塞 60 FPS 主循环)
-    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
-    cloud.Start();
-
-    int term_cols = 120, term_rows = 40;
-    driver.GetTerminalSize(term_cols, term_rows);
-
-    // 默认自适应当前终端窗口尺寸，底部保留 1 行终端保护边距防止自动滚动
-    int canvas_w = custom_w > 0 ? custom_w : term_cols;
-    int canvas_h = custom_h > 0 ? custom_h : std::max(20, (term_rows - 1) * 2);
-
-    TerminalCanvas canvas(canvas_w, canvas_h);
     driver.ClearScreen();
     canvas.ForceRedraw();
-
-    game->Init(canvas_w, canvas_h);
+    game->Init(canvas.GetWidth(), canvas.GetHeight());
 
     auto last_frame_time = std::chrono::steady_clock::now();
     int frame_counter = 0;
@@ -715,10 +698,18 @@ void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0
             }
         }
 
-        // 2. 轮询并分发输入
+        // 2. 轮询并分发输入 (含全局 T 键复古调色盘即时热切)
         KeyCode key = driver.PollKey();
         while (key != KeyCode::None) {
-            game->HandleInput(key);
+            if (key == KeyCode::KeyT) {
+                PaletteTheme next_theme = NextPalette(canvas.GetPalette());
+                canvas.SetPalette(next_theme);
+                if (LocalDatabase::Instance().IsOpen()) {
+                    LocalDatabase::Instance().SetConfig("palette", PaletteToString(next_theme));
+                }
+            } else {
+                game->HandleInput(key);
+            }
             if (game->ShouldExit()) break;
             key = driver.PollKey();
         }
@@ -741,14 +732,153 @@ void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0
             std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
         }
     }
+}
+
+// 统一小游戏 60 FPS 独立宿主驱动器
+void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0) {
+    if (!game) return;
+    std::string game_id = game->GetGameId();
+
+    TerminalDriver& driver = TerminalDriver::Instance();
+    if (!driver.Init()) {
+        std::cerr << "Failed to initialize terminal VT100 driver!" << std::endl;
+        return;
+    }
+
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Open(); // 开启默认用户数据库
+
+    // Day 6: 启动后台非阻塞云端异步同步线程 (弱网/断网静默降级，永不阻塞 60 FPS 主循环)
+    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    cloud.Start();
+
+    int term_cols = 120, term_rows = 40;
+    driver.GetTerminalSize(term_cols, term_rows);
+
+    // 默认自适应当前终端窗口尺寸，底部保留 1 行终端保护边距防止自动滚动
+    int canvas_w = custom_w > 0 ? custom_w : term_cols;
+    int canvas_h = custom_h > 0 ? custom_h : std::max(20, (term_rows - 1) * 2);
+
+    TerminalCanvas canvas(canvas_w, canvas_h);
+    canvas.SetPalette(PaletteFromString(db.GetConfig("palette", "nes")));
+
+    RunGameSession(std::move(game), driver, canvas, custom_w, custom_h);
 
     // 退出前短暂等待进行中的异步上报 (最多 300ms)，随后优雅回收后台线程
     cloud.WaitForIdle(300);
     cloud.Stop();
 
     driver.Restore();
-    std::cout << "\n[Retro Arcade] Exited " << game->GetGameId()
+    std::cout << "\n[Retro Arcade] Exited " << game_id
               << " cleanly. Screen restored. [Cloud: " << cloud.GetStateLabel()
+              << ", Pending: " << db.GetPendingSyncCount() << "]\n" << std::endl;
+}
+
+// Day 7: 极客复古交互式 ASCII 艺术大厅宿主循环
+void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
+    TerminalDriver& driver = TerminalDriver::Instance();
+    if (!driver.Init()) {
+        std::cerr << "Failed to initialize terminal VT100 driver!" << std::endl;
+        return;
+    }
+
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Open();
+
+    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    cloud.Start();
+
+    int term_cols = 120, term_rows = 40;
+    driver.GetTerminalSize(term_cols, term_rows);
+
+    int canvas_w = custom_w > 0 ? custom_w : term_cols;
+    int canvas_h = custom_h > 0 ? custom_h : std::max(20, (term_rows - 1) * 2);
+
+    TerminalCanvas canvas(canvas_w, canvas_h);
+    driver.ClearScreen();
+    canvas.ForceRedraw();
+
+    AsciiLobby lobby;
+    lobby.Init(canvas_w, canvas_h);
+    canvas.SetPalette(lobby.GetPalette());
+
+    auto last_frame_time = std::chrono::steady_clock::now();
+    int frame_counter = 0;
+    bool running = true;
+
+    while (running) {
+        auto frame_start = std::chrono::steady_clock::now();
+        std::chrono::duration<float> delta = frame_start - last_frame_time;
+        last_frame_time = frame_start;
+        float dt = delta.count();
+
+        // 动态自适应终端尺寸
+        frame_counter++;
+        if (custom_w == 0 && custom_h == 0 && (frame_counter % 10 == 0)) {
+            int cur_cols = 0, cur_rows = 0;
+            if (driver.GetTerminalSize(cur_cols, cur_rows)) {
+                int target_w = cur_cols;
+                int target_h = std::max(20, (cur_rows - 1) * 2);
+                if (target_w != canvas.GetWidth() || target_h != canvas.GetHeight()) {
+                    canvas.Resize(target_w, target_h);
+                    driver.ClearScreen();
+                    canvas.ForceRedraw();
+                    lobby.OnResize(target_w, target_h);
+                }
+            }
+        }
+
+        // 轮询输入
+        KeyCode key = driver.PollKey();
+        while (key != KeyCode::None) {
+            lobby.HandleInput(key);
+            key = driver.PollKey();
+        }
+
+        LobbyAction action = lobby.ConsumeAction();
+        if (action == LobbyAction::Exit) {
+            running = false;
+            break;
+        } else if (action != LobbyAction::None) {
+            std::unique_ptr<IGame> selected_game;
+            switch (action) {
+                case LobbyAction::LaunchDino:   selected_game = std::make_unique<DinoGame>(); break;
+                case LobbyAction::LaunchSnake:  selected_game = std::make_unique<SnakeGame>(); break;
+                case LobbyAction::LaunchTetris: selected_game = std::make_unique<TetrisGame>(); break;
+                case LobbyAction::LaunchMario:  selected_game = std::make_unique<MarioGame>(); break;
+                default: break;
+            }
+            if (selected_game) {
+                RunGameSession(std::move(selected_game), driver, canvas, custom_w, custom_h);
+                // 从游戏返回大厅：同步最新调色盘、战绩与尺寸，零闪烁平滑接管
+                lobby.SetPalette(canvas.GetPalette(), false);
+                lobby.OnResize(canvas.GetWidth(), canvas.GetHeight());
+                lobby.RefreshStats();
+                driver.ClearScreen();
+                canvas.ForceRedraw();
+                last_frame_time = std::chrono::steady_clock::now();
+                continue;
+            }
+        }
+
+        lobby.Update(dt);
+        lobby.Render(canvas);
+        canvas.Present();
+
+        auto frame_end = std::chrono::steady_clock::now();
+        auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(frame_end - frame_start);
+        int sleep_us = 16666 - static_cast<int>(elapsed.count());
+        if (sleep_us > 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
+        }
+    }
+
+    cloud.WaitForIdle(300);
+    cloud.Stop();
+    driver.Restore();
+    std::cout << "\n[Retro Arcade] Thanks for playing! [Theme: "
+              << PaletteDisplayName(lobby.GetPalette())
+              << ", Cloud: " << cloud.GetStateLabel()
               << ", Pending: " << db.GetPendingSyncCount() << "]\n" << std::endl;
 }
 
@@ -1202,7 +1332,115 @@ int RunRankCommand(const std::string& filter_game = "") {
     return 0;
 }
 
-// CLI: retro config [show | set-url <url> | set-name <name> | set-key <key> | clear-url]
+// Day 7 ASCII 艺术大厅与全局调色盘自动化无头自测
+void RunLobbySelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[Day 7] Running AsciiLobby & Palette Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_lobby_arcade.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_lobby_arcade.db")) {
+        std::cerr << "[FAIL] Failed to open test_lobby_arcade.db!" << std::endl;
+        std::exit(1);
+    }
+
+    db.SaveScore("dino", 950, 8);
+    db.SaveScore("mario", 14200, 11);
+
+    AsciiLobby lobby;
+    TerminalCanvas canvas(120, 80);
+    lobby.Init(120, 80);
+
+    // 1. 验证默认选中与上下环绕导航
+    if (lobby.GetSelectedIndex() != 0 || lobby.GetSelectedGameId() != "dino") {
+        std::cerr << "[FAIL] Lobby initial selection should be dino (0)!" << std::endl;
+        std::exit(1);
+    }
+    lobby.HandleInput(KeyCode::Up); // 从 0 向上应环绕至 3 (mario)
+    if (lobby.GetSelectedIndex() != 3 || lobby.GetSelectedGameId() != "mario") {
+        std::cerr << "[FAIL] Lobby wrap-around UP navigation failed!" << std::endl;
+        std::exit(1);
+    }
+    lobby.HandleInput(KeyCode::Key2); // 数字键直选 snake (1)
+    if (lobby.GetSelectedIndex() != 1 || lobby.GetSelectedGameId() != "snake") {
+        std::cerr << "[FAIL] Lobby numeric quick-select [2] failed!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Lobby cartridge wrap-around & quick-select [1-4] verified" << std::endl;
+
+    // 2. 验证 Enter 触发启动动作
+    lobby.HandleInput(KeyCode::Enter);
+    if (lobby.ConsumeAction() != LobbyAction::LaunchSnake) {
+        std::cerr << "[FAIL] Lobby Enter did not emit LaunchSnake action!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Lobby cartridge launch action dispatch verified (LaunchSnake)" << std::endl;
+
+    // 3. 验证 T 键调色盘 4 主题轮播与本地持久化
+    PaletteTheme initial_theme = lobby.GetPalette();
+    lobby.HandleInput(KeyCode::KeyT); // -> Matrix
+    lobby.HandleInput(KeyCode::KeyT); // -> GameBoy
+    if (lobby.GetPalette() != PaletteTheme::GameBoy ||
+        db.GetConfig("palette") != "gameboy") {
+        std::cerr << "[FAIL] Palette cycle or SQLite persistence failed! got="
+                  << PaletteToString(lobby.GetPalette()) << std::endl;
+        std::exit(1);
+    }
+    // 验证色彩滤镜算法正确映射
+    Pixel mapped = ApplyPalette(colors::CyberCyan, PaletteTheme::GameBoy);
+    if (mapped != colors::GbLight && mapped != colors::GbLightest &&
+        mapped != colors::GbDark && mapped != colors::GbDarkest) {
+        std::cerr << "[FAIL] GameBoy palette filter returned out-of-palette pixel!" << std::endl;
+        std::exit(1);
+    }
+    lobby.HandleInput(KeyCode::KeyT); // -> Amber
+    lobby.HandleInput(KeyCode::KeyT); // -> NES (回到原点)
+    if (lobby.GetPalette() != initial_theme) {
+        std::cerr << "[FAIL] Palette 4-step cycle did not wrap back to NES!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] 4-theme palette hot-swap & SQLite persistence verified (NES->Matrix->GameBoy->Amber->NES)" << std::endl;
+
+    // 4. 验证 L 键排行榜覆盖层开关与宽/窄视口渲染稳定性
+    lobby.HandleInput(KeyCode::KeyL);
+    if (!lobby.IsLeaderboardOpen()) {
+        std::cerr << "[FAIL] Leaderboard overlay did not open on KeyL!" << std::endl;
+        std::exit(1);
+    }
+    lobby.Update(0.05f);
+    lobby.Render(canvas); // 宽屏渲染带排行榜覆盖层
+
+    lobby.HandleInput(KeyCode::Escape);
+    if (lobby.IsLeaderboardOpen()) {
+        std::cerr << "[FAIL] Leaderboard overlay did not close on Escape!" << std::endl;
+        std::exit(1);
+    }
+
+    // 窄屏极限缩放测试 (60x30)
+    canvas.Resize(60, 30);
+    lobby.OnResize(60, 30);
+    lobby.Update(0.05f);
+    lobby.Render(canvas);
+    std::cout << "[PASS] Leaderboard overlay & responsive wide/narrow rendering verified" << std::endl;
+
+    // 5. 验证 Q 键退出动作
+    lobby.HandleInput(KeyCode::KeyQ);
+    if (lobby.ConsumeAction() != LobbyAction::Exit) {
+        std::cerr << "[FAIL] KeyQ did not emit LobbyAction::Exit!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Lobby clean exit dispatch verified" << std::endl;
+
+    db.Close();
+    std::remove("test_lobby_arcade.db");
+    std::cout << "----------------------------------------" << std::endl;
+    std::cout << "[SUCCESS] ALL Day 7 AsciiLobby Tests Passed!" << std::endl;
+    std::cout << "========================================" << std::endl;
+}
+
+// CLI: retro config [show | set-url <url> | set-name <name> | set-key <key> | set-theme <theme> | clear-url]
 int RunConfigCommand(int argc, char* argv[]) {
     LocalDatabase& db = LocalDatabase::Instance();
     if (!db.Open()) {
@@ -1232,15 +1470,21 @@ int RunConfigCommand(int argc, char* argv[]) {
     } else if (action == "set-key" && argc >= 4) {
         cloud.SetApiKey(argv[3]);
         std::cout << "[OK] Cloud API key saved.\n";
+    } else if (action == "set-theme" && argc >= 4) {
+        PaletteTheme t = PaletteFromString(argv[3]);
+        db.SetConfig("palette", PaletteToString(t));
+        std::cout << "[OK] Retro color theme saved: " << PaletteDisplayName(t) << "\n";
     } else if (action == "show") {
         std::string ep = cloud.GetEndpoint();
         std::string key = cloud.GetApiKey();
+        PaletteTheme theme = PaletteFromString(db.GetConfig("palette", "nes"));
         std::cout << "\n=======================================================\n";
         std::cout << "   R E T R O   A R C A D E   //   C O N F I G\n";
         std::cout << "=======================================================\n";
         std::cout << "  DB Path        : " << db.GetDbPath() << "\n";
         std::cout << "  Device ID      : " << db.GetDeviceId() << "\n";
         std::cout << "  Nickname       : " << db.GetNickname() << "\n";
+        std::cout << "  Color Theme    : " << PaletteDisplayName(theme) << " (" << PaletteToString(theme) << ")\n";
         std::cout << "  Cloud Endpoint : " << (ep.empty() ? "(not configured)" : ep) << "\n";
         std::cout << "  Cloud API Key  : " << (key.empty() ? "(none)" : "***configured***") << "\n";
         std::cout << "  Pending Sync   : " << db.GetPendingSyncCount() << " record(s)\n";
@@ -1251,6 +1495,7 @@ int RunConfigCommand(int argc, char* argv[]) {
                   << "  retro config set-url <https://your-worker.workers.dev>\n"
                   << "  retro config clear-url\n"
                   << "  retro config set-name <nickname>\n"
+                  << "  retro config set-theme <nes|matrix|gameboy|amber>\n"
                   << "  retro config set-key <api-key>\n";
     }
 
@@ -1258,26 +1503,33 @@ int RunConfigCommand(int argc, char* argv[]) {
     return 0;
 }
 
-// 终端快捷指引大厅 (针对无参数执行 retro 时)
+// CLI 帮助手册
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   (Day 6)\n";
+    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   v1.0\n";
     std::cout << "=======================================================\n\n";
-    std::cout << "  Direct Game Dispatch:\n";
+    std::cout << "  Interactive Lobby & Direct Game Dispatch:\n";
+    std::cout << "    retro                 Launch Interactive ASCII Art Lobby\n";
     std::cout << "    retro dino            Launch Google Chrome Dino Runner\n";
     std::cout << "    retro snake           Launch Classic Retro Snake\n";
     std::cout << "    retro tetris          Launch Classic Retro Tetris\n";
     std::cout << "    retro mario           Launch Retro Pixel Mario Platformer\n";
     std::cout << "    retro demo            Launch Day 1 Bouncy Ball Engine Demo\n\n";
-    std::cout << "  Cloud Leaderboard & Sync:\n";
+    std::cout << "  Cloud Leaderboard & Configuration:\n";
     std::cout << "    retro rank [game]     Show local records & cloud global Top 10\n";
     std::cout << "    retro sync            Force sync offline scores to Cloudflare D1\n";
-    std::cout << "    retro config          View or configure cloud URL & nickname\n\n";
+    std::cout << "    retro config          Configure cloud URL, nickname & theme\n";
+    std::cout << "    retro help            Display this command reference\n\n";
     std::cout << "  Automated Verification:\n";
-    std::cout << "    retro --test-games    Run headless automated tests for all games\n";
+    std::cout << "    retro --test-all      Run full offline automated suite (DB+Games+Lobby+Cloud)\n";
+    std::cout << "    retro --test-games    Run headless automated tests for all 4 games\n";
+    std::cout << "    retro --test-lobby    Run Day 7 ASCII lobby & 4-theme palette tests\n";
     std::cout << "    retro --test-db       Run SQLite3 automated integration tests\n";
     std::cout << "    retro --test-cloud    Run Day 6 cloud sync & offline tests\n";
     std::cout << "    retro --test-render   Run 60 FPS delta rendering benchmark\n\n";
+    std::cout << "  In-Game / Lobby Hotkeys:\n";
+    std::cout << "    [T] Hot-swap Retro Theme (NES / Matrix / GameBoy / Amber)\n";
+    std::cout << "    [Q / Esc] Exit Game / Return to Lobby\n";
     std::cout << "=======================================================\n";
 }
 
@@ -1285,14 +1537,18 @@ int main(int argc, char* argv[]) {
     int custom_w = 0;
     int custom_h = 0;
 
+    // Day 7: 无参数直接启动沉浸式终端 ASCII 艺术大厅
     if (argc <= 1) {
-        ShowRetroGuide();
+        RunAsciiLobby(custom_w, custom_h);
         return 0;
     }
 
     std::string command = argv[1];
 
-    if (command == "dino") {
+    if (command == "lobby") {
+        RunAsciiLobby(custom_w, custom_h);
+        return 0;
+    } else if (command == "dino") {
         RunGameHost(std::make_unique<DinoGame>(), custom_w, custom_h);
         return 0;
     } else if (command == "snake") {
@@ -1314,8 +1570,18 @@ int main(int argc, char* argv[]) {
         return RunRankCommand(game_filter);
     } else if (command == "config") {
         return RunConfigCommand(argc, argv);
+    } else if (command == "--test-all") {
+        RunDatabaseSelfTest();
+        RunGamesSelfTest();
+        RunLobbySelfTest();
+        RunCloudSelfTest("");
+        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.0 SELF-TEST SUITE PASSED 100%!\n";
+        return 0;
     } else if (command == "--test-games") {
         RunGamesSelfTest();
+        return 0;
+    } else if (command == "--test-lobby") {
+        RunLobbySelfTest();
         return 0;
     } else if (command == "--test-db") {
         RunDatabaseSelfTest();
@@ -1332,7 +1598,7 @@ int main(int argc, char* argv[]) {
         if (argc > 4 && argv[4][0] != '-') th = std::atoi(argv[4]);
         RunRenderSelfTest(frames, tw, th);
         return 0;
-    } else if (command == "--help" || command == "-h") {
+    } else if (command == "help" || command == "--help" || command == "-h") {
         ShowRetroGuide();
         return 0;
     } else {

@@ -9,6 +9,7 @@ include_directories(
     src
     src/engine
     src/db
+    src/lobby
     src/games
 )
 
@@ -19,6 +20,7 @@ set(SOURCES
     src/db/LocalDatabase.cpp
     src/db/CloudSyncWorker.cpp
     src/db/sqlite3.c
+    src/lobby/AsciiLobby.cpp
     src/games/dino/DinoGame.cpp
     src/games/snake/SnakeGame.cpp
     src/games/tetris/TetrisGame.cpp

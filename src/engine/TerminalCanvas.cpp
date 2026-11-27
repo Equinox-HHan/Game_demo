@@ -176,6 +176,12 @@ void TerminalCanvas::ForceRedraw() {
     std::fill(front_buffer_valid_.begin(), front_buffer_valid_.end(), false);
 }
 
+void TerminalCanvas::SetPalette(PaletteTheme theme) {
+    if (palette_ == theme) return;
+    palette_ = theme;
+    ForceRedraw();
+}
+
 void TerminalCanvas::Present() {
     output_buffer_.clear();
 
@@ -195,9 +201,13 @@ void TerminalCanvas::Present() {
         int text_row_offset = r * width_;
 
         for (int c = 0; c < term_cols; ++c) {
-            Pixel cur_top = back_buffer_[top_row_offset + c];
-            Pixel cur_bottom = back_buffer_[bottom_row_offset + c];
+            Pixel cur_top = ApplyPalette(back_buffer_[top_row_offset + c], palette_);
+            Pixel cur_bottom = ApplyPalette(back_buffer_[bottom_row_offset + c], palette_);
             TextGlyph cur_text = text_grid_[text_row_offset + c];
+            if (cur_text.ch != 0) {
+                cur_text.fg = ApplyPalette(cur_text.fg, palette_);
+                cur_text.bg = ApplyPalette(cur_text.bg, palette_);
+            }
 
             bool top_valid = front_buffer_valid_[top_row_offset + c];
             bool bottom_valid = front_buffer_valid_[bottom_row_offset + c];
