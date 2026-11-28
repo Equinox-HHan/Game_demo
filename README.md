@@ -1,8 +1,8 @@
-# 🎮 Terminal Retro Arcade v1.0.0 (极客复古终端街机平台)
+# 🎮 Terminal Retro Arcade v1.0.1 (极客复古终端街机平台)
 
 > **纯终端原生 60 FPS 真彩渲染 · 经典四合一复古矩阵 · 本地优先零运维持久化 · 一行命令秒级开玩**
 
-[![Release](https://img.shields.io/badge/Release-v1.0.0-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/badge/Release-v1.0.1-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-cyan?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Database](https://img.shields.io/badge/Database-SQLite%20(Local--First)%20%2B%20Cloudflare%20D1%20(Optional)-orange?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
@@ -72,7 +72,7 @@ cd Game_demo
 chmod +x play.sh && ./play.sh
 ```
 
-> 也可直接前往 **[GitHub Releases v1.0.0](https://github.com/Equinox-HHan/Game_demo/releases/tag/v1.0.0)** 下载 Windows 独立可执行文件 `retro-windows-x64.exe`，双击或在终端运行即可。
+> 也可直接前往 **[GitHub Releases (Latest)](https://github.com/Equinox-HHan/Game_demo/releases/latest)** 下载 Windows 独立可执行文件 `retro-windows-x64.exe`，双击或在终端运行即可。
 
 ### 方式二：命令行直达语法
 
