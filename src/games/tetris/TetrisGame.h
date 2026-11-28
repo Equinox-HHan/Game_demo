@@ -51,7 +51,7 @@ public:
 private:
     void InitBag();
     TetrominoType NextFromBag();
-    void SpawnPiece(TetrominoType type = TetrominoType::None);
+    void SpawnPiece(TetrominoType type = TetrominoType::None, bool reset_hold = true);
     bool TryMove(int dx, int dy);
     bool TryRotate(bool clockwise);
     void HardDrop();

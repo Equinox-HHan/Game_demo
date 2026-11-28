@@ -154,14 +154,29 @@ void TerminalCanvas::FillCircle(int xc, int yc, int r, Pixel color) {
 void TerminalCanvas::DrawTextRow(int col, int term_row, const std::string& text, Pixel fg, Pixel bg, bool transparent_bg) {
     int cur_col = col;
     int max_rows = height_ / 2;
-    for (char c : text) {
-        if (c == '\n') {
+    for (size_t i = 0; i < text.size(); ) {
+        unsigned char b = static_cast<unsigned char>(text[i]);
+        if (b == '\n') {
             cur_col = col;
             term_row++;
+            ++i;
             continue;
         }
+        char glyph_ch = ' ';
+        if (b < 0x80) {
+            glyph_ch = (b >= 0x20 && b != 0x7F) ? static_cast<char>(b) : ' ';
+            ++i;
+        } else {
+            // 按 UTF-8 首字节消费完整多字节序列，防止拆列或差量刷新输出残缺字节
+            size_t seq_len = 1;
+            if ((b & 0xE0) == 0xC0) seq_len = 2;
+            else if ((b & 0xF0) == 0xE0) seq_len = 3;
+            else if ((b & 0xF8) == 0xF0) seq_len = 4;
+            i = std::min(text.size(), i + seq_len);
+            glyph_ch = '*';
+        }
         if (cur_col >= 0 && cur_col < width_ && term_row >= 0 && term_row < max_rows) {
-            text_grid_[term_row * width_ + cur_col] = TextGlyph{c, fg, bg, transparent_bg};
+            text_grid_[term_row * width_ + cur_col] = TextGlyph{glyph_ch, fg, bg, transparent_bg};
         }
         cur_col++;
     }

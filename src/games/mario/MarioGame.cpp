@@ -1069,7 +1069,7 @@ void MarioGame::DrawHUD(TerminalCanvas& canvas) {
         canvas.FillRect(bx, by, box_w, box_h, Pixel{25, 25, 30});
         canvas.DrawRect(bx, by, box_w, box_h, colors::CoinGold);
 
-        canvas.DrawText(bx + 13, by + 2, "★ STAGE CLEAR! ★", colors::CoinGold);
+        canvas.DrawText(bx + 18, by + 2, "* STAGE CLEAR! *", colors::CoinGold);
 
         std::string final_score = "SCORE: " + std::to_string(score_);
         std::string coins_text = "COINS: " + std::to_string(coins_collected_);
@@ -1077,7 +1077,7 @@ void MarioGame::DrawHUD(TerminalCanvas& canvas) {
         canvas.DrawText(bx + 30, by + 5, coins_text, colors::CoinGold);
 
         if (score_ > high_score_ || score_ == high_score_) {
-            canvas.DrawText(bx + 14, by + 7, "★ NEW RECORD! ★", colors::RetroGreen);
+            canvas.DrawText(bx + 18, by + 7, "* NEW RECORD! *", colors::RetroGreen);
         }
 
         canvas.DrawText(bx + 6, by + 10, "[SPACE] PLAY AGAIN   [Q] QUIT", colors::CyberCyan);

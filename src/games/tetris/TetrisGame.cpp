@@ -100,7 +100,7 @@ TetrominoType TetrisGame::NextFromBag() {
     return next;
 }
 
-void TetrisGame::SpawnPiece(TetrominoType type) {
+void TetrisGame::SpawnPiece(TetrominoType type, bool reset_hold) {
     if (type == TetrominoType::None) {
         if (next_queue_.empty()) {
             next_queue_.push_back(NextFromBag());
@@ -127,7 +127,9 @@ void TetrisGame::SpawnPiece(TetrominoType type) {
         piece_y_ = 0;
     }
 
-    can_hold_ = true;
+    if (reset_hold) {
+        can_hold_ = true;
+    }
     gravity_timer_ = 0.0f;
     lock_delay_timer_ = 0.0f;
     lock_resets_count_ = 0;
@@ -249,11 +251,11 @@ void TetrisGame::HoldCurrentPiece() {
 
     if (hold_piece_ == TetrominoType::None) {
         hold_piece_ = current;
-        SpawnPiece();
+        SpawnPiece(TetrominoType::None, false);
     } else {
         TetrominoType temp = hold_piece_;
         hold_piece_ = current;
-        SpawnPiece(temp);
+        SpawnPiece(temp, false);
     }
 }
 
@@ -578,7 +580,7 @@ void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
         int splash_y = board_oy_ + board_pixel_h / 2 - 4;
         canvas.DrawRect(splash_x - 2, splash_y - 2, 32, 8, colors::NeonPink);
         canvas.FillRect(splash_x - 1, splash_y - 1, 30, 6, colors::GbDarkest);
-        canvas.DrawText(splash_x + 1, splash_y, "★ TETRIS! +800 ★", colors::CoinGold);
+        canvas.DrawText(splash_x + 6, splash_y, "* TETRIS! +800 *", colors::CoinGold);
     }
 
     // 5. 暂停弹窗

@@ -349,12 +349,26 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Tetris 4-line clear (TETRIS! 800pts) verified (Score=800, Lines=4)" << std::endl;
 
-        // 验证 Hold 暂存机制
+        // 验证 Hold 暂存机制与同回合单次锁存
         tetris.Reset();
-        tetris.ForceSpawn(TetrominoType::T);
-        tetris.HandleInput(KeyCode::KeyC); // 触发 Hold
-        // 验证连续按 C 无法重复触发 (锁存机制)
+        TetrominoType first_piece = tetris.GetCurrentPieceType();
+        tetris.HandleInput(KeyCode::KeyC); // 首次 Hold：暂存 first_piece 并弹出下一块
+        TetrominoType after_first_hold = tetris.GetCurrentPieceType();
+        if (after_first_hold == first_piece) {
+            std::cerr << "[FAIL] Tetris Hold failed to swap out initial piece!" << std::endl;
+            std::exit(1);
+        }
+        tetris.HandleInput(KeyCode::KeyC); // 同回合连续按 C 必须被锁定忽略
+        if (tetris.GetCurrentPieceType() != after_first_hold) {
+            std::cerr << "[FAIL] Tetris Hold single-swap lock broken! Swapped back on same turn!" << std::endl;
+            std::exit(1);
+        }
+        tetris.SimulateHardDrop(); // 落块锁定后解锁下一回合 Hold
         tetris.HandleInput(KeyCode::KeyC);
+        if (tetris.GetCurrentPieceType() != first_piece) {
+            std::cerr << "[FAIL] Tetris Hold did not unlock after piece lock!" << std::endl;
+            std::exit(1);
+        }
         std::cout << "  [PASS] Tetris Hold piece & single-swap lock verified" << std::endl;
 
         // 验证 Game Over 堆叠与数据库记录
@@ -483,7 +497,7 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Mario 24px tall pipe obstacle clearance verified (Cleared to X=" << mario.GetMarioX() << ")" << std::endl;
 
-        // 4.7 坑洞深渊跨越验证 (Col 69-70 = 414~426px 悬崖深渊)
+        // 4.7 坑洞深渊跨越与坠落死亡验证 (Col 69-70 = 414~426px 悬崖深渊)
         mario.ForceSetPosition(400.0f, 65.0f);
         mario.SimulateJump();
         for (int i = 0; i < 40; ++i) {
@@ -495,6 +509,21 @@ void RunGamesSelfTest() {
             std::exit(1);
         }
         std::cout << "  [PASS] Mario chasm leap verified (Landed on far bank X=" << mario.GetMarioX() << ")" << std::endl;
+
+        // 4.7b 深渊开放性验证：直接落入 Col 69-70 必须触发坠崖阵亡
+        mario.Reset();
+        mario.ForceClearEntities();
+        mario.ForceSetPosition(416.0f, 65.0f);
+        for (int i = 0; i < 60; ++i) {
+            mario.Update(0.016f);
+            if (mario.GetMarioState() == MarioState::Dead) break;
+        }
+        if (mario.GetMarioState() != MarioState::Dead) {
+            std::cerr << "[FAIL] Mario chasm at Col 69-70 is blocked or failed to trigger fall death! Y="
+                      << mario.GetMarioY() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario chasm open fall-death verified (State=Dead)" << std::endl;
 
         // 4.8 问号砖碰撞弹跳与金币跃出/飘字联动测试 (Task 5.1)
         mario.Reset();
