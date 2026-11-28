@@ -34,7 +34,7 @@ g++ -std=c++17 -O2 -s ^
     src/games/mario/LevelMap.cpp ^
     src/games/mario/MarioGame.cpp ^
     "%BUILD_DIR%\sqlite3.o" ^
-    -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic ^
+    -static -static-libgcc -static-libstdc++ ^
     -lkernel32 -luser32 -lshell32 -lwinmm -lwinhttp ^
     -o "%BUILD_DIR%\retro.exe"
 

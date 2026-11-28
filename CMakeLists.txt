@@ -37,6 +37,9 @@ target_compile_definitions(retro PRIVATE
 )
 
 if (WIN32)
+    if (MINGW)
+        target_link_options(retro PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
     target_link_libraries(retro PRIVATE kernel32 user32 shell32 winmm winhttp)
 else()
     target_link_libraries(retro PRIVATE pthread dl)
