@@ -26,7 +26,7 @@ $InstalledExe = Join-Path $InstallDir "retro.exe"
 $ReleaseUrl = if ($env:RETRO_RELEASE_URL) {
     $env:RETRO_RELEASE_URL
 } else {
-    "https://github.com/Equinox-HHan/retro-arcade/releases/latest/download/retro-windows-x64.exe"
+    "https://github.com/Equinox-HHan/Game_demo/releases/latest/download/retro-windows-x64.exe"
 }
 
 Write-Host ""

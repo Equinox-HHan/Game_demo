@@ -18,7 +18,7 @@ case "${ARCH_NAME}" in
     *) ARCH_TAG="${ARCH_NAME}" ;;
 esac
 
-DEFAULT_RELEASE_URL="https://github.com/Equinox-HHan/retro-arcade/releases/latest/download/retro-${OS_NAME}-${ARCH_TAG}"
+DEFAULT_RELEASE_URL="https://github.com/Equinox-HHan/Game_demo/releases/latest/download/retro-${OS_NAME}-${ARCH_TAG}"
 RELEASE_URL="${RETRO_RELEASE_URL:-${DEFAULT_RELEASE_URL}}"
 
 echo ""
