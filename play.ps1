@@ -1,9 +1,9 @@
-﻿<#
+<#
 .SYNOPSIS
     Terminal Retro Arcade v1.0 - Windows One-Line Bootstrap Launcher
 .DESCRIPTION
     Supports both remote one-line installation:
-      irm https://raw.githubusercontent.com/<owner>/<repo>/main/play.ps1 | iex
+      irm https://raw.githubusercontent.com/Equinox-HHan/Game_demo/main/play.ps1 | iex
     and local workspace execution:
       .\play.ps1 [dino|snake|tetris|mario|rank|sync|help]
 #>
@@ -71,7 +71,7 @@ if (-not $ForceDownload -and $LocalExe -and (Test-Path $LocalExe)) {
     Write-Host "[CACHE] Using installed binary: $InstalledExe" -ForegroundColor Green
 }
 
-# 将安装目录注入当前终端会话 PATH，支持直接输入 `retro`
+# Add install directory to current terminal PATH so 'retro' can be invoked directly
 if ($env:PATH -notlike "*$InstallDir*") {
     $env:PATH = "$InstallDir;$env:PATH"
 }
