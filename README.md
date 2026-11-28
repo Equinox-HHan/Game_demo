@@ -1,205 +1,213 @@
-# 🎮 Terminal Retro Arcade (极客复古终端游戏平台)
+# 🎮 Terminal Retro Arcade v1.0.0 (极客复古终端街机平台)
 
-> **纯终端原生 60 FPS 真彩渲染 · 经典四合一复古矩阵 · 本地优先全链路免运维数据库 · 一行命令秒级自举拉起**
+> **纯终端原生 60 FPS 真彩渲染 · 经典四合一复古矩阵 · 本地优先零运维持久化 · 一行命令秒级开玩**
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com)
-[![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-brightgreen?style=flat-square)](https://github.com)
-[![Database](https://img.shields.io/badge/Database-SQLite%20(Local)%20%2B%20Cloudflare%20D1%20(Cloud)-orange?style=flat-square)](https://github.com)
-[![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v1.0.0-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/tag/v1.0.0)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
+[![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-cyan?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
+[![Database](https://img.shields.io/badge/Database-SQLite%20(Local--First)%20%2B%20Cloudflare%20D1%20(Optional)-orange?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
+[![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](#开源协议)
 
 ---
 
 ## 📖 项目简介
 
-**Terminal Retro Arcade** 是一款运行在命令行终端（PowerShell、CMD、Windows Terminal、Bash、zsh）内部的极客复古综合游戏平台。它彻底抛弃了重量级游戏引擎与复杂的图形运行库依赖，直接在字符终端里通过 **ANSI 半字符高密像素技术（Half-Block Engine）** 实现了 **120×80 像素、24位真彩（TrueColor）、稳定 60 FPS 零频闪** 的流畅街机体验。
+**Terminal Retro Arcade** 是一款原生运行在命令行终端（Windows Terminal、PowerShell、CMD、Bash、zsh）内的极客复古综合街机平台。项目采用纯 C++17 静态编译，零外部图形库与运行时 DLL 依赖，依托 **ANSI 半字符高密像素引擎（Half-Block Engine）** 直接在字符终端实现 **24 位真彩（TrueColor）、自适应分辨率、60 FPS 零频闪差量渲染** 的街机体验。
 
-平台集成了 **4 款经典游戏**，支持通过命令行直达玩法，搭载了“本地优先 + 云端 Serverless”的零成本全链路数据库，无需开发者维护服务器即可享受全球排行榜对决。
+平台内置 **交互式 ASCII 艺术卡带大厅** 与 **4 款完整可玩经典游戏**，默认采用 **Local-First（本地优先）** 架构，断网即可完整保存战绩、金币与主题偏好，并支持按需绑定 Cloudflare Workers + D1 开启全球排行榜。
 
 ---
 
 ## ✨ 核心特性
 
-- **100% 终端原生（Terminal-Native）**：无任何 GUI 窗口弹窗，原生嵌入终端，支持 SSH 远程串流游玩，梦回 Unix/BBS 黄金极客时代。
-- **半字符真彩高密像素（Half-Block Engine）**：利用 UTF-8 字符 `▀` 纵向一分为二的特性，配合 ANSI 前景/背景着色，单字符位呈现双倍纵向像素，差量缓冲（Delta Buffering）彻底消灭终端全屏刷新闪烁。
+- **100% 终端原生，零窗口弹窗**：直接嵌入任意支持 VT100 / ANSI TrueColor 的终端，支持动态缩放自适应与退出后完整恢复原终端屏幕（Alternate Screen Buffer）。
+- **半字符真彩差量渲染引擎**：利用 UTF-8 半块字符 `▀` 在单字符格内纵向绘制双像素，配合前后双缓冲差量刷新（Delta Buffering），静止帧输出 0 字节、单像素变更仅输出约 45 字节，彻底消除终端闪烁。
 - **四合一复古游戏矩阵**：
-  1. 🦖 **Google 经典小恐龙（Dino Runner）**：16×16 高密暴龙、多盒复合碰撞体、可变跳跃曲线、低空翼龙俯冲下蹲、昼夜星月与扬尘粒子。
-  2. 🐍 **经典贪吃蛇（Snake）**：2×2 高密自适应宝石网格、2 级输入缓冲队列防丢键、同帧防反向锁与限时倒计时金苹果。
-  3. 🧱 **经典俄罗斯方块（Tetris）**：12×20 街机宽幅网格、7-Bag 发牌、完整 SRS 踢墙、0.5s 触底锁死延迟、Ghost 虚影、Hold 暂存与 4 行 `TETRIS!` 爆奖。
-  4. 🍄 **像素马里奥（Mario Platformer）**：160×14 World 1-1 关卡、分离轴 AABB + 土狼时间 + 台阶圆滑吸附、问号砖顶金币、板栗仔踩扁反弹与旗杆滑落通关。
-- **全链路免运维数据库（Local-First DB Architecture）**：
-  - **本地端**：静态内嵌官方单源文件 SQLite，自动于 `%LOCALAPPDATA%` 生成单文件数据库，断网 100% 畅玩。
-  - **云端**：接入 Cloudflare D1（分布式 Serverless SQLite）+ Cloudflare Workers，全球 HTTPS API 节点，开发者零服务器支出。
-  - **异步无感同步**：游戏主循环（60 FPS）与网络线程物理隔离，2.0 秒硬超时看门狗 + 离线脏数据持久化队列，永不卡顿。
-- **交互式 ASCII 艺术大厅与全局调色盘热切**：
-  - 无参数键入 `retro` 进入全屏动态卡带选单大厅（实时精灵预览 + 战绩面板 + 内置排行榜覆盖层）；
-  - 随时按 `T` 键即时轮播 4 大复古主题（**NES TrueColor / Matrix 绿 / GameBoy DMG / 琥珀 CRT**），大厅与四款游戏全链路实时生效并自动持久化。
-- **极简命令直达（CLI Dispatcher）**：终端键入 `retro [dino|snake|tetris|mario|rank|sync|config]` 秒级进入。
-- **一行命令即装即玩（One-Line Bootstrap）**：静态编译零运行时 DLL 依赖，可执行文件仅约 2.5MB（压缩后约 1MB），无需安装环境与运行库。
+  1. 🦖 **Google 小恐龙（Dino Runner）**：16×16 暴龙精灵、多盒复合碰撞判定、可变跳跃高度、低空翼龙下蹲俯冲、昼夜星月交替与扬尘粒子。
+  2. 🐍 **经典贪吃蛇（Snake）**：2×2 宝石自适应网格、2 级连按输入缓冲队列防丢键、同帧防反向自毙锁与限时倒计时金苹果。
+  3. 🧱 **经典俄罗斯方块（Tetris）**：12×20 街机宽幅容器、7-Bag 公平发牌、完整 SRS 踢墙旋转、0.5s 触底锁死延迟、Ghost 落点虚影、单次锁存 Hold 暂存与 4 行 `TETRIS!` 爆奖。
+  4. 🍄 **像素马里奥（Mario 1-1）**：160×14 World 1-1 关卡、分离轴 AABB 物理 + 土狼时间 + 跳跃预输入 + 台阶圆滑吸附、问号砖顶金币、板栗仔巡逻与踩扁反弹、深渊跨越与终点旗杆滑落通关。
+- **交互式 ASCII 艺术大厅 & 4 大复古调色盘热切**：
+  - 无参数运行 `retro` 进入全屏动态卡带大厅（实时精灵预览、个人战绩面板、内置本地名人堂覆盖层）；
+  - 随时按 `T` 键即时切换 **NES TrueColor / Matrix 绿 / GameBoy DMG / 琥珀 CRT** 四套全局色彩滤镜，自动落盘持久化。
+- **本地优先持久化 + 可选云端同步**：
+  - 内嵌官方 SQLite3 单源文件，开箱即用、零配置断网畅玩；
+  - 可选接入 Cloudflare Workers + D1 Serverless 后端，后台独立线程异步上报 + 2.0s 硬超时看门狗 + 离线脏队列补交，永不阻塞 60 FPS 主循环。
 
 ---
 
 ## 🕹️ 游戏矩阵一览
 
-| 游戏名称 | CLI 快速直达 | 核心机制与手感亮点 | 状态 |
+| 游戏 | CLI 直达命令 | 核心机制与亮点 | 状态 |
 | :--- | :--- | :--- | :---: |
-| **Google 小恐龙** | `retro dino` | 16×16 暴龙、多盒复合碰撞体、`S` 键俯冲下蹲、昼夜星月与扬尘粒子 | ✅ 已上线 |
-| **经典贪吃蛇** | `retro snake` | 2×2 宝石自适应网格、2 级输入缓冲防反向自毙、倒计时金苹果 | ✅ 已上线 |
-| **俄罗斯方块** | `retro tetris` | 12×20 宽幅容器、7-Bag、完整 SRS 踢墙、0.5s 锁死延迟、Ghost/Hold | ✅ 已上线 |
-| **像素马里奥** | `retro mario` | 160×14 关卡、60FPS 键态直采、土狼时间/台阶吸附、顶砖/踩怪/旗杆通关 | ✅ 已上线 |
+| **Google 小恐龙** | `retro dino` | 16×16 暴龙、复合碰撞体、`S` 空中急坠/下蹲、每 500 分昼夜切换与星月粒子 | ✅ v1.0.0 |
+| **经典贪吃蛇** | `retro snake` | 2×2 宝石自适应棋盘、2 级输入缓冲防丢键、每 4 果刷出限时倒计时金苹果 | ✅ v1.0.0 |
+| **俄罗斯方块** | `retro tetris` | 12×20 宽幅容器、7-Bag、SRS 踢墙、0.5s 锁死延迟、Ghost 虚影、Hold 暂存 | ✅ v1.0.0 |
+| **像素马里奥** | `retro mario` | 160×14 World 1-1、高频键态采样、土狼时间/台阶吸附、顶砖/踩怪/深渊/旗杆通关 | ✅ v1.0.0 |
 
 ---
 
 ## 🚀 快速开始
 
-### 1. 玩家模式：一行命令秒级拉起（无需配置编译环境）
+### 方式一：一行命令即装即玩（推荐）
 
-#### Windows 用户（PowerShell 一行流）
+#### Windows（PowerShell）
+从 GitHub Releases 自动拉取免依赖单文件 `retro.exe` 至 `%LOCALAPPDATA%\RetroArcade\bin` 并直接启动大厅：
 ```powershell
-irm https://raw.githubusercontent.com/yourname/retro-arcade/main/play.ps1 | iex
+irm https://raw.githubusercontent.com/Equinox-HHan/Game_demo/main/play.ps1 | iex
 ```
 
-#### Linux / macOS 用户（Bash 一行流）
+若已克隆本仓库，也可在仓库根目录直接执行：
+```powershell
+.\play.ps1                # 启动 ASCII 艺术大厅
+.\play.ps1 mario          # 直接启动像素马里奥
+.\play.ps1 -InstallOnly   # 仅安装 retro.exe 到本地 PATH 目录
+```
+
+#### Linux / macOS（Bash / zsh）
+克隆仓库后执行自举脚本（检测到本机 `g++`/`clang++` 时自动从源码编译安装至 `~/.local/bin/retro`）：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yourname/retro-arcade/main/play.sh | bash
+git clone https://github.com/Equinox-HHan/Game_demo.git
+cd Game_demo
+chmod +x play.sh && ./play.sh
 ```
 
-### 2. 命令行直达语法
+> 也可直接前往 **[GitHub Releases v1.0.0](https://github.com/Equinox-HHan/Game_demo/releases/tag/v1.0.0)** 下载 Windows 独立可执行文件 `retro-windows-x64.exe`，双击或在终端运行即可。
 
-游戏拉起或安装后，可以直接在终端使用别名：
+### 方式二：命令行直达语法
 
 ```bash
 retro                 # 进入全屏交互式 ASCII 艺术卡带大厅
+retro lobby           # 同上，显式进入大厅
 retro dino            # 直达 Google 小恐龙
 retro snake           # 直达经典贪吃蛇
 retro tetris          # 直达俄罗斯方块
 retro mario           # 直达像素马里奥
-retro rank [game]     # 打印本地最高分与云端全服 Top 10 榜单
-retro sync            # 手动触发离线分数的云端强制对齐补交
-retro config show     # 查看/配置云端 Worker URL、玩家昵称与默认主题
-retro --test-all      # 一键运行 DB + 四合一游戏 + 大厅 + 云端同步全量自测
-retro help            # 查看按键与参数帮助
+retro demo            # 运行渲染引擎弹球演示
+retro rank [game]     # 查看个人本地战绩（绑定云端后同步展示全球 Top 10）
+retro sync            # 手动将离线队列中的本地成绩强制补交至云端
+retro config show     # 查看当前数据库路径、昵称、主题与云端绑定状态
+retro --test-all      # 一键运行本地 DB + 四合一游戏 + 大厅 + 离线云同步全量自测
+retro --test-render   # 运行 60 FPS 半字符真彩差量渲染基准测试
+retro help            # 查看完整命令帮助
 ```
 
 ---
 
-## ⌨️ 全局键位控制指南
+## ⌨️ 按键控制指南
 
-| 操作 | 对应按键 | 说明 |
+### 大厅按键
+| 按键 | 功能 |
+| :--- | :--- |
+| `W` / `S` 或 `↑` / `↓`、`1`~`4` | 切换 / 快捷选中卡带 |
+| `Enter` / `Space` | 启动当前选中的游戏 |
+| `T` | 实时轮播 4 套全局复古调色盘并自动保存 |
+| `L` | 打开 / 关闭本地名人堂战绩总览覆盖层 |
+| `Y` | 触发云端成绩补交（未绑定云端时提示本地模式） |
+| `Q` / `Esc` | 退出平台并恢复原终端现场 |
+
+### 游戏内按键
+| 游戏 | 核心操控 | 其他按键 |
 | :--- | :--- | :--- |
-| **移动 / 方向** | `W` `A` `S` `D` 或 方向键 `↑` `↓` `←` `→` | 控制角色移动、贪吃蛇转向、俄罗斯方块平移/软降 |
-| **主要动作 (Action A)** | `空格键 (Space)` 或 `K` | 小恐龙跳跃、方块旋转、马里奥起跳 |
-| **次要动作 (Action B)** | `S` 或 `J` | 小恐龙俯冲下蹲、俄罗斯方块硬降（瞬间触底） |
-| **调色盘即时切换** | `T` | 在大厅按 `T` 轮播复古色彩方案（NES 原色 / Matrix 绿 / GameBoy / 琥珀单色） |
-| **暂停 / 返回** | `P` 或 `Esc` | 暂停游戏 / 从当前游戏退回 ASCII 大厅 |
-| **重新开始** | `R` | 死亡或通关后一键快速重开 |
+| **全局通用** | `T` 实时切换复古调色盘 | `Q` / `Esc` 退出当前游戏返回大厅 |
+| **Dino 小恐龙** | `Space` / `W` / `↑` 跳跃（长按增高），`S` / `↓` 下蹲或空中急坠 | 死亡后 `R` / `Space` / `Enter` 重开 |
+| **Snake 贪吃蛇** | `W` `A` `S` `D` 或方向键转向 | `Space` 暂停/继续，死亡后 `R` / `Space` / `Enter` 重开 |
+| **Tetris 俄罗斯方块** | `A` / `D` 或 `←` / `→` 平移，`W` / `↑` 顺转，`Z` 逆转，`S` / `↓` 软降，`Space` 硬降 | `C` 暂存 Hold，`P` 暂停，`R` 重开 |
+| **Mario 马里奥** | `A` / `D` 或 `←` / `→` 移动，`Space` / `W` / `↑` 可变高度跳跃，`Z` / `C` 切换疾跑 | `R` 重开，结算后 `Space` / `R` 再来一局 |
 
 ---
 
-## 🛠️ 开发者指南 (Local Development)
+## 💾 本地持久化与可选云端排行榜说明
 
-本项目采用模块化工程设计，客户端核心采用 C/C++ 静态编译，辅助工具链（关卡字符可视化、资产打包工具、测试脚本）支持通过 Python 3.13 与 `uv` 高效管理。
+### 默认本地模式（Local-First，零配置即可发布和游玩）
+v1.0.0 默认以 **纯离线本地优先模式（`LOCAL-ONLY`）** 运行，开箱即用、不依赖任何外部服务器。客户端自动创建并维护单文件 SQLite 数据库：
+- **Windows**：`%LOCALAPPDATA%\RetroArcade\local_arcade.db`
+- **Linux / macOS**：`~/.local/share/retro/local_arcade.db`
 
-### 环境依赖
+本地数据库完整保存：
+- 匿名设备 ID（`retro-<32位十六进制>`）与自定义玩家昵称；
+- 四款游戏各自的 **历史最高分（MAX 保护不降级）、累计游玩局数、累计金币数**；
+- 复古调色盘主题偏好（`nes` / `matrix` / `gameboy` / `amber`）；
+- 离线待同步发件箱（`sync_queue`）：日后如绑定云端服务，历史本地成绩可一键补交上榜。
 
-- **C/C++ 构建**：支持 C++17 的编译器（GCC / MinGW、Clang 或 MSVC）与 CMake (>= 3.15)
-- **辅助脚本与工具管理**：[uv](https://github.com/astral-sh/uv) (现代高性能 Python 包管理器)
-
-### 1. 检出仓库与初始化 Python 辅助工具环境
-
-```bash
-# 克隆仓库
-git clone https://github.com/yourname/retro-arcade.git
-cd retro-arcade
-
-# 使用 uv 同步并初始化虚拟环境
-uv sync
-```
-
-### 2. 本地构建客户端二进制
-
-#### Windows 平台（推荐使用 CMake 或一键构建批处理）
-```cmd
-# 方式 1：执行根目录一键脚本
-build.bat
-
-# 方式 2：标准 CMake 构建
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release
-```
-
-构建成功后，在 `build/bin/` 目录下将生成单一轻量的可执行文件 `retro.exe`（或 `retro`）。
-
-### 3. 云端 Serverless 排行榜部署（开发者运维）
-
-云端依托 Cloudflare D1，开发者无需租用主机：
+### 可选：自建 Cloudflare Workers + D1 全球排行榜
+如果你希望开启全服 Top 10 排行榜，可零服务器成本部署仓库内已就绪的 `cloud/` 目录：
 
 ```bash
 cd cloud
-# 1. 创建 Cloudflare D1 数据库
+npm install
+# 1. 创建 Cloudflare D1 数据库，并将输出的 database_id 填入 cloud/wrangler.toml
 npx wrangler d1 create retro-arcade-db
-
-# 2. 执行数据库表结构迁移
-npx wrangler d1 execute retro-arcade-db --file=./schema.sql
-
+# 2. 初始化云端表结构
+npx wrangler d1 execute retro-arcade-db --remote --file=./schema.sql
 # 3. 部署 Serverless Worker
 npx wrangler deploy
 ```
 
----
-
-## 📂 项目工程结构
-
-```text
-game_demo/
-├── ANTIGRAVITY.md              # 核心架构蓝图与保姆级逐日细化排期
-├── README.md                   # 本文档
-├── CMakeLists.txt              # CMake 静态编译工程配置
-├── build.bat                   # Windows 极速一键本地编译批处理
-├── play.ps1                    # 面向 Windows 用户的一键自举拉起脚本
-├── play.sh                     # 面向 Linux/macOS 用户的一键自举拉起脚本
-├── pyproject.toml              # 基于 uv 的辅助工具链项目配置
-├── .python-version             # Python 运行版本约束 (>= 3.13)
-├── cloud/                      # 云端 Serverless 部署目录 (Cloudflare Worker)
-│   ├── wrangler.toml           # Cloudflare Worker & D1 配置文件
-│   ├── schema.sql              # 云端 D1 数据库初始化建表脚本
-│   └── src/
-│       └── index.ts            # Worker REST API (上报成绩 / 全球 Top 10 排行榜)
-└── src/
-    ├── main.cpp                # 命令行 CLI 参数分发与主循环入口
-    ├── engine/
-    │   ├── TerminalDriver.h/.cpp   # ANSI 虚拟终端配置、Raw Input 跨平台非阻塞输入
-    │   ├── TerminalCanvas.h/.cpp   # 半字符 (▀) 真彩像素双缓冲差量渲染引擎
-    │   └── Color.h                 # 复古调色盘色彩定义 (GameBoy, Amber, Matrix 等)
-    ├── db/
-    │   ├── sqlite3.h / sqlite3.c   # 官方 SQLite 单源文件（静态编译内嵌）
-    │   ├── LocalDatabase.h/.cpp    # 本地 SQLite 操作封装（自动建表、增删改查）
-    │   └── CloudSyncWorker.h/.cpp  # 后台非阻塞异步网络同步线程
-    ├── lobby/
-    │   └── AsciiLobby.h/.cpp       # 终端 ASCII 艺术大厅
-    └── games/
-        ├── IGame.h                 # 小游戏统一抽象生命周期接口
-        ├── dino/                   # Google 小恐龙 (DinoRunner)
-        ├── snake/                  # 经典贪吃蛇 (SnakeGame)
-        ├── tetris/                 # 经典俄罗斯方块 (TetrisGame)
-        └── mario/                  # 像素马里奥 (MarioGame)
+部署完成后，在客户端绑定 Worker 地址即可启用后台自动异步同步与 `retro rank` 全球榜：
+```bash
+retro config set-url https://retro-arcade-cloud.<your-subdomain>.workers.dev
+retro config set-name YourNickname
+retro sync
+retro rank
 ```
 
 ---
 
-## 🗺️ 架构路线与详细设计
+## 🛠️ 本地从源码构建（开发者指南）
 
-完整的系统设计原理、数学物理公式、AABB 碰撞检测模型、差量渲染防闪烁算法、双端 SQLite 数据流转以及 7 天冲刺敏捷甘特图，请详细参阅：
-👉 **[ANTIGRAVITY.md](ANTIGRAVITY.md)**
+### 环境要求
+- 支持 **C++17** 的编译器（Windows 推荐 MinGW-w64 / MSYS2 UCRT64 `g++`，Linux/macOS 支持 `g++` 或 `clang++`）
+- 可选：CMake >= 3.15
+
+### Windows 极速静态编译（推荐）
+```cmd
+build.bat
+```
+编译成功后将在 `build\retro.exe` 与仓库根目录 `retro.exe` 生成静态链接的独立可执行文件（约 2.6MB，无额外 DLL 依赖）。
+
+### CMake 构建（跨平台）
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+```
+构建产物位于 `build/retro.exe`（Linux / macOS 为 `build/retro`）。
+
+### 自动化自测
+```bash
+./retro --test-all                 # 本地 SQLite + 四款游戏 + 大厅 + 离线云同步全套验证
+./retro --test-cloud <worker-url>  # 对指定本地或线上 Worker 执行全链路 HTTP 联调与超时校验
+./retro --test-render 60 120 80    # 运行 60 帧 120x80 真彩渲染性能基准
+```
 
 ---
 
-## 🤝 参与贡献
+## 📂 工程目录结构
 
-欢迎提交 Issue 与 Pull Request！
-无论是为像素马里奥贡献新的 ASCII 关卡、优化俄罗斯方块踢墙算法，还是增加新的复古调色盘主题，你的每一行代码都将让这个终端街机平台更加生动！
+```text
+Game_demo/
+├── README.md                   # 项目说明与使用指南
+├── ANTIGRAVITY.md              # 架构设计蓝图与七日迭代排期
+├── CMakeLists.txt              # 跨平台 CMake 构建配置
+├── build.bat                   # Windows 静态编译一键脚本
+├── play.ps1                    # Windows 一键安装与启动脚本
+├── play.sh                     # Linux / macOS 一键编译启动脚本
+├── cloud/                      # 可选云端 Serverless 后端 (Cloudflare Worker + D1)
+│   ├── package.json
+│   ├── tsconfig.json
+│   ├── wrangler.toml           # Worker 与 D1 绑定模板
+│   ├── schema.sql              # D1 建表与索引脚本
+│   └── src/index.ts            # REST API (/api/health, /api/score, /api/leaderboard)
+└── src/
+    ├── main.cpp                # CLI 分发、主循环宿主与全量自动化自测套件
+    ├── engine/                 # TerminalDriver、TerminalCanvas、Color 调色盘引擎
+    ├── db/                     # 内嵌 sqlite3、LocalDatabase、CloudSyncWorker
+    ├── lobby/                  # AsciiLobby 交互式卡带大厅
+    └── games/                  # IGame 接口与 dino / snake / tetris / mario 四款游戏
+```
 
 ---
 
-## 📄 开源许可证
+## 📄 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源发布。保留极客初心，尽情畅玩！
+本项目采用 **MIT License** 开源发布，欢迎 Star、Issue 与 Pull Request！
