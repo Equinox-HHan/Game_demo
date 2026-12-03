@@ -1,6 +1,7 @@
 #include "MarioGame.h"
 #include "db/LocalDatabase.h"
 #include "engine/TerminalDriver.h"
+#include "engine/RetroAudio.h"
 #include <iomanip>
 #include <sstream>
 #include <algorithm>
@@ -135,6 +136,7 @@ void MarioGame::SimulateJump() {
         coyote_timer_ = 0.0f;
         jump_buffer_timer_ = 0.0f;
         is_jump_held_ = true;
+        RetroAudio::Instance().Play(SfxId::Jump);
     }
 }
 
@@ -250,6 +252,8 @@ void MarioGame::OnHeadHitTile(const RectF& tile_box) {
         level_map_.SetTile(col, row, TileType::QuestionEmpty);
         coins_collected_++;
         score_ += 200;
+        RetroAudio::Instance().Play(SfxId::Coin);
+        TerminalCanvas::RequestGlobalShake(1, 0.06f);
 
         // 生成金币腾空跃起动画实体
         BouncingCoin coin;
@@ -267,6 +271,8 @@ void MarioGame::OnHeadHitTile(const RectF& tile_box) {
     } else if (tile == TileType::Brick) {
         // 顶普通砖：敲击震颤得分
         score_ += 50;
+        RetroAudio::Instance().Play(SfxId::BrickBump);
+        TerminalCanvas::RequestGlobalShake(1, 0.06f);
         AddFloatingText(static_cast<float>(col * mario_physics::kTileSize),
                         static_cast<float>(row * mario_physics::kTileSize - 6),
                         "+50", colors::White);
@@ -326,6 +332,8 @@ void MarioGame::TriggerDeath() {
     death_timer_ = 2.0f;
     vy_ = -110.0f; // 阵亡后腾空跃起动画
     vx_ = 0.0f;
+    RetroAudio::Instance().Play(SfxId::GameOver);
+    TerminalCanvas::RequestGlobalShake(2, 0.16f);
 
     // 同步结算并持久化至本地数据库
     if (score_ > 0 && score_ > high_score_) {
@@ -350,6 +358,7 @@ void MarioGame::TriggerFlagpoleHit() {
     vy_ = 45.0f; // 沿杆平稳滑落
     flag_y_ = 12.0f;
     score_ += 400; // 触碰旗杆荣誉加分
+    RetroAudio::Instance().Play(SfxId::StageClear);
     AddFloatingText(mario_box_.x, mario_box_.y - 5.0f, "+400", colors::CoinGold);
 }
 
@@ -540,6 +549,7 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
                 level_map_.SetTile(c, r, TileType::Air);
                 coins_collected_++;
                 score_ += 200;
+                RetroAudio::Instance().Play(SfxId::Coin);
                 AddFloatingText(static_cast<float>(c * mario_physics::kTileSize),
                                 static_cast<float>(r * mario_physics::kTileSize - 4),
                                 "+200", colors::CoinGold);
@@ -673,6 +683,8 @@ void MarioGame::CheckEntityCollisions() {
                                  is_jump_held_;
                 vy_ = jump_held ? -120.0f : -85.0f;
                 score_ += 200;
+                RetroAudio::Instance().Play(SfxId::Stomp);
+                TerminalCanvas::RequestGlobalShake(1, 0.08f);
 
                 AddFloatingText(g.box.x, g.box.Top() - 4.0f, "+200", colors::White);
             } else {

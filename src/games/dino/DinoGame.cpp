@@ -1,6 +1,7 @@
 #include "games/dino/DinoGame.h"
 #include "db/LocalDatabase.h"
 #include "engine/Color.h"
+#include "engine/RetroAudio.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -258,6 +259,7 @@ void DinoGame::HandleInput(KeyCode key) {
             is_jumping_key_down_ = true;
             jump_hold_timer_ = 0.22f; // 长按升力时间窗口
             duck_timer_ = 0.0f;
+            RetroAudio::Instance().Play(SfxId::Jump);
         }
     } else if (key == KeyCode::KeyS || key == KeyCode::Down) {
         if (state_ == DinoState::Jumping) {
@@ -408,6 +410,7 @@ void DinoGame::Update(float dt) {
             flash_score_timer_ = 1.0f;
             speed_up_popup_timer_ = 1.2f;
             coins_ += 1;
+            RetroAudio::Instance().Play(SfxId::Coin);
         }
 
         // 昼夜模式切换 (每 500 分切换一次)
@@ -564,6 +567,8 @@ void DinoGame::CheckCollisions() {
         if (hit) {
             is_game_over_ = true;
             state_ = DinoState::Dead;
+            RetroAudio::Instance().Play(SfxId::GameOver);
+            TerminalCanvas::RequestGlobalShake(2, 0.16f);
 
             if (score_ > high_score_) {
                 high_score_ = score_;

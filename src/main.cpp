@@ -2,6 +2,7 @@
 #include "engine/TerminalCanvas.h"
 #include "engine/Color.h"
 #include "engine/I18n.h"
+#include "engine/RetroAudio.h"
 #include "db/LocalDatabase.h"
 #include "db/CloudSyncWorker.h"
 #include "lobby/AsciiLobby.h"
@@ -143,6 +144,52 @@ void RunI18nSelfTest() {
     std::remove("test_i18n_arcade.db");
     std::cout << "[PASS] All EN/ZH dictionary entries & SQLite persistence verified ("
               << static_cast<size_t>(TextId::Count) << " keys)" << std::endl;
+}
+
+// v1.0.2 Task 3: 零依赖 8-bit 合成音效引擎无头安全自测
+void RunAudioSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.0.2] Running RetroAudio 8-Bit Synth Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_audio_arcade.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_audio_arcade.db")) {
+        std::cerr << "[FAIL] Failed to open test_audio_arcade.db!" << std::endl;
+        std::exit(1);
+    }
+
+    RetroAudio& audio = RetroAudio::Instance();
+    audio.Init();
+    if (!audio.IsSynthesized()) {
+        std::cerr << "[FAIL] RetroAudio failed to synthesize 8-bit PCM clips!" << std::endl;
+        std::exit(1);
+    }
+    for (size_t i = 0; i < static_cast<size_t>(SfxId::Count); ++i) {
+        if (audio.GetClipSampleCount(static_cast<SfxId>(i)) == 0) {
+            std::cerr << "[FAIL] Empty PCM clip for SfxId=" << i << std::endl;
+            std::exit(1);
+        }
+    }
+    audio.Play(SfxId::Coin);
+    audio.Play(SfxId::Jump);
+
+    audio.SetMuted(true, true);
+    if (!audio.IsMuted() || db.GetConfig("audio_muted") != "1") {
+        std::cerr << "[FAIL] RetroAudio mute persistence failed!" << std::endl;
+        std::exit(1);
+    }
+    audio.ToggleMute(true);
+    if (audio.IsMuted() || db.GetConfig("audio_muted") != "0") {
+        std::cerr << "[FAIL] RetroAudio unmute toggle failed!" << std::endl;
+        std::exit(1);
+    }
+    audio.Shutdown();
+    db.Close();
+    std::remove("test_audio_arcade.db");
+    std::cout << "[PASS] 8-bit PCM synthesis (" << static_cast<size_t>(SfxId::Count)
+              << " clips), headless playback & mute persistence verified" << std::endl;
 }
 
 // Day 1 数据库自动化自测
@@ -1748,6 +1795,7 @@ int main(int argc, char* argv[]) {
     } else if (command == "--test-all") {
         RunCanvasUtf8SelfTest();
         RunI18nSelfTest();
+        RunAudioSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();

@@ -1,5 +1,6 @@
 #include "games/tetris/TetrisGame.h"
 #include "db/LocalDatabase.h"
+#include "engine/RetroAudio.h"
 #include <algorithm>
 #include <chrono>
 
@@ -143,6 +144,8 @@ void TetrisGame::SpawnPiece(TetrominoType type, bool reset_hold) {
     // 出生点碰撞检测 (Game Over 判定)
     if (!IsValidPosition(piece_x_, piece_y_, piece_rot_)) {
         is_game_over_ = true;
+        RetroAudio::Instance().Play(SfxId::GameOver);
+        TerminalCanvas::RequestGlobalShake(2, 0.16f);
         LocalDatabase& db = LocalDatabase::Instance();
         if (score_ > 0 && score_ > high_score_) {
             high_score_ = score_;
@@ -214,6 +217,7 @@ bool TetrisGame::TryRotate(bool clockwise) {
                 lock_delay_timer_ = 0.0f;
                 lock_resets_count_++;
             }
+            RetroAudio::Instance().Play(SfxId::Rotate);
             return true;
         }
     }
@@ -235,6 +239,10 @@ void TetrisGame::HardDrop() {
     int drop_dist = gy - piece_y_;
     piece_y_ = gy;
     score_ += drop_dist * 2; // 硬降额外加分
+    RetroAudio::Instance().Play(SfxId::HardDrop);
+    if (drop_dist >= 6) {
+        TerminalCanvas::RequestGlobalShake(1, 0.06f);
+    }
     LockPiece();
 }
 
@@ -325,6 +333,13 @@ void TetrisGame::CompleteLineClears() {
             coins_ += 2; // Tetris 额外金币奖励
             break;
         default: break;
+    }
+    if (count >= 4) {
+        RetroAudio::Instance().Play(SfxId::TetrisClear);
+        TerminalCanvas::RequestGlobalShake(3, 0.18f);
+    } else {
+        RetroAudio::Instance().Play(SfxId::LineClear);
+        TerminalCanvas::RequestGlobalShake(1, 0.08f);
     }
     score_ += line_points;
     coins_ += count;
