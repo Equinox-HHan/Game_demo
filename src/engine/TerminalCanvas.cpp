@@ -1,11 +1,135 @@
 #include "TerminalCanvas.h"
 
-#include <cstdio>
-#include <cmath>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cmath>
+#include <cstdio>
 
 namespace retro {
+
+namespace {
+
+std::atomic<int> g_pending_shake_intensity{0};
+std::atomic<int> g_pending_shake_ms{0};
+
+// 解码一个 UTF-8 字符，返回字节长度与 Unicode 码点
+size_t DecodeUtf8Codepoint(const std::string& text, size_t idx, uint32_t& cp) {
+    if (idx >= text.size()) {
+        cp = 0;
+        return 0;
+    }
+    unsigned char b0 = static_cast<unsigned char>(text[idx]);
+    if (b0 < 0x80) {
+        cp = b0;
+        return 1;
+    }
+    if ((b0 & 0xE0) == 0xC0 && idx + 1 < text.size()) {
+        unsigned char b1 = static_cast<unsigned char>(text[idx + 1]);
+        if ((b1 & 0xC0) == 0x80) {
+            cp = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+            return 2;
+        }
+    } else if ((b0 & 0xF0) == 0xE0 && idx + 2 < text.size()) {
+        unsigned char b1 = static_cast<unsigned char>(text[idx + 1]);
+        unsigned char b2 = static_cast<unsigned char>(text[idx + 2]);
+        if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+            cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+            return 3;
+        }
+    } else if ((b0 & 0xF8) == 0xF0 && idx + 3 < text.size()) {
+        unsigned char b1 = static_cast<unsigned char>(text[idx + 1]);
+        unsigned char b2 = static_cast<unsigned char>(text[idx + 2]);
+        unsigned char b3 = static_cast<unsigned char>(text[idx + 3]);
+        if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+            cp = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+            return 4;
+        }
+    }
+    cp = '?';
+    return 1;
+}
+
+// 判定 Unicode 码点在等宽终端中是否占据 2 列（CJK / 全角符号 / 常用宽图形）
+bool IsWideCodepoint(uint32_t cp) {
+    if (cp < 0x1100) return false;
+    return (cp >= 0x1100 && cp <= 0x115F) ||
+           cp == 0x2329 || cp == 0x232A ||
+           (cp >= 0x2E80 && cp <= 0x303E) ||
+           (cp >= 0x3040 && cp <= 0xA4CF) ||
+           (cp >= 0xAC00 && cp <= 0xD7A3) ||
+           (cp >= 0xF900 && cp <= 0xFAFF) ||
+           (cp >= 0xFE10 && cp <= 0xFE19) ||
+           (cp >= 0xFE30 && cp <= 0xFE6F) ||
+           (cp >= 0xFF00 && cp <= 0xFF60) ||
+           (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+           (cp >= 0x20000 && cp <= 0x2FFFD) ||
+           (cp >= 0x30000 && cp <= 0x3FFFD);
+}
+
+Pixel ApplyScanlineDim(Pixel c) {
+    return Pixel{
+        static_cast<uint8_t>((static_cast<int>(c.r) * 84) / 100),
+        static_cast<uint8_t>((static_cast<int>(c.g) * 84) / 100),
+        static_cast<uint8_t>((static_cast<int>(c.b) * 84) / 100)
+    };
+}
+
+} // namespace
+
+int DisplayWidthUtf8(const std::string& text) {
+    int cols = 0;
+    for (size_t i = 0; i < text.size(); ) {
+        uint32_t cp = 0;
+        size_t len = DecodeUtf8Codepoint(text, i, cp);
+        if (len == 0) break;
+        i += len;
+        if (cp == '\n' || cp == '\r') continue;
+        cols += IsWideCodepoint(cp) ? 2 : 1;
+    }
+    return cols;
+}
+
+std::string TruncateUtf8Cols(const std::string& text, int max_cols) {
+    if (max_cols <= 0) return "";
+    if (DisplayWidthUtf8(text) <= max_cols) return text;
+    if (max_cols <= 3) {
+        return std::string(static_cast<size_t>(max_cols), '.');
+    }
+
+    int target_cols = max_cols - 3;
+    int cur_cols = 0;
+    std::string out;
+    out.reserve(text.size());
+
+    for (size_t i = 0; i < text.size(); ) {
+        uint32_t cp = 0;
+        size_t len = DecodeUtf8Codepoint(text, i, cp);
+        if (len == 0) break;
+        int w = IsWideCodepoint(cp) ? 2 : 1;
+        if (cur_cols + w > target_cols) {
+            break;
+        }
+        out.append(text, i, len);
+        cur_cols += w;
+        i += len;
+    }
+    out += "...";
+    return out;
+}
+
+void TerminalCanvas::RequestGlobalShake(int intensity_px, float duration_sec) {
+    if (intensity_px <= 0 || duration_sec <= 0.0f) return;
+    int ms = static_cast<int>(duration_sec * 1000.0f);
+    int prev_int = g_pending_shake_intensity.load(std::memory_order_relaxed);
+    if (intensity_px >= prev_int) {
+        g_pending_shake_intensity.store(intensity_px, std::memory_order_relaxed);
+    }
+    int prev_ms = g_pending_shake_ms.load(std::memory_order_relaxed);
+    if (ms > prev_ms) {
+        g_pending_shake_ms.store(ms, std::memory_order_relaxed);
+    }
+}
 
 TerminalCanvas::TerminalCanvas(int width, int height)
     : width_(width), height_(height) {
@@ -151,39 +275,108 @@ void TerminalCanvas::FillCircle(int xc, int yc, int r, Pixel color) {
     }
 }
 
+void TerminalCanvas::ClearTextCellPair(int term_row, int col) {
+    int max_rows = height_ / 2;
+    if (term_row < 0 || term_row >= max_rows || col < 0 || col >= width_) return;
+
+    int row_offset = term_row * width_;
+    TextGlyph& cell = text_grid_[row_offset + col];
+    if (cell.width == 2 && col + 1 < width_) {
+        text_grid_[row_offset + col + 1] = TextGlyph{};
+    } else if (cell.is_continuation && col - 1 >= 0) {
+        text_grid_[row_offset + col - 1] = TextGlyph{};
+    }
+    cell = TextGlyph{};
+}
+
 void TerminalCanvas::DrawTextRow(int col, int term_row, const std::string& text, Pixel fg, Pixel bg, bool transparent_bg) {
     int cur_col = col;
     int max_rows = height_ / 2;
+
     for (size_t i = 0; i < text.size(); ) {
-        unsigned char b = static_cast<unsigned char>(text[i]);
-        if (b == '\n') {
+        uint32_t cp = 0;
+        size_t seq_len = DecodeUtf8Codepoint(text, i, cp);
+        if (seq_len == 0) break;
+
+        if (cp == '\n') {
             cur_col = col;
             term_row++;
-            ++i;
+            i += seq_len;
             continue;
         }
-        char glyph_ch = ' ';
-        if (b < 0x80) {
-            glyph_ch = (b >= 0x20 && b != 0x7F) ? static_cast<char>(b) : ' ';
-            ++i;
-        } else {
-            // 按 UTF-8 首字节消费完整多字节序列，防止拆列或差量刷新输出残缺字节
-            size_t seq_len = 1;
-            if ((b & 0xE0) == 0xC0) seq_len = 2;
-            else if ((b & 0xF0) == 0xE0) seq_len = 3;
-            else if ((b & 0xF8) == 0xF0) seq_len = 4;
-            i = std::min(text.size(), i + seq_len);
-            glyph_ch = '*';
+        if (cp == '\r') {
+            i += seq_len;
+            continue;
         }
-        if (cur_col >= 0 && cur_col < width_ && term_row >= 0 && term_row < max_rows) {
-            text_grid_[term_row * width_ + cur_col] = TextGlyph{glyph_ch, fg, bg, transparent_bg};
+
+        uint8_t glyph_w = IsWideCodepoint(cp) ? 2 : 1;
+
+        if (term_row >= 0 && term_row < max_rows) {
+            if (glyph_w == 1) {
+                if (cur_col >= 0 && cur_col < width_) {
+                    ClearTextCellPair(term_row, cur_col);
+                    TextGlyph g;
+                    if (cp < 0x80) {
+                        char ch = (cp >= 0x20 && cp != 0x7F) ? static_cast<char>(cp) : ' ';
+                        g.utf8[0] = ch;
+                        g.utf8[1] = '\0';
+                    } else {
+                        size_t copy_len = std::min<size_t>(seq_len, 4);
+                        std::memcpy(g.utf8, text.data() + i, copy_len);
+                        g.utf8[copy_len] = '\0';
+                    }
+                    g.width = 1;
+                    g.is_continuation = false;
+                    g.fg = fg;
+                    g.bg = bg;
+                    g.transparent = transparent_bg;
+                    text_grid_[term_row * width_ + cur_col] = g;
+                }
+            } else {
+                // 双列宽字符必须完整落入 [0, width_ - 1] 两列内，防止右边界拆字错位
+                if (cur_col >= 0 && cur_col + 1 < width_) {
+                    ClearTextCellPair(term_row, cur_col);
+                    ClearTextCellPair(term_row, cur_col + 1);
+
+                    TextGlyph lead;
+                    size_t copy_len = std::min<size_t>(seq_len, 4);
+                    std::memcpy(lead.utf8, text.data() + i, copy_len);
+                    lead.utf8[copy_len] = '\0';
+                    lead.width = 2;
+                    lead.is_continuation = false;
+                    lead.fg = fg;
+                    lead.bg = bg;
+                    lead.transparent = transparent_bg;
+
+                    TextGlyph trail;
+                    trail.utf8[0] = '\0';
+                    trail.width = 0;
+                    trail.is_continuation = true;
+                    trail.fg = fg;
+                    trail.bg = bg;
+                    trail.transparent = transparent_bg;
+
+                    text_grid_[term_row * width_ + cur_col] = lead;
+                    text_grid_[term_row * width_ + cur_col + 1] = trail;
+                }
+            }
         }
-        cur_col++;
+
+        cur_col += glyph_w;
+        i += seq_len;
     }
 }
 
 void TerminalCanvas::DrawText(int x, int y, const std::string& text, Pixel color, bool transparent_bg) {
     DrawTextRow(x, y / 2, text, color, colors::Black, transparent_bg);
+}
+
+TextGlyph TerminalCanvas::GetTextGlyph(int col, int term_row) const {
+    int max_rows = height_ / 2;
+    if (col < 0 || col >= width_ || term_row < 0 || term_row >= max_rows) {
+        return TextGlyph{};
+    }
+    return text_grid_[term_row * width_ + col];
 }
 
 void TerminalCanvas::ForceRedraw() {
@@ -197,6 +390,49 @@ void TerminalCanvas::SetPalette(PaletteTheme theme) {
     ForceRedraw();
 }
 
+void TerminalCanvas::SetScanlines(bool enabled) {
+    if (scanlines_enabled_ == enabled) return;
+    scanlines_enabled_ = enabled;
+    ForceRedraw();
+}
+
+void TerminalCanvas::TriggerShake(int intensity_px, float duration_sec) {
+    if (intensity_px <= 0 || duration_sec <= 0.0f) return;
+    shake_intensity_ = std::max(shake_intensity_, std::min(intensity_px, 4));
+    shake_duration_ = std::max(shake_duration_, duration_sec);
+    shake_timer_ = std::max(shake_timer_, duration_sec);
+}
+
+void TerminalCanvas::UpdateEffects(float dt) {
+    // 消费来自游戏逻辑的全局震屏请求
+    int req_ms = g_pending_shake_ms.exchange(0, std::memory_order_relaxed);
+    int req_int = g_pending_shake_intensity.exchange(0, std::memory_order_relaxed);
+    if (req_ms > 0 && req_int > 0) {
+        TriggerShake(req_int, static_cast<float>(req_ms) / 1000.0f);
+    }
+
+    if (shake_timer_ > 0.0f) {
+        shake_timer_ -= dt;
+        if (shake_timer_ <= 0.0f) {
+            shake_timer_ = 0.0f;
+            shake_duration_ = 0.0f;
+            shake_intensity_ = 0;
+            shake_x_ = 0;
+            shake_y_ = 0;
+        } else {
+            // 轻量 xorshift32 生成低振幅衰减偏移
+            shake_rng_ ^= shake_rng_ << 13;
+            shake_rng_ ^= shake_rng_ >> 17;
+            shake_rng_ ^= shake_rng_ << 5;
+            float decay = (shake_duration_ > 0.0f) ? (shake_timer_ / shake_duration_) : 1.0f;
+            int mag = std::max(1, static_cast<int>(std::ceil(shake_intensity_ * decay)));
+            int span = mag * 2 + 1;
+            shake_x_ = static_cast<int>(shake_rng_ % span) - mag;
+            shake_y_ = static_cast<int>((shake_rng_ >> 8) % span) - mag;
+        }
+    }
+}
+
 void TerminalCanvas::Present() {
     output_buffer_.clear();
 
@@ -208,6 +444,15 @@ void TerminalCanvas::Present() {
     int cursor_row = -1;
     int cursor_col = -1;
 
+    auto samplePixel = [&](int x, int y) -> Pixel {
+        int sx = x - shake_x_;
+        int sy = y - shake_y_;
+        if (sx < 0 || sx >= width_ || sy < 0 || sy >= height_) {
+            return colors::Black;
+        }
+        return back_buffer_[sy * width_ + sx];
+    };
+
     for (int r = 0; r < term_rows; ++r) {
         int y_top = r * 2;
         int y_bottom = y_top + 1;
@@ -216,12 +461,26 @@ void TerminalCanvas::Present() {
         int text_row_offset = r * width_;
 
         for (int c = 0; c < term_cols; ++c) {
-            Pixel cur_top = ApplyPalette(back_buffer_[top_row_offset + c], palette_);
-            Pixel cur_bottom = ApplyPalette(back_buffer_[bottom_row_offset + c], palette_);
+            Pixel cur_top = ApplyPalette(samplePixel(c, y_top), palette_);
+            Pixel cur_bottom = ApplyPalette(samplePixel(c, y_bottom), palette_);
+            if (scanlines_enabled_) {
+                cur_bottom = ApplyScanlineDim(cur_bottom);
+            }
+
             TextGlyph cur_text = text_grid_[text_row_offset + c];
-            if (cur_text.ch != 0) {
+            if (cur_text.HasText()) {
                 cur_text.fg = ApplyPalette(cur_text.fg, palette_);
                 cur_text.bg = ApplyPalette(cur_text.bg, palette_);
+            }
+
+            // 宽字符右半占位列已由左侧首列统一绘制与更新
+            if (cur_text.is_continuation) {
+                front_buffer_[top_row_offset + c] = cur_top;
+                front_buffer_[bottom_row_offset + c] = cur_bottom;
+                front_text_grid_[text_row_offset + c] = cur_text;
+                front_buffer_valid_[top_row_offset + c] = true;
+                front_buffer_valid_[bottom_row_offset + c] = true;
+                continue;
             }
 
             bool top_valid = front_buffer_valid_[top_row_offset + c];
@@ -233,8 +492,22 @@ void TerminalCanvas::Present() {
 
             bool needs_update = force_redraw_ || !top_valid || !bottom_valid ||
                                 cur_text != prev_text ||
-                                (cur_text.ch == 0 && (cur_top != prev_top || cur_bottom != prev_bottom)) ||
-                                (cur_text.ch != 0 && cur_text.transparent && (cur_top != prev_top));
+                                (!cur_text.HasText() && (cur_top != prev_top || cur_bottom != prev_bottom)) ||
+                                (cur_text.HasText() && cur_text.transparent && (cur_top != prev_top));
+
+            // 双列宽字符同时检查右半格脏状态，防止局部刷新漏刷右半格
+            if (!needs_update && cur_text.width == 2 && c + 1 < term_cols) {
+                bool r_valid = front_buffer_valid_[top_row_offset + c + 1] &&
+                               front_buffer_valid_[bottom_row_offset + c + 1];
+                TextGlyph cur_right = text_grid_[text_row_offset + c + 1];
+                if (cur_right.HasText()) {
+                    cur_right.fg = ApplyPalette(cur_right.fg, palette_);
+                    cur_right.bg = ApplyPalette(cur_right.bg, palette_);
+                }
+                if (!r_valid || cur_right != front_text_grid_[text_row_offset + c + 1]) {
+                    needs_update = true;
+                }
+            }
 
             if (needs_update) {
                 int target_row = r + 1;
@@ -251,8 +524,8 @@ void TerminalCanvas::Present() {
                     cursor_col = target_col;
                 }
 
-                if (cur_text.ch != 0) {
-                    // 原生超清矢量文本渲染
+                if (cur_text.HasText()) {
+                    // 原生超清矢量文本渲染（支持 ASCII 与 UTF-8 CJK 宽字符）
                     if (cur_text.fg.r != last_fg_r || cur_text.fg.g != last_fg_g || cur_text.fg.b != last_fg_b) {
                         output_buffer_ += "\033[38;2;";
                         output_buffer_ += std::to_string(cur_text.fg.r);
@@ -280,7 +553,8 @@ void TerminalCanvas::Present() {
                         last_bg_b = bg_color.b;
                     }
 
-                    output_buffer_ += cur_text.ch;
+                    output_buffer_ += cur_text.utf8;
+                    cursor_col += (cur_text.width == 2 ? 2 : 1);
                 } else {
                     // 半字符 TrueColor 像素渲染 (▀)
                     if (cur_top.r != last_fg_r || cur_top.g != last_fg_g || cur_top.b != last_fg_b) {
@@ -310,9 +584,8 @@ void TerminalCanvas::Present() {
                     }
 
                     output_buffer_ += "\xE2\x96\x80";
+                    cursor_col++;
                 }
-
-                cursor_col++;
 
                 front_buffer_[top_row_offset + c] = cur_top;
                 front_buffer_[bottom_row_offset + c] = cur_bottom;

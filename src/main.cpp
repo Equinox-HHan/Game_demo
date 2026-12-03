@@ -22,6 +22,71 @@
 
 using namespace retro;
 
+// v1.0.2 Task 1: UTF-8 双列宽画布、震屏与 CRT 扫描线自动化自测
+void RunCanvasUtf8SelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.0.2] Running Canvas UTF-8 & Effects Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    // 1. UTF-8 列宽与安全截断验证
+    if (DisplayWidthUtf8("ABC") != 3 || DisplayWidthUtf8("中A文") != 5) {
+        std::cerr << "[FAIL] DisplayWidthUtf8 calculation mismatch!" << std::endl;
+        std::exit(1);
+    }
+    std::string trunc = TruncateUtf8Cols("超级马里奥关卡", 7);
+    if (DisplayWidthUtf8(trunc) > 7 || trunc.empty()) {
+        std::cerr << "[FAIL] TruncateUtf8Cols exceeded column limit: " << trunc << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] UTF-8 display width & safe truncation verified (" << trunc << ", cols=" << DisplayWidthUtf8(trunc) << ")" << std::endl;
+
+    // 2. 双列宽写入、右半占位与覆盖联动清除验证
+    TerminalCanvas canvas(40, 20);
+    canvas.Clear(colors::Black);
+    canvas.DrawTextRow(2, 1, "中文A", colors::White);
+    TextGlyph g2 = canvas.GetTextGlyph(2, 1);
+    TextGlyph g3 = canvas.GetTextGlyph(3, 1);
+    TextGlyph g4 = canvas.GetTextGlyph(4, 1);
+    TextGlyph g5 = canvas.GetTextGlyph(5, 1);
+    TextGlyph g6 = canvas.GetTextGlyph(6, 1);
+    if (g2.width != 2 || !g3.is_continuation || g4.width != 2 || !g5.is_continuation || g6.width != 1 || g6.utf8[0] != 'A') {
+        std::cerr << "[FAIL] CJK double-width cell layout invalid!" << std::endl;
+        std::exit(1);
+    }
+    // 覆盖宽字符右半列时必须联动清除其左半首列，杜绝残影
+    canvas.DrawTextRow(3, 1, "X", colors::CyberCyan);
+    if (canvas.GetTextGlyph(2, 1).HasText() || canvas.GetTextGlyph(3, 1).utf8[0] != 'X') {
+        std::cerr << "[FAIL] Overwriting CJK trailing cell did not clear paired leading cell!" << std::endl;
+        std::exit(1);
+    }
+    // 右边缘不足 2 列时禁止拆字
+    canvas.DrawTextRow(39, 2, "中", colors::White);
+    if (canvas.GetTextGlyph(39, 2).HasText()) {
+        std::cerr << "[FAIL] CJK wide glyph should not split across canvas right boundary!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] CJK wide glyph pairing, overwrite cleanup & right-edge guard verified" << std::endl;
+
+    // 3. 震屏与 CRT 扫描线状态验证
+    canvas.SetScanlines(true);
+    if (!canvas.IsScanlinesEnabled()) {
+        std::cerr << "[FAIL] CRT scanlines toggle failed!" << std::endl;
+        std::exit(1);
+    }
+    TerminalCanvas::RequestGlobalShake(2, 0.12f);
+    canvas.UpdateEffects(0.016f);
+    if (std::abs(canvas.GetShakeOffsetX()) > 2 || std::abs(canvas.GetShakeOffsetY()) > 2) {
+        std::cerr << "[FAIL] Screen shake offset out of bounds!" << std::endl;
+        std::exit(1);
+    }
+    canvas.UpdateEffects(0.20f);
+    if (canvas.GetShakeOffsetX() != 0 || canvas.GetShakeOffsetY() != 0) {
+        std::cerr << "[FAIL] Screen shake did not decay back to zero!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Screen shake decay & CRT scanlines toggle verified" << std::endl;
+}
+
 // Day 1 数据库自动化自测
 void RunDatabaseSelfTest() {
     std::cout << "========================================" << std::endl;
@@ -1616,6 +1681,7 @@ int main(int argc, char* argv[]) {
     } else if (command == "config") {
         return RunConfigCommand(argc, argv);
     } else if (command == "--test-all") {
+        RunCanvasUtf8SelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();
