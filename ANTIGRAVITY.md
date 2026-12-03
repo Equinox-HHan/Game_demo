@@ -67,6 +67,9 @@
 6. **单行命令秒级自举拉起（One-Line Bootstrap）**：
    * Windows: `irm https://.../play.ps1 | iex`
    * Linux/macOS: `curl -fsSL https://.../play.sh | bash`
+7. **Git 提交与版本管理规范（强制约束）**：
+   * 每次修改完成自动完成本地提交（`git commit`），**没有用户明确指令不要擅自推送到云端（禁止未经确认执行 `git push`）**。
+   * 迭代开发统一在对应版本分支（如 `version_1.0.2`）上进行，保持 `main` 分支稳定可发布。
 
 ---
 
