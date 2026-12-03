@@ -2,6 +2,7 @@
 #include "db/LocalDatabase.h"
 #include "engine/Color.h"
 #include "engine/RetroAudio.h"
+#include "engine/KeyBindings.h"
 #include <algorithm>
 #include <chrono>
 
@@ -91,40 +92,46 @@ bool SnakeGame::IsOpposite(SnakeDir a, SnakeDir b) const {
 void SnakeGame::HandleInput(KeyCode key) {
     if (should_exit_) return;
 
+    const KeyBindings& kb = KeyBindings::Instance();
+
     if (key == KeyCode::KeyQ || key == KeyCode::Escape) {
         should_exit_ = true;
         return;
     }
 
     if (is_game_over_) {
-        if (key == KeyCode::KeyR || key == KeyCode::Space || key == KeyCode::Enter) {
+        if (kb.Matches(key, ActionId::Restart) || kb.Matches(key, ActionId::ActionPrimary) || key == KeyCode::Enter) {
             Reset();
         }
         return;
     }
 
-    if (key == KeyCode::Space || key == KeyCode::KeyP) {
+    if (kb.Matches(key, ActionId::Pause) || kb.Matches(key, ActionId::ActionPrimary)) {
         is_paused_ = !is_paused_;
+        return;
+    }
+
+    if (kb.Matches(key, ActionId::Restart)) {
+        Reset();
         return;
     }
 
     if (is_paused_) return;
 
-    // 2 级连按输入缓冲队列 (Input Queue)：
-    // 即使在极高步频下连续快速按键 (如快速按 Right 接着按 Down)，两个转弯命令均能被完美捕获执行，告别丢键卡手感
+    // 2 级连按输入缓冲队列 (Input Queue) — 支持自定义方向键 + 箭头键
     SnakeDir next_dir = current_dir_;
     bool has_dir = false;
 
-    if (key == KeyCode::KeyW || key == KeyCode::Up) {
+    if (kb.Matches(key, ActionId::MoveUp)) {
         next_dir = SnakeDir::Up;
         has_dir = true;
-    } else if (key == KeyCode::KeyS || key == KeyCode::Down) {
+    } else if (kb.Matches(key, ActionId::MoveDown)) {
         next_dir = SnakeDir::Down;
         has_dir = true;
-    } else if (key == KeyCode::KeyA || key == KeyCode::Left) {
+    } else if (kb.Matches(key, ActionId::MoveLeft)) {
         next_dir = SnakeDir::Left;
         has_dir = true;
-    } else if (key == KeyCode::KeyD || key == KeyCode::Right) {
+    } else if (kb.Matches(key, ActionId::MoveRight)) {
         next_dir = SnakeDir::Right;
         has_dir = true;
     }

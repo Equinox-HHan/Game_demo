@@ -2,6 +2,7 @@
 #include "db/LocalDatabase.h"
 #include "engine/TerminalDriver.h"
 #include "engine/RetroAudio.h"
+#include "engine/KeyBindings.h"
 #include <iomanip>
 #include <sstream>
 #include <algorithm>
@@ -157,8 +158,10 @@ void MarioGame::ForceSetPosition(float x, float y) {
 }
 
 void MarioGame::HandleInput(KeyCode key) {
+    const KeyBindings& kb = KeyBindings::Instance();
+
     if (state_ == MarioState::Dead || (state_ == MarioState::LevelClear && is_game_over_)) {
-        if (key == KeyCode::Space || key == KeyCode::KeyR) {
+        if (kb.Matches(key, ActionId::ActionPrimary) || kb.Matches(key, ActionId::Restart) || key == KeyCode::Enter) {
             Reset();
         } else if (key == KeyCode::KeyQ || key == KeyCode::Escape) {
             should_exit_ = true;
@@ -171,42 +174,26 @@ void MarioGame::HandleInput(KeyCode key) {
         return;
     }
 
-    switch (key) {
-        case KeyCode::KeyD:
-        case KeyCode::Right:
-            SimulateMove(1.0f);
-            if (!TerminalDriver::Instance().HasRealTimeKeyState() && TerminalDriver::Instance().IsInitialized()) {
-                input_right_timer_ = 0.24f; // POSIX 无实时键态采样时扩大按键重复容错窗口
-            }
-            break;
-        case KeyCode::KeyA:
-        case KeyCode::Left:
-            SimulateMove(-1.0f);
-            if (!TerminalDriver::Instance().HasRealTimeKeyState() && TerminalDriver::Instance().IsInitialized()) {
-                input_left_timer_ = 0.24f;
-            }
-            break;
-        case KeyCode::Space:
-        case KeyCode::KeyW:
-        case KeyCode::Up:
-            SimulateJump();
-            break;
-        case KeyCode::KeyZ:
-        case KeyCode::KeyC:
-            // 有实时键态采样时交由 UpdatePlayerPhysics 做边沿触发切换，避免长按触发 OS 重复闪切
-            if (!TerminalDriver::Instance().HasRealTimeKeyState()) {
-                sprint_active_ = !sprint_active_;
-            }
-            break;
-        case KeyCode::KeyR:
-            Reset();
-            break;
-        case KeyCode::KeyQ:
-        case KeyCode::Escape:
-            should_exit_ = true;
-            break;
-        default:
-            break;
+    if (key == KeyCode::KeyQ || key == KeyCode::Escape) {
+        should_exit_ = true;
+    } else if (kb.Matches(key, ActionId::MoveRight)) {
+        SimulateMove(1.0f);
+        if (!TerminalDriver::Instance().HasRealTimeKeyState() && TerminalDriver::Instance().IsInitialized()) {
+            input_right_timer_ = 0.24f; // POSIX 无实时键态采样时扩大按键重复容错窗口
+        }
+    } else if (kb.Matches(key, ActionId::MoveLeft)) {
+        SimulateMove(-1.0f);
+        if (!TerminalDriver::Instance().HasRealTimeKeyState() && TerminalDriver::Instance().IsInitialized()) {
+            input_left_timer_ = 0.24f;
+        }
+    } else if (kb.Matches(key, ActionId::ActionPrimary) || kb.Matches(key, ActionId::MoveUp)) {
+        SimulateJump();
+    } else if (kb.Matches(key, ActionId::ActionSecondary) || kb.Matches(key, ActionId::ActionHold)) {
+        if (!TerminalDriver::Instance().HasRealTimeKeyState()) {
+            sprint_active_ = !sprint_active_;
+        }
+    } else if (kb.Matches(key, ActionId::Restart)) {
+        Reset();
     }
 }
 
@@ -389,12 +376,13 @@ void MarioGame::ForceFinishTimeTally() {
 void MarioGame::UpdatePlayerPhysics(float dt) {
     TerminalDriver& driver = TerminalDriver::Instance();
 
-    // 1. 底层高频键态采样 (消除 Windows 控制台按键自动重复带来的输入迟滞与卡顿)
+    // 1. 底层高频键态采样 (支持自定义改键 + 箭头键)
     if (driver.HasRealTimeKeyState()) {
-        bool key_right = driver.IsKeyDown(KeyCode::KeyD) || driver.IsKeyDown(KeyCode::Right);
-        bool key_left = driver.IsKeyDown(KeyCode::KeyA) || driver.IsKeyDown(KeyCode::Left);
-        bool key_jump = driver.IsKeyDown(KeyCode::Space) || driver.IsKeyDown(KeyCode::KeyW) || driver.IsKeyDown(KeyCode::Up);
-        bool key_sprint = driver.IsKeyDown(KeyCode::KeyZ) || driver.IsKeyDown(KeyCode::KeyC);
+        const KeyBindings& kb = KeyBindings::Instance();
+        bool key_right = kb.IsActionHeld(ActionId::MoveRight);
+        bool key_left = kb.IsActionHeld(ActionId::MoveLeft);
+        bool key_jump = kb.IsActionHeld(ActionId::ActionPrimary) || kb.IsActionHeld(ActionId::MoveUp);
+        bool key_sprint = kb.IsActionHeld(ActionId::ActionSecondary) || kb.IsActionHeld(ActionId::ActionHold);
 
         // 疾跑键严格边沿触发切换（解决既能开启也能关闭且不受长按重复干扰）
         if (key_sprint && !last_sprint_key_state_) {
@@ -677,9 +665,9 @@ void MarioGame::CheckEntityCollisions() {
                 g.squish_timer = 0.35f;
 
                 // 踩怪反弹：若按住跳跃键则触发高反弹，否则触发标准反弹
-                bool jump_held = driver.IsKeyDown(KeyCode::Space) ||
-                                 driver.IsKeyDown(KeyCode::KeyW) ||
-                                 driver.IsKeyDown(KeyCode::Up) ||
+                const KeyBindings& kb = KeyBindings::Instance();
+                bool jump_held = kb.IsActionHeld(ActionId::ActionPrimary) ||
+                                 kb.IsActionHeld(ActionId::MoveUp) ||
                                  is_jump_held_;
                 vy_ = jump_held ? -120.0f : -85.0f;
                 score_ += 200;

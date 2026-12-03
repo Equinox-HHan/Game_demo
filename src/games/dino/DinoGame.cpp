@@ -2,6 +2,7 @@
 #include "db/LocalDatabase.h"
 #include "engine/Color.h"
 #include "engine/RetroAudio.h"
+#include "engine/KeyBindings.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -238,20 +239,22 @@ void DinoGame::Reset() {
 void DinoGame::HandleInput(KeyCode key) {
     if (should_exit_) return;
 
+    const KeyBindings& kb = KeyBindings::Instance();
+
     if (key == KeyCode::KeyQ || key == KeyCode::Escape) {
         should_exit_ = true;
         return;
     }
 
     if (is_game_over_) {
-        if (key == KeyCode::KeyR || key == KeyCode::Space || key == KeyCode::Enter) {
+        if (kb.Matches(key, ActionId::Restart) || kb.Matches(key, ActionId::ActionPrimary) || key == KeyCode::Enter) {
             Reset();
         }
         return;
     }
 
-    // 游戏中按键处理
-    if (key == KeyCode::Space || key == KeyCode::KeyW || key == KeyCode::Up) {
+    // 游戏中按键处理（全面支持自定义改键）
+    if (kb.Matches(key, ActionId::ActionPrimary) || kb.Matches(key, ActionId::MoveUp)) {
         if (state_ == DinoState::Running || state_ == DinoState::Ducking) {
             // 科学起跳初速度 -102.0f，重力 210.0f，顶点跃升达 24.8 像素，完全从容超越所有障碍
             dino_vy_ = -102.0f;
@@ -261,7 +264,7 @@ void DinoGame::HandleInput(KeyCode key) {
             duck_timer_ = 0.0f;
             RetroAudio::Instance().Play(SfxId::Jump);
         }
-    } else if (key == KeyCode::KeyS || key == KeyCode::Down) {
+    } else if (kb.Matches(key, ActionId::MoveDown)) {
         if (state_ == DinoState::Jumping) {
             // 空中俯冲急坠冲量：瞬间向下加速下潜
             dino_vy_ = std::max(dino_vy_ + 70.0f, 90.0f);
@@ -301,12 +304,11 @@ void DinoGame::Update(float dt) {
     // 1. 物理重力与垂直动力学标定
     const float GRAVITY = 210.0f; // 重力加速度 px/s^2
 
-    // 实时键态检测：真正支持轻按小跳/长按高跳，以及平滑持续下蹲
+    // 实时键态检测：真正支持轻按小跳/长按高跳，以及平滑持续下蹲（兼容自定义改键）
     TerminalDriver& driver = TerminalDriver::Instance();
     if (driver.HasRealTimeKeyState()) {
-        bool jump_held = driver.IsKeyDown(KeyCode::Space) ||
-                         driver.IsKeyDown(KeyCode::KeyW) ||
-                         driver.IsKeyDown(KeyCode::Up);
+        const KeyBindings& kb = KeyBindings::Instance();
+        bool jump_held = kb.IsActionHeld(ActionId::ActionPrimary) || kb.IsActionHeld(ActionId::MoveUp);
         if (state_ == DinoState::Jumping && is_jumping_key_down_ && !jump_held) {
             is_jumping_key_down_ = false;
             jump_hold_timer_ = 0.0f;
@@ -315,7 +317,7 @@ void DinoGame::Update(float dt) {
             }
         }
 
-        bool duck_held = driver.IsKeyDown(KeyCode::KeyS) || driver.IsKeyDown(KeyCode::Down);
+        bool duck_held = kb.IsActionHeld(ActionId::MoveDown);
         if (duck_held && dino_y_ <= 0.0f && state_ != DinoState::Dead) {
             state_ = DinoState::Ducking;
             duck_timer_ = std::max(duck_timer_, 0.12f);

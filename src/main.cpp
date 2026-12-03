@@ -3,6 +3,7 @@
 #include "engine/Color.h"
 #include "engine/I18n.h"
 #include "engine/RetroAudio.h"
+#include "engine/KeyBindings.h"
 #include "db/LocalDatabase.h"
 #include "db/CloudSyncWorker.h"
 #include "lobby/AsciiLobby.h"
@@ -190,6 +191,76 @@ void RunAudioSelfTest() {
     std::remove("test_audio_arcade.db");
     std::cout << "[PASS] 8-bit PCM synthesis (" << static_cast<size_t>(SfxId::Count)
               << " clips), headless playback & mute persistence verified" << std::endl;
+}
+
+// v1.0.2 Task 4: 全键位驱动、自定义改键、冲突互换与 SQLite 持久化自测
+void RunKeyBindingsSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.0.2] Running KeyBindings & Custom Rebind Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_keys_arcade.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_keys_arcade.db")) {
+        std::cerr << "[FAIL] Failed to open test_keys_arcade.db!" << std::endl;
+        std::exit(1);
+    }
+
+    KeyBindings& kb = KeyBindings::Instance();
+    kb.ResetToDefaults(true);
+
+    // 1. 保留键拦截验证
+    auto res_esc = kb.Rebind(ActionId::ActionPrimary, KeyCode::Escape, true);
+    auto res_q = kb.Rebind(ActionId::ActionPrimary, KeyCode::KeyQ, true);
+    if (res_esc.status != RebindStatus::ReservedKey || res_q.status != RebindStatus::ReservedKey) {
+        std::cerr << "[FAIL] Reserved keys (ESC/Q) were not rejected!" << std::endl;
+        std::exit(1);
+    }
+
+    // 2. 改键为未占用键 K 并验证 Dino 响应自定义跳跃键
+    auto res_k = kb.Rebind(ActionId::ActionPrimary, KeyCode::KeyK, true);
+    if (res_k.status != RebindStatus::Updated || !kb.Matches(KeyCode::KeyK, ActionId::ActionPrimary)) {
+        std::cerr << "[FAIL] Rebinding ActionPrimary to KeyK failed!" << std::endl;
+        std::exit(1);
+    }
+    DinoGame dino;
+    dino.Init(120, 80);
+    dino.HandleInput(KeyCode::KeyK);
+    dino.Update(0.016f);
+    if (dino.GetDinoState() != DinoState::Jumping) {
+        std::cerr << "[FAIL] DinoGame did not respond to custom rebound Jump key K!" << std::endl;
+        std::exit(1);
+    }
+
+    // 3. 冲突自动互换验证：把 Pause (默认 P) 改绑到当前已被 ActionPrimary 占用的 K
+    auto res_swap = kb.Rebind(ActionId::Pause, KeyCode::KeyK, true);
+    if (res_swap.status != RebindStatus::Swapped ||
+        res_swap.swapped_with != ActionId::ActionPrimary ||
+        kb.GetKey(ActionId::Pause) != KeyCode::KeyK ||
+        kb.GetKey(ActionId::ActionPrimary) != KeyCode::KeyP) {
+        std::cerr << "[FAIL] Conflict auto-swap failed!" << std::endl;
+        std::exit(1);
+    }
+
+    // 4. SQLite 重载持久性验证
+    kb.ResetToDefaults(false); // 仅清内存不落盘
+    kb.LoadFromDatabase();
+    if (kb.GetKey(ActionId::Pause) != KeyCode::KeyK || kb.GetKey(ActionId::ActionPrimary) != KeyCode::KeyP) {
+        std::cerr << "[FAIL] KeyBindings did not reload persisted bindings from SQLite!" << std::endl;
+        std::exit(1);
+    }
+
+    // 5. 恢复默认按键（确保不污染后续回归测试）
+    kb.ResetToDefaults(true);
+    if (kb.GetKey(ActionId::ActionPrimary) != KeyCode::Space || kb.GetKey(ActionId::Pause) != KeyCode::KeyP) {
+        std::cerr << "[FAIL] ResetToDefaults failed!" << std::endl;
+        std::exit(1);
+    }
+
+    db.Close();
+    std::remove("test_keys_arcade.db");
+    std::cout << "[PASS] Key rebinding, reserved-key guard, conflict swap, Dino routing & SQLite reload verified" << std::endl;
 }
 
 // Day 1 数据库自动化自测
@@ -1796,6 +1867,7 @@ int main(int argc, char* argv[]) {
         RunCanvasUtf8SelfTest();
         RunI18nSelfTest();
         RunAudioSelfTest();
+        RunKeyBindingsSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();

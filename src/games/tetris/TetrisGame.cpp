@@ -1,6 +1,7 @@
 #include "games/tetris/TetrisGame.h"
 #include "db/LocalDatabase.h"
 #include "engine/RetroAudio.h"
+#include "engine/KeyBindings.h"
 #include <algorithm>
 #include <chrono>
 
@@ -361,19 +362,21 @@ void TetrisGame::CompleteLineClears() {
 }
 
 void TetrisGame::HandleInput(KeyCode key) {
+    const KeyBindings& kb = KeyBindings::Instance();
+
     if (key == KeyCode::KeyQ || key == KeyCode::Escape) {
         should_exit_ = true;
         return;
     }
 
     if (is_game_over_) {
-        if (key == KeyCode::KeyR || key == KeyCode::Enter) {
+        if (kb.Matches(key, ActionId::Restart) || key == KeyCode::Enter) {
             Reset();
         }
         return;
     }
 
-    if (key == KeyCode::KeyP) {
+    if (kb.Matches(key, ActionId::Pause)) {
         is_paused_ = !is_paused_;
         das_dir_ = 0;
         das_timer_ = 0.0f;
@@ -385,47 +388,32 @@ void TetrisGame::HandleInput(KeyCode key) {
 
     const bool has_rt_keys = TerminalDriver::Instance().HasRealTimeKeyState();
 
-    switch (key) {
-        case KeyCode::KeyA:
-        case KeyCode::Left:
-            if (!has_rt_keys || das_dir_ != -1) {
-                TryMove(-1, 0);
-                das_dir_ = -1;
-                das_timer_ = 0.0f;
-                arr_timer_ = 0.0f;
-            }
-            break;
-        case KeyCode::KeyD:
-        case KeyCode::Right:
-            if (!has_rt_keys || das_dir_ != 1) {
-                TryMove(1, 0);
-                das_dir_ = 1;
-                das_timer_ = 0.0f;
-                arr_timer_ = 0.0f;
-            }
-            break;
-        case KeyCode::KeyW:
-        case KeyCode::Up:
-            TryRotate(true); // 顺时针旋转
-            break;
-        case KeyCode::KeyZ:
-            TryRotate(false); // 逆时针旋转
-            break;
-        case KeyCode::KeyS:
-        case KeyCode::Down:
-            SoftDrop();
-            break;
-        case KeyCode::Space:
-            HardDrop();
-            break;
-        case KeyCode::KeyC:
-            HoldCurrentPiece();
-            break;
-        case KeyCode::KeyR:
-            Reset();
-            break;
-        default:
-            break;
+    if (kb.Matches(key, ActionId::MoveLeft)) {
+        if (!has_rt_keys || das_dir_ != -1) {
+            TryMove(-1, 0);
+            das_dir_ = -1;
+            das_timer_ = 0.0f;
+            arr_timer_ = 0.0f;
+        }
+    } else if (kb.Matches(key, ActionId::MoveRight)) {
+        if (!has_rt_keys || das_dir_ != 1) {
+            TryMove(1, 0);
+            das_dir_ = 1;
+            das_timer_ = 0.0f;
+            arr_timer_ = 0.0f;
+        }
+    } else if (kb.Matches(key, ActionId::MoveUp)) {
+        TryRotate(true); // 顺时针旋转
+    } else if (kb.Matches(key, ActionId::ActionSecondary)) {
+        TryRotate(false); // 逆时针旋转
+    } else if (kb.Matches(key, ActionId::MoveDown)) {
+        SoftDrop();
+    } else if (kb.Matches(key, ActionId::ActionPrimary)) {
+        HardDrop();
+    } else if (kb.Matches(key, ActionId::ActionHold)) {
+        HoldCurrentPiece();
+    } else if (kb.Matches(key, ActionId::Restart)) {
+        Reset();
     }
 }
 
@@ -445,11 +433,12 @@ void TetrisGame::Update(float dt) {
         return;
     }
 
-    // 竞技手感 DAS / ARR 水平自动连移 (依赖实时键态采样，避免 OS 重复率抖动)
+    // 竞技手感 DAS / ARR 水平自动连移 (依赖实时键态采样，支持自定义改键)
     TerminalDriver& driver = TerminalDriver::Instance();
     if (driver.HasRealTimeKeyState()) {
-        bool left_down = driver.IsKeyDown(KeyCode::KeyA) || driver.IsKeyDown(KeyCode::Left);
-        bool right_down = driver.IsKeyDown(KeyCode::KeyD) || driver.IsKeyDown(KeyCode::Right);
+        const KeyBindings& kb = KeyBindings::Instance();
+        bool left_down = kb.IsActionHeld(ActionId::MoveLeft);
+        bool right_down = kb.IsActionHeld(ActionId::MoveRight);
 
         int held_dir = 0;
         if (left_down && !right_down) held_dir = -1;
