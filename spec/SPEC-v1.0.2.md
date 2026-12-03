@@ -2,7 +2,7 @@
 
 > **Version**: `v1.0.2`  
 > **Working Branch**: `version_1.0.2`  
-> **Status**: Proposed (awaiting approval before Phase 2 Plan & Phase 3 Tasks)  
+> **Status**: Approved (in active incremental implementation)  
 > **Capability Map**: [spec/capability-map.md](capability-map.md)
 
 ---

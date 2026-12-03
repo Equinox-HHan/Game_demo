@@ -1,7 +1,7 @@
 # Capability Map: Terminal Retro Arcade — v1.0.2
 
 > **Branch**: `version_1.0.2`  
-> **Status**: Proposed (awaiting user approval before planning & implementation)
+> **Status**: Approved
 
 ## Active Modules (In Scope for v1.0.2)
 
