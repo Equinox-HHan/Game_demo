@@ -2,7 +2,7 @@
 
 > **Version**: `v1.0.2`  
 > **Working Branch**: `version_1.0.2`  
-> **Status**: Approved (in active incremental implementation)  
+> **Status**: Implemented & Verified (`build.bat` + `retro.exe --test-all` 100% PASS)  
 > **Capability Map**: [spec/capability-map.md](capability-map.md)
 
 ---
