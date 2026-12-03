@@ -308,13 +308,23 @@ KeyCode TerminalDriver::PollKey() {
 #endif
 }
 
+bool TerminalDriver::HasRealTimeKeyState() const {
+#if defined(_WIN32) || defined(_WIN64)
+    return initialized_;
+#else
+    return false;
+#endif
+}
+
 bool TerminalDriver::IsKeyDown(KeyCode key) {
 #if defined(_WIN32) || defined(_WIN64)
     if (!initialized_) return false;
 
-    // 若当前控制台窗口不是前台激活窗口，则不接收按键，防止切屏误触
+    // 若当前控制台窗口可见且不是前台激活窗口，则不接收按键，防止切屏误触
+    // 注：在 Windows Terminal (ConPTY) 下 GetConsoleWindow() 返回隐藏伪控制台窗口，
+    // 需结合 IsWindowVisible 判断，避免在 Windows Terminal 内误拦截真实键盘状态。
     HWND console_wnd = GetConsoleWindow();
-    if (console_wnd && GetForegroundWindow() != console_wnd) {
+    if (console_wnd && IsWindowVisible(console_wnd) && GetForegroundWindow() != console_wnd) {
         return false;
     }
 

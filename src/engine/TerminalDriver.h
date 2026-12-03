@@ -41,6 +41,7 @@ public:
     void Restore();
     KeyCode PollKey();
     bool IsKeyDown(KeyCode key);
+    bool HasRealTimeKeyState() const;
 
     void HideCursor();
     void ShowCursor();

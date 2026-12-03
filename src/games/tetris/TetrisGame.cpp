@@ -72,6 +72,11 @@ void TetrisGame::Reset() {
     clear_anim_timer_ = 0.0f;
     cleared_rows_.clear();
     tetris_splash_timer_ = 0.0f;
+    last_tetris_points_ = 800;
+
+    das_dir_ = 0;
+    das_timer_ = 0.0f;
+    arr_timer_ = 0.0f;
 
     is_game_over_ = false;
     is_paused_ = false;
@@ -139,11 +144,11 @@ void TetrisGame::SpawnPiece(TetrominoType type, bool reset_hold) {
     if (!IsValidPosition(piece_x_, piece_y_, piece_rot_)) {
         is_game_over_ = true;
         LocalDatabase& db = LocalDatabase::Instance();
-        db.SaveScore("tetris", score_, coins_);
-        if (score_ >= high_score_) {
+        if (score_ > 0 && score_ > high_score_) {
             high_score_ = score_;
             is_new_record_ = true;
         }
+        db.SaveScore("tetris", score_, coins_);
     }
 }
 
@@ -315,6 +320,7 @@ void TetrisGame::CompleteLineClears() {
         case 3: line_points = 500 * level_; break;
         case 4:
             line_points = 800 * level_;
+            last_tetris_points_ = line_points;
             tetris_splash_timer_ = 1.5f; // 触发 TETRIS 闪烁大字
             coins_ += 2; // Tetris 额外金币奖励
             break;
@@ -346,7 +352,7 @@ void TetrisGame::HandleInput(KeyCode key) {
     }
 
     if (is_game_over_) {
-        if (key == KeyCode::KeyR) {
+        if (key == KeyCode::KeyR || key == KeyCode::Enter) {
             Reset();
         }
         return;
@@ -354,19 +360,34 @@ void TetrisGame::HandleInput(KeyCode key) {
 
     if (key == KeyCode::KeyP) {
         is_paused_ = !is_paused_;
+        das_dir_ = 0;
+        das_timer_ = 0.0f;
+        arr_timer_ = 0.0f;
         return;
     }
 
     if (is_paused_) return;
 
+    const bool has_rt_keys = TerminalDriver::Instance().HasRealTimeKeyState();
+
     switch (key) {
         case KeyCode::KeyA:
         case KeyCode::Left:
-            TryMove(-1, 0);
+            if (!has_rt_keys || das_dir_ != -1) {
+                TryMove(-1, 0);
+                das_dir_ = -1;
+                das_timer_ = 0.0f;
+                arr_timer_ = 0.0f;
+            }
             break;
         case KeyCode::KeyD:
         case KeyCode::Right:
-            TryMove(1, 0);
+            if (!has_rt_keys || das_dir_ != 1) {
+                TryMove(1, 0);
+                das_dir_ = 1;
+                das_timer_ = 0.0f;
+                arr_timer_ = 0.0f;
+            }
             break;
         case KeyCode::KeyW:
         case KeyCode::Up:
@@ -407,6 +428,41 @@ void TetrisGame::Update(float dt) {
             CompleteLineClears();
         }
         return;
+    }
+
+    // 竞技手感 DAS / ARR 水平自动连移 (依赖实时键态采样，避免 OS 重复率抖动)
+    TerminalDriver& driver = TerminalDriver::Instance();
+    if (driver.HasRealTimeKeyState()) {
+        bool left_down = driver.IsKeyDown(KeyCode::KeyA) || driver.IsKeyDown(KeyCode::Left);
+        bool right_down = driver.IsKeyDown(KeyCode::KeyD) || driver.IsKeyDown(KeyCode::Right);
+
+        int held_dir = 0;
+        if (left_down && !right_down) held_dir = -1;
+        else if (right_down && !left_down) held_dir = 1;
+        else if (left_down && right_down) held_dir = das_dir_; // 双键同按时保持后按方向
+
+        if (held_dir == 0) {
+            das_dir_ = 0;
+            das_timer_ = 0.0f;
+            arr_timer_ = 0.0f;
+        } else if (held_dir != das_dir_) {
+            das_dir_ = held_dir;
+            das_timer_ = 0.0f;
+            arr_timer_ = 0.0f;
+            TryMove(das_dir_, 0);
+        } else {
+            das_timer_ += dt;
+            if (das_timer_ >= kDasDelay) {
+                arr_timer_ += dt;
+                while (arr_timer_ >= kArrInterval) {
+                    arr_timer_ -= kArrInterval;
+                    if (!TryMove(das_dir_, 0)) {
+                        arr_timer_ = 0.0f;
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     // 触底检测与 Lock Delay 判定
@@ -576,11 +632,13 @@ void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
 
     // 4. TETRIS 4-Line Clear 爆裂特效
     if (tetris_splash_timer_ > 0.0f) {
-        int splash_x = board_ox_ + (board_pixel_w - 28) / 2;
+        std::string splash_msg = "* TETRIS! +" + std::to_string(last_tetris_points_) + " *";
+        int splash_w = std::max(28, static_cast<int>(splash_msg.size()) + 6);
+        int splash_x = board_ox_ + (board_pixel_w - splash_w) / 2;
         int splash_y = board_oy_ + board_pixel_h / 2 - 4;
-        canvas.DrawRect(splash_x - 2, splash_y - 2, 32, 8, colors::NeonPink);
-        canvas.FillRect(splash_x - 1, splash_y - 1, 30, 6, colors::GbDarkest);
-        canvas.DrawText(splash_x + 6, splash_y, "* TETRIS! +800 *", colors::CoinGold);
+        canvas.DrawRect(splash_x - 2, splash_y - 2, splash_w + 4, 8, colors::NeonPink);
+        canvas.FillRect(splash_x - 1, splash_y - 1, splash_w + 2, 6, colors::GbDarkest);
+        canvas.DrawText(splash_x + (splash_w - static_cast<int>(splash_msg.size())) / 2, splash_y, splash_msg, colors::CoinGold);
     }
 
     // 5. 暂停弹窗

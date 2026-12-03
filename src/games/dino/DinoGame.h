@@ -119,6 +119,7 @@ private:
     int coins_ = 0;
     float score_accumulator_ = 0.0f;
     bool is_night_mode_ = false;
+    float star_twinkle_timer_ = 0.0f;
     float flash_score_timer_ = 0.0f; // 满百整百闪烁特效
     float speed_up_popup_timer_ = 0.0f; // 提速提示
 

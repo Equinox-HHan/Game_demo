@@ -80,7 +80,7 @@ AsciiLobby::AsciiLobby() {
         {
             "snake", "02", "CLASSIC RETRO SNAKE",
             "2x2 Gem Grid, Input Queue & Golden Apples",
-            "WASD/Arrows: Steer  P: Pause  R: Retry  Q: Lobby",
+            "WASD/Arrows: Steer  P/Space: Pause  R: Retry  Q: Lobby",
             colors::CyberCyan,
             LobbyAction::LaunchSnake
         },

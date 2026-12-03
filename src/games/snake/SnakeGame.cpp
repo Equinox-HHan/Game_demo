@@ -102,7 +102,7 @@ void SnakeGame::HandleInput(KeyCode key) {
         return;
     }
 
-    if (key == KeyCode::Space) {
+    if (key == KeyCode::Space || key == KeyCode::KeyP) {
         is_paused_ = !is_paused_;
         return;
     }
@@ -482,7 +482,7 @@ void SnakeGame::DrawFood(TerminalCanvas& canvas, int gx, int gy, Pixel color, bo
 
 void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
     canvas.DrawText(2, 2, "RETRO SNAKE // 1997 CLASSIC", colors::RetroGreen);
-    canvas.DrawText(2, 4, "WASD: MOVE | SPACE: PAUSE | Q: EXIT", colors::LightGray);
+    canvas.DrawText(2, 4, "WASD: MOVE | P/SPACE: PAUSE | Q: EXIT", colors::LightGray);
 
     // 金苹果限时倒计时条 (HUD 视觉化)
     if (golden_apple_.active) {

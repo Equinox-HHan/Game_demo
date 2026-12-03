@@ -107,6 +107,14 @@ private:
     float clear_anim_timer_ = 0.0f;
     std::vector<int> cleared_rows_;
     float tetris_splash_timer_ = 0.0f;
+    int last_tetris_points_ = 800;
+
+    // 竞技手感 DAS / ARR 水平自动连移状态
+    int das_dir_ = 0;           // -1: 左, 0: 无, +1: 右
+    float das_timer_ = 0.0f;
+    float arr_timer_ = 0.0f;
+    static constexpr float kDasDelay = 0.15f;    // 150ms 首次连移延迟
+    static constexpr float kArrInterval = 0.035f; // 35ms 连续步进间隔
 
     // 计分与统计
     int score_ = 0;

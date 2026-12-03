@@ -205,6 +205,7 @@ void DinoGame::Reset() {
     coins_ = 0;
     score_accumulator_ = 0.0f;
     is_night_mode_ = false;
+    star_twinkle_timer_ = 0.0f;
     flash_score_timer_ = 0.0f;
     speed_up_popup_timer_ = 0.0f;
 
@@ -297,6 +298,27 @@ void DinoGame::Update(float dt) {
 
     // 1. 物理重力与垂直动力学标定
     const float GRAVITY = 210.0f; // 重力加速度 px/s^2
+
+    // 实时键态检测：真正支持轻按小跳/长按高跳，以及平滑持续下蹲
+    TerminalDriver& driver = TerminalDriver::Instance();
+    if (driver.HasRealTimeKeyState()) {
+        bool jump_held = driver.IsKeyDown(KeyCode::Space) ||
+                         driver.IsKeyDown(KeyCode::KeyW) ||
+                         driver.IsKeyDown(KeyCode::Up);
+        if (state_ == DinoState::Jumping && is_jumping_key_down_ && !jump_held) {
+            is_jumping_key_down_ = false;
+            jump_hold_timer_ = 0.0f;
+            if (dino_vy_ < -30.0f) {
+                dino_vy_ *= 0.65f; // 松开跳跃键平滑截断上升速度，实现真实可变跳跃高度
+            }
+        }
+
+        bool duck_held = driver.IsKeyDown(KeyCode::KeyS) || driver.IsKeyDown(KeyCode::Down);
+        if (duck_held && dino_y_ <= 0.0f && state_ != DinoState::Dead) {
+            state_ = DinoState::Ducking;
+            duck_timer_ = std::max(duck_timer_, 0.12f);
+        }
+    }
 
     if (jump_hold_timer_ > 0.0f) {
         jump_hold_timer_ -= dt;
@@ -394,6 +416,17 @@ void DinoGame::Update(float dt) {
 
     if (flash_score_timer_ > 0.0f) flash_score_timer_ -= dt;
     if (speed_up_popup_timer_ > 0.0f) speed_up_popup_timer_ -= dt;
+
+    // 繁星闪烁相位推进
+    if (is_night_mode_) {
+        star_twinkle_timer_ += dt;
+        if (star_twinkle_timer_ >= 0.35f) {
+            star_twinkle_timer_ = 0.0f;
+            for (auto& star : stars_) {
+                star.twinkle_phase = (star.twinkle_phase + 1) % 4;
+            }
+        }
+    }
 
     // 速度平滑平缓提升 (初始 48，最高 100)
     current_speed_ = 48.0f + std::min(static_cast<float>(score_) * 0.038f, 52.0f);
@@ -515,10 +548,6 @@ void DinoGame::CheckCollisions() {
         Box obs_box;
         if (obs.type == ObstacleType::BirdLow || obs.type == ObstacleType::BirdHigh) {
             obs_box = {obs.x + 2.5f, obs.y + 1.5f, obs.x + obs.width - 2.5f, obs.y + obs.height - 1.5f};
-        } else if (obs.type == ObstacleType::CactusSingle) {
-            obs_box = {obs.x + 2.0f, obs.y + 1.0f, obs.x + obs.width - 2.0f, obs.y + obs.height};
-        } else if (obs.type == ObstacleType::CactusDouble) {
-            obs_box = {obs.x + 2.0f, obs.y + 1.0f, obs.x + obs.width - 2.0f, obs.y + obs.height};
         } else {
             obs_box = {obs.x + 2.0f, obs.y + 1.0f, obs.x + obs.width - 2.0f, obs.y + obs.height};
         }

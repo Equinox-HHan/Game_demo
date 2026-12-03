@@ -260,6 +260,17 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Snake anti-reverse safety lock verified" << std::endl;
 
+        // 测试 P 键暂停与恢复一致性 (v1.0.2 修复)
+        snake.HandleInput(KeyCode::KeyP);
+        GridPoint paused_head = snake.GetHeadPos();
+        snake.Update(0.25f);
+        if (snake.GetHeadPos() != paused_head) {
+            std::cerr << "[FAIL] Snake KeyP pause did not freeze movement!" << std::endl;
+            std::exit(1);
+        }
+        snake.HandleInput(KeyCode::KeyP);
+        std::cout << "  [PASS] Snake KeyP pause/resume verified" << std::endl;
+
         // 测试撞墙死亡
         for (int i = 0; i < 40; ++i) {
             snake.ForceStep();
@@ -371,7 +382,7 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Tetris Hold piece & single-swap lock verified" << std::endl;
 
-        // 验证 Game Over 堆叠与数据库记录
+        // 验证 Game Over 堆叠、0 分不误判新纪录与数据库记录
         tetris.Reset();
         for (int r = 0; r <= 3; ++r) {
             for (int c = 0; c < TetrisGame::kBoardWidth; ++c) {
@@ -383,7 +394,11 @@ void RunGamesSelfTest() {
             std::cerr << "[FAIL] Tetris failed to trigger GameOver on spawn blockage!" << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Tetris spawn blockage GameOver verified" << std::endl;
+        if (tetris.GetReport().is_new_record) {
+            std::cerr << "[FAIL] Tetris 0-score GameOver falsely triggered is_new_record!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Tetris spawn blockage GameOver & zero-score record guard verified" << std::endl;
 
         // 验证 Reset 状态复原
         tetris.Reset();
@@ -666,10 +681,11 @@ void RunGamesSelfTest() {
             std::cerr << "[FAIL] Level clear time tally did not complete with GameOver flag!" << std::endl;
             std::exit(1);
         }
-        // 验证数据库持久化
+        // 验证数据库持久化与新纪录标志
         int mario_high = db.GetHighScore("mario");
-        if (mario_high < 1000) {
-            std::cerr << "[FAIL] Level clear score was not persisted to SQLite! HighScore=" << mario_high << std::endl;
+        if (mario_high < 1000 || !mario.GetReport().is_new_record) {
+            std::cerr << "[FAIL] Level clear score/new-record was not persisted! HighScore=" << mario_high
+                      << ", is_new_record=" << mario.GetReport().is_new_record << std::endl;
             std::exit(1);
         }
         std::cout << "  [PASS] Level clear time score tally & SQLite persistence verified (Score=" 
