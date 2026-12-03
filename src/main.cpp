@@ -4,6 +4,9 @@
 #include "engine/I18n.h"
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
+#include "ui/SettingsOverlay.h"
+#include "ui/ManualOverlay.h"
+#include "ui/BossScreen.h"
 #include "db/LocalDatabase.h"
 #include "db/CloudSyncWorker.h"
 #include "lobby/AsciiLobby.h"
@@ -261,6 +264,99 @@ void RunKeyBindingsSelfTest() {
     db.Close();
     std::remove("test_keys_arcade.db");
     std::cout << "[PASS] Key rebinding, reserved-key guard, conflict swap, Dino routing & SQLite reload verified" << std::endl;
+}
+
+// v1.0.2 Task 5: 设置面板、动态按键说明书与摸鱼老板键覆盖层自测
+void RunOverlaysSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.0.2] Running Settings, Manual & BossScreen Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_overlays_arcade.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_overlays_arcade.db")) {
+        std::cerr << "[FAIL] Failed to open test_overlays_arcade.db!" << std::endl;
+        std::exit(1);
+    }
+
+    TerminalCanvas canvas(100, 56);
+    KeyBindings& kb = KeyBindings::Instance();
+    kb.ResetToDefaults(true);
+    I18n::Instance().SetPreference(LangPreference::Zh, true);
+
+    // 1. SettingsOverlay 改键、CRT 切换与渲染验证
+    SettingsOverlay settings;
+    settings.Open();
+    settings.SelectRow(3); // CRT Scanlines 行
+    settings.HandleInput(KeyCode::Enter, canvas);
+    if (!canvas.IsScanlinesEnabled() || db.GetConfig("crt_scanlines") != "1") {
+        std::cerr << "[FAIL] SettingsOverlay CRT scanlines toggle failed!" << std::endl;
+        std::exit(1);
+    }
+    // 选中 ActionPrimary 行 (index = 4 + 4 = 8) 并改绑为 KeyJ
+    settings.SelectRow(4 + static_cast<int>(ActionId::ActionPrimary));
+    settings.HandleInput(KeyCode::Enter, canvas);
+    if (!settings.IsCapturingKey()) {
+        std::cerr << "[FAIL] SettingsOverlay did not enter key capture mode!" << std::endl;
+        std::exit(1);
+    }
+    settings.HandleInput(KeyCode::KeyJ, canvas);
+    if (settings.IsCapturingKey() || kb.GetKey(ActionId::ActionPrimary) != KeyCode::KeyJ) {
+        std::cerr << "[FAIL] SettingsOverlay key capture rebind to J failed!" << std::endl;
+        std::exit(1);
+    }
+    settings.Update(0.05f);
+    settings.Render(canvas);
+    settings.HandleInput(KeyCode::Escape, canvas);
+    if (settings.IsOpen()) {
+        std::cerr << "[FAIL] SettingsOverlay did not close on Escape!" << std::endl;
+        std::exit(1);
+    }
+
+    // 2. ManualOverlay 动态反映最新自定义按键（验证 Mario 说明书包含 [J]）
+    ManualOverlay manual;
+    manual.Open("mario");
+    auto lines = manual.BuildLines();
+    bool found_custom_j = false;
+    for (const auto& l : lines) {
+        if (l.text.find("[J]") != std::string::npos) {
+            found_custom_j = true;
+            break;
+        }
+    }
+    if (!found_custom_j) {
+        std::cerr << "[FAIL] ManualOverlay did not dynamically display rebound key [J]!" << std::endl;
+        std::exit(1);
+    }
+    manual.Render(canvas);
+    manual.HandleInput(KeyCode::KeyO); // 跳转设置请求
+    if (manual.IsOpen() || !manual.ConsumeOpenSettingsRequest()) {
+        std::cerr << "[FAIL] ManualOverlay OpenSettings jump failed!" << std::endl;
+        std::exit(1);
+    }
+
+    // 3. BossScreen 伪装屏状态与渲染验证
+    BossScreen boss;
+    boss.Activate();
+    if (!boss.IsActive()) {
+        std::cerr << "[FAIL] BossScreen failed to activate!" << std::endl;
+        std::exit(1);
+    }
+    boss.Update(0.6f);
+    boss.Render(canvas);
+    boss.Deactivate();
+    if (boss.IsActive()) {
+        std::cerr << "[FAIL] BossScreen failed to deactivate!" << std::endl;
+        std::exit(1);
+    }
+
+    // 恢复默认键位与环境
+    kb.ResetToDefaults(true);
+    I18n::Instance().SetPreference(LangPreference::Auto, true);
+    db.Close();
+    std::remove("test_overlays_arcade.db");
+    std::cout << "[PASS] SettingsOverlay (CRT + live rebind), dynamic ManualOverlay ([J] in Mario) & BossScreen verified" << std::endl;
 }
 
 // Day 1 数据库自动化自测
@@ -1868,6 +1964,7 @@ int main(int argc, char* argv[]) {
         RunI18nSelfTest();
         RunAudioSelfTest();
         RunKeyBindingsSelfTest();
+        RunOverlaysSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();
