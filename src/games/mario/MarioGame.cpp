@@ -3,6 +3,7 @@
 #include "engine/TerminalDriver.h"
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
+#include "engine/I18n.h"
 #include <iomanip>
 #include <sstream>
 #include <algorithm>
@@ -1071,57 +1072,72 @@ void MarioGame::DrawMario(TerminalCanvas& canvas, int render_offset_y) {
 }
 
 void MarioGame::DrawHUD(TerminalCanvas& canvas) {
-    // 原生清晰矢量文本 HUD 看板
+    const KeyBindings& kb = KeyBindings::Instance();
+    // 原生清晰矢量文本 HUD 看板（中英双语 + 动态快捷键提示）
     std::ostringstream ss_score;
     ss_score << std::setw(6) << std::setfill('0') << score_;
-    std::string hud_score = "MARIO  " + ss_score.str();
+    std::string hud_score = std::string(TrPick("MARIO  ", "马里奥 ")) + ss_score.str();
 
     std::string hud_coins = "$ x" + (coins_collected_ < 10 ? std::string("0") : "") + std::to_string(coins_collected_);
-    std::string hud_world = sprint_active_ ? "WORLD 1-1 [RUN]" : "WORLD 1-1";
-    std::string hud_time = "TIME " + std::to_string(std::max(0, static_cast<int>(time_remaining_)));
+    std::string hud_world = sprint_active_ ? TrPick("WORLD 1-1 [RUN]", "关卡 1-1 [疾跑]") : TrPick("WORLD 1-1", "关卡 1-1");
+    std::string hud_time = std::string(TrPick("TIME ", "时间 ")) + std::to_string(std::max(0, static_cast<int>(time_remaining_)));
 
     canvas.DrawText(3, 2, hud_score, colors::White);
-    int coin_x = std::max(20, static_cast<int>(canvas_w_ * 0.30f));
-    int world_x = std::max(coin_x + 10, static_cast<int>(canvas_w_ * 0.54f));
-    int time_x = std::max(world_x + static_cast<int>(hud_world.size()) + 2,
-                          canvas_w_ - static_cast<int>(hud_time.size()) - 3);
+    int coin_x = std::max(20, static_cast<int>(canvas_w_ * 0.28f));
+    int world_x = std::max(coin_x + 10, static_cast<int>(canvas_w_ * 0.50f));
+    int time_x = std::max(world_x + DisplayWidthUtf8(hud_world) + 2,
+                          canvas_w_ - DisplayWidthUtf8(hud_time) - 3);
     canvas.DrawText(coin_x, 2, hud_coins, colors::CoinGold);
-    if (world_x + static_cast<int>(hud_world.size()) < time_x) {
+    if (world_x + DisplayWidthUtf8(hud_world) < time_x) {
         canvas.DrawText(world_x, 2, hud_world, sprint_active_ ? colors::RetroGreen : colors::White);
     }
     canvas.DrawText(time_x, 2, hud_time, colors::AmberYellow);
 
+    // 第二行精简操控指引（彻底解决马里奥游戏内无按键提示的问题）
+    std::string tip = "[" + kb.GetKeyLabel(ActionId::MoveLeft) + "/" + kb.GetKeyLabel(ActionId::MoveRight) + "] " + TrPick("Run", "移动") +
+                      "  [" + kb.GetKeyLabel(ActionId::ActionPrimary) + "] " + TrPick("Jump", "跳跃") +
+                      "  [" + kb.GetKeyLabel(ActionId::ActionSecondary) + "] " + TrPick("Sprint", "疾跑") +
+                      "  [" + kb.GetKeyLabel(ActionId::OpenManual) + "] " + TrPick("Manual", "说明书");
+    canvas.DrawText(3, 4, TruncateUtf8Cols(tip, canvas_w_ - 6), Pixel{220, 240, 255});
+
     // 阵亡结算弹窗
     if (state_ == MarioState::Dead && is_game_over_) {
-        int box_w = 46;
+        int box_w = std::min(48, canvas_w_ - 4);
         int box_h = 10;
         int bx = (canvas_w_ - box_w) / 2;
         int by = (canvas_h_ - box_h) / 2;
         canvas.FillRect(bx, by, box_w, box_h, colors::DarkGray);
         canvas.DrawRect(bx, by, box_w, box_h, colors::ClassicRed);
-        canvas.DrawText(bx + 14, by + 2, "GAME OVER", colors::ClassicRed);
-        canvas.DrawText(bx + 6, by + 5, "PRESS [SPACE] TO RETRY", colors::White);
+        std::string g1 = Tr(TextId::GameOver);
+        std::string g2 = "[" + kb.GetKeyLabel(ActionId::ActionPrimary) + "/" + kb.GetKeyLabel(ActionId::Restart) + "] " +
+                         TrPick("RETRY", "重试") + "  [Q] " + TrPick("QUIT", "退出");
+        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(g1)) / 2), by + 2, g1, colors::ClassicRed);
+        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(g2)) / 2), by + 5, g2, colors::White);
     } else if (state_ == MarioState::LevelClear && is_game_over_) {
         // Task 5.3: 华丽街机通关大结算面板
-        int box_w = 52;
+        int box_w = std::min(52, canvas_w_ - 4);
         int box_h = 13;
         int bx = (canvas_w_ - box_w) / 2;
         int by = (canvas_h_ - box_h) / 2 - 2;
         canvas.FillRect(bx, by, box_w, box_h, Pixel{25, 25, 30});
         canvas.DrawRect(bx, by, box_w, box_h, colors::CoinGold);
 
-        canvas.DrawText(bx + 18, by + 2, "* STAGE CLEAR! *", colors::CoinGold);
+        std::string c1 = Tr(TextId::StageClear);
+        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(c1)) / 2), by + 2, c1, colors::CoinGold);
 
-        std::string final_score = "SCORE: " + std::to_string(score_);
-        std::string coins_text = "COINS: " + std::to_string(coins_collected_);
-        canvas.DrawText(bx + 10, by + 5, final_score, colors::White);
-        canvas.DrawText(bx + 30, by + 5, coins_text, colors::CoinGold);
+        std::string final_score = std::string(TrPick("SCORE: ", "得分: ")) + std::to_string(score_);
+        std::string coins_text = std::string(TrPick("COINS: ", "金币: ")) + std::to_string(coins_collected_);
+        canvas.DrawText(bx + 8, by + 5, final_score, colors::White);
+        canvas.DrawText(bx + box_w / 2 + 2, by + 5, coins_text, colors::CoinGold);
 
         if (is_new_record_) {
-            canvas.DrawText(bx + 18, by + 7, "* NEW RECORD! *", colors::RetroGreen);
+            std::string rec = Tr(TextId::NewRecord);
+            canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(rec)) / 2), by + 7, rec, colors::RetroGreen);
         }
 
-        canvas.DrawText(bx + 6, by + 10, "[SPACE] PLAY AGAIN   [Q] QUIT", colors::CyberCyan);
+        std::string c4 = "[" + kb.GetKeyLabel(ActionId::ActionPrimary) + "] " + TrPick("PLAY AGAIN", "再玩一局") +
+                         "   [Q] " + TrPick("QUIT", "退出");
+        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(c4)) / 2), by + 10, c4, colors::CyberCyan);
     }
 }
 

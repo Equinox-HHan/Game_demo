@@ -1043,6 +1043,18 @@ void RunGamesSelfTest() {
     std::cout << "========================================" << std::endl;
 }
 
+// 初始化用户偏好（语言、按键绑定、音效与 CRT 扫描线）
+void LoadUserPreferences(LocalDatabase& db, TerminalCanvas& canvas) {
+    I18n::Instance().LoadFromDatabase();
+    KeyBindings::Instance().LoadFromDatabase();
+    RetroAudio::Instance().LoadFromDatabase();
+    RetroAudio::Instance().Init();
+    if (db.IsOpen()) {
+        canvas.SetPalette(PaletteFromString(db.GetConfig("palette", "nes")));
+        canvas.SetScanlines(db.GetConfig("crt_scanlines", "0") == "1");
+    }
+}
+
 // 内部可复用的 60 FPS 游戏会话循环 (供单游戏直达与 ASCII 大厅无缝共享)
 void RunGameSession(std::unique_ptr<IGame> game,
                     TerminalDriver& driver,
@@ -1055,6 +1067,12 @@ void RunGameSession(std::unique_ptr<IGame> game,
     canvas.ForceRedraw();
     game->Init(canvas.GetWidth(), canvas.GetHeight());
 
+    SettingsOverlay settings;
+    ManualOverlay manual;
+    BossScreen boss;
+    PaletteTheme boss_saved_palette = canvas.GetPalette();
+    bool boss_saved_scanlines = canvas.IsScanlinesEnabled();
+
     auto last_frame_time = std::chrono::steady_clock::now();
     int frame_counter = 0;
 
@@ -1064,7 +1082,7 @@ void RunGameSession(std::unique_ptr<IGame> game,
         last_frame_time = frame_start;
         float dt = delta.count();
 
-        // 1. 动态自适应：每 10 帧检测一次终端尺寸 (针对 VSCode 拖拽/缩放终端面板秒级自适应)
+        // 1. 动态自适应：每 10 帧检测一次终端尺寸
         frame_counter++;
         if (custom_w == 0 && custom_h == 0 && (frame_counter % 10 == 0)) {
             int cur_cols = 0, cur_rows = 0;
@@ -1080,28 +1098,90 @@ void RunGameSession(std::unique_ptr<IGame> game,
             }
         }
 
-        // 2. 轮询并分发输入 (含全局 T 键复古调色盘即时热切)
+        // 2. 轮询并分发输入 (最高优先级：老板键 -> 设置/说明书覆盖层 -> 全局热键 -> 游戏逻辑)
+        const KeyBindings& kb = KeyBindings::Instance();
         KeyCode key = driver.PollKey();
         while (key != KeyCode::None) {
-            if (key == KeyCode::KeyT) {
+            if (!settings.IsCapturingKey() && kb.Matches(key, ActionId::BossKey)) {
+                if (!boss.IsActive()) {
+                    boss_saved_palette = canvas.GetPalette();
+                    boss_saved_scanlines = canvas.IsScanlinesEnabled();
+                    RetroAudio::Instance().SilenceAll();
+                    canvas.SetPalette(PaletteTheme::NES);
+                    canvas.SetScanlines(false);
+                    boss.Activate();
+                } else {
+                    boss.Deactivate();
+                    canvas.SetPalette(boss_saved_palette);
+                    canvas.SetScanlines(boss_saved_scanlines);
+                }
+                canvas.ForceRedraw();
+                key = driver.PollKey();
+                continue;
+            }
+
+            if (boss.IsActive()) {
+                key = driver.PollKey();
+                continue;
+            }
+
+            if (settings.IsOpen()) {
+                settings.HandleInput(key, canvas);
+            } else if (manual.IsOpen()) {
+                manual.HandleInput(key);
+                if (manual.ConsumeOpenSettingsRequest()) {
+                    settings.Open();
+                }
+            } else if (kb.Matches(key, ActionId::OpenSettings)) {
+                settings.Open();
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (kb.Matches(key, ActionId::OpenManual)) {
+                manual.Open(game->GetGameId());
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (kb.Matches(key, ActionId::ToggleTheme)) {
                 PaletteTheme next_theme = NextPalette(canvas.GetPalette());
                 canvas.SetPalette(next_theme);
                 if (LocalDatabase::Instance().IsOpen()) {
                     LocalDatabase::Instance().SetConfig("palette", PaletteToString(next_theme));
                 }
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (kb.Matches(key, ActionId::ToggleLang)) {
+                I18n::Instance().ToggleLanguage(true);
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (kb.Matches(key, ActionId::ToggleMute)) {
+                RetroAudio::Instance().ToggleMute(true);
+                if (!RetroAudio::Instance().IsMuted()) {
+                    RetroAudio::Instance().Play(SfxId::MenuSelect);
+                }
             } else {
                 game->HandleInput(key);
             }
+
             if (game->ShouldExit()) break;
             key = driver.PollKey();
         }
         if (game->ShouldExit()) break;
 
-        // 3. 状态与物理更新
-        game->Update(dt);
+        // 3. 状态与物理更新（老板键/设置/说明书打开时自动冻结游戏逻辑）
+        if (boss.IsActive()) {
+            boss.Update(dt);
+            boss.Render(canvas);
+        } else {
+            if (!settings.IsOpen() && !manual.IsOpen()) {
+                game->Update(dt);
+                canvas.UpdateEffects(dt);
+            }
+            settings.Update(dt);
 
-        // 4. 画面渲染
-        game->Render(canvas);
+            // 4. 画面渲染 + 覆盖层叠加
+            game->Render(canvas);
+            if (manual.IsOpen()) {
+                manual.Render(canvas);
+            }
+            if (settings.IsOpen()) {
+                settings.Render(canvas);
+            }
+        }
 
         // 5. 双缓冲差量刷新
         canvas.Present();
@@ -1130,23 +1210,21 @@ void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0
     LocalDatabase& db = LocalDatabase::Instance();
     db.Open(); // 开启默认用户数据库
 
-    // Day 6: 启动后台非阻塞云端异步同步线程 (弱网/断网静默降级，永不阻塞 60 FPS 主循环)
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
     cloud.Start();
 
     int term_cols = 120, term_rows = 40;
     driver.GetTerminalSize(term_cols, term_rows);
 
-    // 默认自适应当前终端窗口尺寸，底部保留 1 行终端保护边距防止自动滚动
     int canvas_w = custom_w > 0 ? custom_w : term_cols;
     int canvas_h = custom_h > 0 ? custom_h : std::max(20, (term_rows - 1) * 2);
 
     TerminalCanvas canvas(canvas_w, canvas_h);
-    canvas.SetPalette(PaletteFromString(db.GetConfig("palette", "nes")));
+    LoadUserPreferences(db, canvas);
 
     RunGameSession(std::move(game), driver, canvas, custom_w, custom_h);
 
-    // 退出前短暂等待进行中的异步上报 (最多 300ms)，随后优雅回收后台线程
+    RetroAudio::Instance().Shutdown();
     cloud.WaitForIdle(300);
     cloud.Stop();
 
@@ -1177,12 +1255,19 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
     int canvas_h = custom_h > 0 ? custom_h : std::max(20, (term_rows - 1) * 2);
 
     TerminalCanvas canvas(canvas_w, canvas_h);
+    LoadUserPreferences(db, canvas);
     driver.ClearScreen();
     canvas.ForceRedraw();
 
     AsciiLobby lobby;
     lobby.Init(canvas_w, canvas_h);
     canvas.SetPalette(lobby.GetPalette());
+
+    SettingsOverlay settings;
+    ManualOverlay manual;
+    BossScreen boss;
+    PaletteTheme boss_saved_palette = canvas.GetPalette();
+    bool boss_saved_scanlines = canvas.IsScanlinesEnabled();
 
     auto last_frame_time = std::chrono::steady_clock::now();
     int frame_counter = 0;
@@ -1211,9 +1296,49 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
         }
 
         // 轮询输入
+        const KeyBindings& kb = KeyBindings::Instance();
         KeyCode key = driver.PollKey();
         while (key != KeyCode::None) {
-            lobby.HandleInput(key);
+            if (!settings.IsCapturingKey() && kb.Matches(key, ActionId::BossKey)) {
+                if (!boss.IsActive()) {
+                    boss_saved_palette = canvas.GetPalette();
+                    boss_saved_scanlines = canvas.IsScanlinesEnabled();
+                    RetroAudio::Instance().SilenceAll();
+                    canvas.SetPalette(PaletteTheme::NES);
+                    canvas.SetScanlines(false);
+                    boss.Activate();
+                } else {
+                    boss.Deactivate();
+                    canvas.SetPalette(boss_saved_palette);
+                    canvas.SetScanlines(boss_saved_scanlines);
+                }
+                canvas.ForceRedraw();
+                key = driver.PollKey();
+                continue;
+            }
+
+            if (boss.IsActive()) {
+                key = driver.PollKey();
+                continue;
+            }
+
+            if (settings.IsOpen()) {
+                settings.HandleInput(key, canvas);
+                lobby.SetPalette(canvas.GetPalette(), false);
+            } else if (manual.IsOpen()) {
+                manual.HandleInput(key);
+                if (manual.ConsumeOpenSettingsRequest()) {
+                    settings.Open();
+                }
+            } else if (!lobby.IsLeaderboardOpen() && kb.Matches(key, ActionId::OpenSettings)) {
+                settings.Open();
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (!lobby.IsLeaderboardOpen() && kb.Matches(key, ActionId::OpenManual)) {
+                manual.Open("lobby");
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else {
+                lobby.HandleInput(key);
+            }
             key = driver.PollKey();
         }
 
@@ -1243,8 +1368,20 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
             }
         }
 
-        lobby.Update(dt);
-        lobby.Render(canvas);
+        if (boss.IsActive()) {
+            boss.Update(dt);
+            boss.Render(canvas);
+        } else {
+            lobby.Update(dt);
+            settings.Update(dt);
+            lobby.Render(canvas);
+            if (manual.IsOpen()) {
+                manual.Render(canvas);
+            }
+            if (settings.IsOpen()) {
+                settings.Render(canvas);
+            }
+        }
         canvas.Present();
 
         auto frame_end = std::chrono::steady_clock::now();
@@ -1255,11 +1392,13 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
         }
     }
 
+    RetroAudio::Instance().Shutdown();
     cloud.WaitForIdle(300);
     cloud.Stop();
     driver.Restore();
     std::cout << "\n[Retro Arcade] Thanks for playing! [Theme: "
               << PaletteDisplayName(lobby.GetPalette())
+              << ", Lang: " << I18n::Instance().GetPreferenceDisplayName()
               << ", Cloud: " << cloud.GetStateLabel()
               << ", Pending: " << db.GetPendingSyncCount() << "]\n" << std::endl;
 }
@@ -1895,7 +2034,7 @@ int RunConfigCommand(int argc, char* argv[]) {
 // CLI 帮助手册
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   v1.0\n";
+    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.0.2\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Interactive Lobby & Direct Game Dispatch:\n";
     std::cout << "    retro                 Launch Interactive ASCII Art Lobby\n";
@@ -1907,17 +2046,22 @@ void ShowRetroGuide() {
     std::cout << "  Cloud Leaderboard & Configuration:\n";
     std::cout << "    retro rank [game]     Show local records & cloud global Top 10\n";
     std::cout << "    retro sync            Force sync offline scores to Cloudflare D1\n";
-    std::cout << "    retro config          Configure cloud URL, nickname & theme\n";
+    std::cout << "    retro config          Configure cloud URL, nickname, theme & lang\n";
     std::cout << "    retro help            Display this command reference\n\n";
     std::cout << "  Automated Verification:\n";
-    std::cout << "    retro --test-all      Run full offline automated suite (DB+Games+Lobby+Cloud)\n";
+    std::cout << "    retro --test-all      Run full offline automated suite (v1.0.2 + All)\n";
     std::cout << "    retro --test-games    Run headless automated tests for all 4 games\n";
     std::cout << "    retro --test-lobby    Run Day 7 ASCII lobby & 4-theme palette tests\n";
     std::cout << "    retro --test-db       Run SQLite3 automated integration tests\n";
     std::cout << "    retro --test-cloud    Run Day 6 cloud sync & offline tests\n";
     std::cout << "    retro --test-render   Run 60 FPS delta rendering benchmark\n\n";
-    std::cout << "  In-Game / Lobby Hotkeys:\n";
-    std::cout << "    [T] Hot-swap Retro Theme (NES / Matrix / GameBoy / Amber)\n";
+    std::cout << "  Global In-Game / Lobby Hotkeys (Customizable via [O]):\n";
+    std::cout << "    [O / F1]  Open Settings & Custom Keybindings Overlay\n";
+    std::cout << "    [H / ?]   Open Dynamic Bilingual Controls Manual\n";
+    std::cout << "    [G / F2]  Quick Switch Language (EN / ZH, default: OS locale)\n";
+    std::cout << "    [T]       Hot-swap Retro Theme (NES / Matrix / GameBoy / Amber)\n";
+    std::cout << "    [M]       Toggle 8-Bit Chiptune Sound Effects\n";
+    std::cout << "    [Tab]     Boss Key (Instant CMake Build-Log Stealth Disguise)\n";
     std::cout << "    [Q / Esc] Exit Game / Return to Lobby\n";
     std::cout << "=======================================================\n";
 }
@@ -1969,7 +2113,7 @@ int main(int argc, char* argv[]) {
         RunGamesSelfTest();
         RunLobbySelfTest();
         RunCloudSelfTest("");
-        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.0 SELF-TEST SUITE PASSED 100%!\n";
+        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.0.2 SELF-TEST SUITE PASSED 100%!\n";
         return 0;
     } else if (command == "--test-games") {
         RunGamesSelfTest();

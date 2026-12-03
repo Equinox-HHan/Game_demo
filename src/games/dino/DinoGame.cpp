@@ -3,6 +3,7 @@
 #include "engine/Color.h"
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
+#include "engine/I18n.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -623,7 +624,7 @@ void DinoGame::Render(TerminalCanvas& canvas) {
 
     // 8. 游戏结束弹窗
     if (is_game_over_) {
-        int popup_w = std::min(46, canvas_w_ - 6);
+        int popup_w = std::min(48, canvas_w_ - 6);
         int popup_h = 16;
         int popup_x = (canvas_w_ - popup_w) / 2;
         int popup_y = (canvas_h_ - popup_h) / 2;
@@ -632,15 +633,20 @@ void DinoGame::Render(TerminalCanvas& canvas) {
         canvas.DrawRect(popup_x, popup_y, popup_w, popup_h, colors::ClassicRed);
 
         int tr = popup_y / 2;
-        std::string t1 = "G A M E   O V E R";
-        canvas.DrawText(popup_x + (popup_w - (int)t1.length()) / 2, (tr + 2) * 2, t1, colors::ClassicRed);
+        std::string t1 = Tr(TextId::GameOver);
+        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t1)) / 2), (tr + 2) * 2, t1, colors::ClassicRed);
 
-        std::string t2 = is_new_record_ ? "* NEW HIGH SCORE *" : ("FINAL SCORE: " + std::to_string(score_) + "  COINS: " + std::to_string(coins_));
+        std::string t2 = is_new_record_
+            ? std::string(Tr(TextId::NewRecord))
+            : (std::string(TrPick("FINAL SCORE: ", "最终得分: ")) + std::to_string(score_) +
+               TrPick("  COINS: ", "  金币: ") + std::to_string(coins_));
         Pixel c2 = is_new_record_ ? colors::CoinGold : colors::White;
-        canvas.DrawText(popup_x + (popup_w - (int)t2.length()) / 2, (tr + 4) * 2, t2, c2);
+        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t2)) / 2), (tr + 4) * 2, t2, c2);
 
-        std::string t3 = "[R] RESTART | [Q] QUIT";
-        canvas.DrawText(popup_x + (popup_w - (int)t3.length()) / 2, (tr + 6) * 2, t3, colors::AmberYellow);
+        const KeyBindings& kb = KeyBindings::Instance();
+        std::string t3 = "[" + kb.GetKeyLabel(ActionId::Restart) + "] " + TrPick("RESTART", "重开") +
+                         " | [Q] " + TrPick("QUIT", "退出");
+        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t3)) / 2), (tr + 6) * 2, t3, colors::AmberYellow);
     }
 }
 
@@ -788,15 +794,20 @@ void DinoGame::DrawParticles(TerminalCanvas& canvas) {
 }
 
 void DinoGame::DrawHUD(TerminalCanvas& canvas) {
+    const KeyBindings& kb = KeyBindings::Instance();
     canvas.DrawRect(0, 0, canvas_w_, canvas_h_, is_night_mode_ ? Pixel{30, 45, 60} : colors::DarkGray);
 
-    // 标题与操作指南
-    canvas.DrawText(2, 2, "RETRO DINO // CHROME RUNNER", colors::CyberCyan);
-    canvas.DrawText(2, 4, "SPACE: JUMP | S: DUCK/PLUNGE | Q: EXIT", colors::LightGray);
+    // 标题与动态操作指南
+    canvas.DrawText(2, 2, TrPick("RETRO DINO // CHROME RUNNER", "复古小恐龙 // 无尽沙漠跑酷"), colors::CyberCyan);
+    std::string ctrl = "[" + kb.GetKeyLabel(ActionId::ActionPrimary) + "] " + TrPick("JUMP", "跳跃") +
+                       " | [" + kb.GetKeyLabel(ActionId::MoveDown) + "] " + TrPick("DUCK", "下蹲") +
+                       " | [" + kb.GetKeyLabel(ActionId::OpenManual) + "] " + TrPick("HELP", "说明书") +
+                       " | [Q] " + TrPick("EXIT", "退出");
+    canvas.DrawText(2, 4, TruncateUtf8Cols(ctrl, std::max(20, canvas_w_ - 28)), colors::LightGray);
 
     // 提速闪烁提示
     if (speed_up_popup_timer_ > 0.0f) {
-        canvas.DrawText(2, 6, ">> SPEED BOOST! +1 COIN <<", colors::CoinGold);
+        canvas.DrawText(2, 6, TrPick(">> SPEED BOOST! +1 COIN <<", ">> 速度提升！金币 +1 <<"), colors::CoinGold);
     }
 
     // 右侧得分面板
@@ -812,9 +823,10 @@ void DinoGame::DrawHUD(TerminalCanvas& canvas) {
 
     std::string sc_text = "HI " + high_str + "  " + score_str;
     if (canvas_w_ >= 55) {
-        canvas.DrawText(canvas_w_ - (int)sc_text.length() - 2, 2, sc_text, score_color);
-        std::string spd = "SPD " + std::to_string((int)current_speed_) + "  COINS " + std::to_string(coins_);
-        canvas.DrawText(canvas_w_ - (int)spd.length() - 2, 4, spd, colors::AmberYellow);
+        canvas.DrawText(canvas_w_ - DisplayWidthUtf8(sc_text) - 2, 2, sc_text, score_color);
+        std::string spd = std::string(TrPick("SPD ", "速度 ")) + std::to_string((int)current_speed_) +
+                          TrPick("  COINS ", "  金币 ") + std::to_string(coins_);
+        canvas.DrawText(canvas_w_ - DisplayWidthUtf8(spd) - 2, 4, spd, colors::AmberYellow);
     }
 }
 

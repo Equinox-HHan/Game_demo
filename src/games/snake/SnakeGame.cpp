@@ -3,6 +3,7 @@
 #include "engine/Color.h"
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
+#include "engine/I18n.h"
 #include <algorithm>
 #include <chrono>
 
@@ -360,20 +361,20 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
 
     // 8. 暂停提示
     if (is_paused_ && !is_game_over_) {
-        int pw = 24, ph = 8;
+        int pw = 28, ph = 8;
         int px = (canvas_w_ - pw) / 2;
         int py = (canvas_h_ - ph) / 2;
         canvas.FillRect(px, py, pw, ph, Pixel{20, 25, 35});
         canvas.DrawRect(px, py, pw, ph, colors::CyberCyan);
         int tr = py / 2;
-        std::string p_str = "** PAUSED **";
-        canvas.DrawText(px + (pw - (int)p_str.length()) / 2, (tr + 2) * 2, p_str, colors::CoinGold);
+        std::string p_str = std::string("** ") + Tr(TextId::Paused) + " **";
+        canvas.DrawText(px + std::max(1, (pw - DisplayWidthUtf8(p_str)) / 2), (tr + 2) * 2, p_str, colors::CoinGold);
         return;
     }
 
     // 9. 游戏结束弹窗
     if (is_game_over_) {
-        int popup_w = std::min(46, canvas_w_ - 6);
+        int popup_w = std::min(48, canvas_w_ - 6);
         int popup_h = 16;
         int popup_x = (canvas_w_ - popup_w) / 2;
         int popup_y = (canvas_h_ - popup_h) / 2;
@@ -382,15 +383,20 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
         canvas.DrawRect(popup_x, popup_y, popup_w, popup_h, colors::ClassicRed);
 
         int tr = popup_y / 2;
-        std::string t1 = "G A M E   O V E R";
-        canvas.DrawText(popup_x + (popup_w - (int)t1.length()) / 2, (tr + 2) * 2, t1, colors::ClassicRed);
+        std::string t1 = Tr(TextId::GameOver);
+        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t1)) / 2), (tr + 2) * 2, t1, colors::ClassicRed);
 
-        std::string t2 = is_new_record_ ? "* NEW HIGH SCORE *" : ("FINAL SCORE: " + std::to_string(score_) + "  COINS: " + std::to_string(coins_));
+        std::string t2 = is_new_record_
+            ? std::string(Tr(TextId::NewRecord))
+            : (std::string(TrPick("FINAL SCORE: ", "最终得分: ")) + std::to_string(score_) +
+               TrPick("  COINS: ", "  金币: ") + std::to_string(coins_));
         Pixel c2 = is_new_record_ ? colors::CoinGold : colors::White;
-        canvas.DrawText(popup_x + (popup_w - (int)t2.length()) / 2, (tr + 4) * 2, t2, c2);
+        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t2)) / 2), (tr + 4) * 2, t2, c2);
 
-        std::string t3 = "[R] RESTART | [Q] QUIT";
-        canvas.DrawText(popup_x + (popup_w - (int)t3.length()) / 2, (tr + 6) * 2, t3, colors::AmberYellow);
+        const KeyBindings& kb = KeyBindings::Instance();
+        std::string t3 = "[" + kb.GetKeyLabel(ActionId::Restart) + "] " + TrPick("RESTART", "重开") +
+                         " | [Q] " + TrPick("QUIT", "退出");
+        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t3)) / 2), (tr + 6) * 2, t3, colors::AmberYellow);
     }
 }
 
@@ -496,8 +502,14 @@ void SnakeGame::DrawFood(TerminalCanvas& canvas, int gx, int gy, Pixel color, bo
 }
 
 void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
-    canvas.DrawText(2, 2, "RETRO SNAKE // 1997 CLASSIC", colors::RetroGreen);
-    canvas.DrawText(2, 4, "WASD: MOVE | P/SPACE: PAUSE | Q: EXIT", colors::LightGray);
+    const KeyBindings& kb = KeyBindings::Instance();
+    canvas.DrawText(2, 2, TrPick("RETRO SNAKE // 1997 CLASSIC", "经典贪吃蛇 // 1997 复古版"), colors::RetroGreen);
+    std::string ctrl = "[" + kb.GetKeyLabel(ActionId::MoveUp) + kb.GetKeyLabel(ActionId::MoveLeft) +
+                       kb.GetKeyLabel(ActionId::MoveDown) + kb.GetKeyLabel(ActionId::MoveRight) + "] " + TrPick("MOVE", "移动") +
+                       " | [" + kb.GetKeyLabel(ActionId::Pause) + "] " + TrPick("PAUSE", "暂停") +
+                       " | [" + kb.GetKeyLabel(ActionId::OpenManual) + "] " + TrPick("HELP", "说明书") +
+                       " | [Q] " + TrPick("EXIT", "退出");
+    canvas.DrawText(2, 4, TruncateUtf8Cols(ctrl, std::max(20, canvas_w_ - 28)), colors::LightGray);
 
     // 金苹果限时倒计时条 (HUD 视觉化)
     if (golden_apple_.active) {
@@ -509,7 +521,7 @@ void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
             bar += (b < active_bars) ? "=" : "-";
         }
         bar += "] " + std::to_string(static_cast<int>(golden_apple_.timer + 0.9f)) + "s";
-        canvas.DrawText(2, 6, "GOLD " + bar, colors::CoinGold);
+        canvas.DrawText(2, 6, std::string(TrPick("GOLD ", "金苹果 ")) + bar, colors::CoinGold);
     }
 
     // 右侧积分看板
@@ -517,12 +529,12 @@ void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
     std::string high_str = std::to_string(high_score_);
     std::string coins_str = std::to_string(coins_);
 
-    std::string sc = "SCORE " + score_str + "  HI " + high_str;
-    std::string extra = "COINS " + coins_str + "  LEN " + std::to_string(snake_.size());
+    std::string sc = std::string(TrPick("SCORE ", "得分 ")) + score_str + TrPick("  HI ", "  最高 ") + high_str;
+    std::string extra = std::string(TrPick("COINS ", "金币 ")) + coins_str + TrPick("  LEN ", "  长度 ") + std::to_string(snake_.size());
 
     if (canvas_w_ >= 55) {
-        canvas.DrawText(canvas_w_ - (int)sc.length() - 2, 2, sc, colors::White);
-        canvas.DrawText(canvas_w_ - (int)extra.length() - 2, 4, extra, colors::CoinGold);
+        canvas.DrawText(canvas_w_ - DisplayWidthUtf8(sc) - 2, 2, sc, colors::White);
+        canvas.DrawText(canvas_w_ - DisplayWidthUtf8(extra) - 2, 4, extra, colors::CoinGold);
     }
 }
 
