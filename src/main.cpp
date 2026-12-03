@@ -1,6 +1,7 @@
 #include "engine/TerminalDriver.h"
 #include "engine/TerminalCanvas.h"
 #include "engine/Color.h"
+#include "engine/I18n.h"
 #include "db/LocalDatabase.h"
 #include "db/CloudSyncWorker.h"
 #include "lobby/AsciiLobby.h"
@@ -85,6 +86,63 @@ void RunCanvasUtf8SelfTest() {
         std::exit(1);
     }
     std::cout << "[PASS] Screen shake decay & CRT scanlines toggle verified" << std::endl;
+}
+
+// v1.0.2 Task 2: 默认跟随系统的中英文切换与词典完整性自测
+void RunI18nSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.0.2] Running I18n Bilingual Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_i18n_arcade.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_i18n_arcade.db")) {
+        std::cerr << "[FAIL] Failed to open test_i18n_arcade.db!" << std::endl;
+        std::exit(1);
+    }
+
+    I18n& i18n = I18n::Instance();
+    i18n.LoadFromDatabase();
+    if (i18n.GetPreference() != LangPreference::Auto ||
+        i18n.GetLanguage() != i18n.DetectSystemLanguage()) {
+        std::cerr << "[FAIL] Fresh DB did not default to Auto/System language!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Default Auto OS-locale resolution verified ("
+              << (i18n.IsZh() ? "ZH" : "EN") << ")" << std::endl;
+
+    // 校验所有 TextId 在中英文下均非空
+    i18n.SetPreference(LangPreference::En, true);
+    for (size_t i = 0; i < static_cast<size_t>(TextId::Count); ++i) {
+        const char* s = i18n.Tr(static_cast<TextId>(i));
+        if (!s || s[0] == '\0') {
+            std::cerr << "[FAIL] Empty EN string at TextId=" << i << std::endl;
+            std::exit(1);
+        }
+    }
+    i18n.SetPreference(LangPreference::Zh, true);
+    for (size_t i = 0; i < static_cast<size_t>(TextId::Count); ++i) {
+        const char* s = i18n.Tr(static_cast<TextId>(i));
+        if (!s || s[0] == '\0') {
+            std::cerr << "[FAIL] Empty ZH string at TextId=" << i << std::endl;
+            std::exit(1);
+        }
+    }
+    if (db.GetConfig("lang") != "zh") {
+        std::cerr << "[FAIL] Language preference did not persist to SQLite!" << std::endl;
+        std::exit(1);
+    }
+    i18n.ToggleLanguage(true);
+    if (i18n.GetLanguage() != Language::En || db.GetConfig("lang") != "en") {
+        std::cerr << "[FAIL] ToggleLanguage failed!" << std::endl;
+        std::exit(1);
+    }
+    i18n.SetPreference(LangPreference::Auto, true);
+    db.Close();
+    std::remove("test_i18n_arcade.db");
+    std::cout << "[PASS] All EN/ZH dictionary entries & SQLite persistence verified ("
+              << static_cast<size_t>(TextId::Count) << " keys)" << std::endl;
 }
 
 // Day 1 数据库自动化自测
@@ -1584,16 +1642,22 @@ int RunConfigCommand(int argc, char* argv[]) {
         PaletteTheme t = PaletteFromString(argv[3]);
         db.SetConfig("palette", PaletteToString(t));
         std::cout << "[OK] Retro color theme saved: " << PaletteDisplayName(t) << "\n";
+    } else if (action == "set-lang" && argc >= 4) {
+        LangPreference lp = I18n::PreferenceFromString(argv[3]);
+        I18n::Instance().SetPreference(lp, true);
+        std::cout << "[OK] Language preference saved: " << I18n::Instance().GetPreferenceDisplayName() << "\n";
     } else if (action == "show") {
         std::string ep = cloud.GetEndpoint();
         std::string key = cloud.GetApiKey();
         PaletteTheme theme = PaletteFromString(db.GetConfig("palette", "nes"));
+        I18n::Instance().LoadFromDatabase();
         std::cout << "\n=======================================================\n";
         std::cout << "   R E T R O   A R C A D E   //   C O N F I G\n";
         std::cout << "=======================================================\n";
         std::cout << "  DB Path        : " << db.GetDbPath() << "\n";
         std::cout << "  Device ID      : " << db.GetDeviceId() << "\n";
         std::cout << "  Nickname       : " << db.GetNickname() << "\n";
+        std::cout << "  Language       : " << I18n::Instance().GetPreferenceDisplayName() << "\n";
         std::cout << "  Color Theme    : " << PaletteDisplayName(theme) << " (" << PaletteToString(theme) << ")\n";
         std::cout << "  Cloud Endpoint : " << (ep.empty() ? "(not configured)" : ep) << "\n";
         std::cout << "  Cloud API Key  : " << (key.empty() ? "(none)" : "***configured***") << "\n";
@@ -1606,6 +1670,7 @@ int RunConfigCommand(int argc, char* argv[]) {
                   << "  retro config clear-url\n"
                   << "  retro config set-name <nickname>\n"
                   << "  retro config set-theme <nes|matrix|gameboy|amber>\n"
+                  << "  retro config set-lang <auto|zh|en>\n"
                   << "  retro config set-key <api-key>\n";
     }
 
@@ -1682,6 +1747,7 @@ int main(int argc, char* argv[]) {
         return RunConfigCommand(argc, argv);
     } else if (command == "--test-all") {
         RunCanvasUtf8SelfTest();
+        RunI18nSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();

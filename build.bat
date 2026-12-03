@@ -25,6 +25,7 @@ g++ -std=c++17 -O2 -s ^
     src/main.cpp ^
     src/engine/TerminalDriver.cpp ^
     src/engine/TerminalCanvas.cpp ^
+    src/engine/I18n.cpp ^
     src/db/LocalDatabase.cpp ^
     src/db/CloudSyncWorker.cpp ^
     src/lobby/AsciiLobby.cpp ^
