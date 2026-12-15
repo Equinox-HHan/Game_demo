@@ -12,155 +12,192 @@ namespace retro {
 
 namespace {
 
-// 16x16 超精细恐龙奔跑位图 (Frame 1)
-const char* DINO_SPRITE_RUN1[] = {
-    "...........#####",
-    "...........#.###",
-    "...........#####",
-    "...........#####",
-    "...........####.",
-    "...........#####",
-    "..#........###..",
-    "..#.......######",
-    "..##.....#######",
-    "..##############",
-    "...############.",
-    "....##########..",
-    ".....########...",
-    "......##..##....",
-    "......##...##...",
-    ".....###...###.."
+// ============================================================================
+// Chrome Dino 精致像素点阵与动力学参数 (按约 1/4 原版 600x150 比例标定)
+// 符号说明:
+//   恐龙: '#' 主体, 's' 腹部/后腿阴影, 'e' 眼睛, 'O' 死亡惊恐大眼, '.' 透明
+//   仙人掌/翼龙: 'h' 迎光高光, '#' 主色, 'd' 背光阴影/棱纹, 'e' 眼睛, '.' 透明
+// ============================================================================
+constexpr int kDinoRunW = 13;
+constexpr int kDinoRunH = 13;
+constexpr int kDinoDuckW = 16;
+constexpr int kDinoDuckH = 7;
+
+constexpr int kCactusSingleW = 7;
+constexpr int kCactusSingleH = 9;
+constexpr int kCactusDoubleW = 12;
+constexpr int kCactusDoubleH = 10;
+constexpr int kCactusTallW = 8;
+constexpr int kCactusTallH = 12;
+
+constexpr int kBirdW = 12;
+constexpr int kBirdH = 8;
+
+// 重新标定的统一固定跳跃动力学（只保留跳跃与下蹲/急坠，取消长短跳）
+// - 顶点高度: 158^2 / (2 * 560) = 22.29 px (1.71x 恐龙身高，越过 12px 最高仙人掌余量 > 10px)
+// - 滞空时长: 2 * 158 / 560 = 0.564 s (贴合 chrome://dino/ 干脆节奏)
+// - 最低初速 54 px/s 下，越过最宽 12px 双生仙人掌仍有 ~10 帧宽容窗口
+constexpr float kDinoJumpVelocity = -158.0f;
+constexpr float kDinoGravity = 560.0f;
+constexpr float kDinoFastFallBoost = 160.0f;
+constexpr float kDinoFastFallMinVy = 190.0f;
+constexpr float kDinoBaseSpeed = 54.0f;
+constexpr float kDinoMaxSpeedBonus = 52.0f; // 最高速 106 px/s
+
+// 13x13 精致 T-Rex 奔跑位图 (Frame 1: 左腿着地, 右腿抬起)
+const char* DINO_SPRITE_RUN1[kDinoRunH] = {
+    ".......#####.",
+    "......#e#####",
+    "......#######",
+    "......####...",
+    "......#####..",
+    "#....####....",
+    "#...#######..",
+    "##.######.#..",
+    ".#######s....",
+    "..######s....",
+    "...##..s#....",
+    "...##...s....",
+    "...###......."
 };
 
-// 16x16 超精细恐龙奔跑位图 (Frame 2)
-const char* DINO_SPRITE_RUN2[] = {
-    "...........#####",
-    "...........#.###",
-    "...........#####",
-    "...........#####",
-    "...........####.",
-    "...........#####",
-    "..#........###..",
-    "..#.......######",
-    "..##.....#######",
-    "..##############",
-    "...############.",
-    "....##########..",
-    ".....########...",
-    "......##..##....",
-    ".....##....##...",
-    "....###.....##.."
+// 13x13 精致 T-Rex 奔跑位图 (Frame 2: 左腿抬起, 右腿着地)
+const char* DINO_SPRITE_RUN2[kDinoRunH] = {
+    ".......#####.",
+    "......#e#####",
+    "......#######",
+    "......####...",
+    "......#####..",
+    "#....####....",
+    "#...#######..",
+    "##.######.#..",
+    ".#######s....",
+    "..######s....",
+    "...s#..##....",
+    "....s..##....",
+    ".......###..."
 };
 
-// 22x9 超精细恐龙俯冲下蹲位图 (Frame 1)
-const char* DINO_SPRITE_DUCK1[] = {
-    "................######",
-    "................#.####",
-    "................######",
-    "...#............######",
-    "...##..........#######",
-    "...###################",
-    "....#################.",
-    "......##......##......",
-    ".....###.....###......"
+// 13x13 精致 T-Rex 腾空跳跃位图 (双腿收齐平衡态)
+const char* DINO_SPRITE_JUMP[kDinoRunH] = {
+    ".......#####.",
+    "......#e#####",
+    "......#######",
+    "......####...",
+    "......#####..",
+    "#....####....",
+    "#...#######..",
+    "##.######.#..",
+    ".#######s....",
+    "..######s....",
+    "...##..##....",
+    "...##..##....",
+    "...###.###..."
 };
 
-// 22x9 超精细恐龙俯冲下蹲位图 (Frame 2)
-const char* DINO_SPRITE_DUCK2[] = {
-    "................######",
-    "................#.####",
-    "................######",
-    "...#............######",
-    "...##..........#######",
-    "...###################",
-    "....#################.",
-    ".....##........##.....",
-    "....###.......###....."
+// 13x13 精致 T-Rex 碰撞死亡位图 (惊恐大眼)
+const char* DINO_SPRITE_DEAD[kDinoRunH] = {
+    ".......#####.",
+    "......#O#####",
+    "......#######",
+    "......####...",
+    "......#####..",
+    "#....####....",
+    "#...#######..",
+    "##.######.#..",
+    ".#######s....",
+    "..######s....",
+    "...##..##....",
+    "...##..##....",
+    "...###.###..."
 };
 
-// 单株仙人掌 (8 x 15)
-const char* CACTUS_SINGLE[] = {
+// 16x7 精致 T-Rex 俯冲下蹲位图 (Frame 1)
+const char* DINO_SPRITE_DUCK1[kDinoDuckH] = {
+    "..........#####.",
+    "#........#e#####",
+    "##..###########.",
+    ".##########s.#..",
+    "..########s.....",
+    "....##...s#.....",
+    "....###........."
+};
+
+// 16x7 精致 T-Rex 俯冲下蹲位图 (Frame 2)
+const char* DINO_SPRITE_DUCK2[kDinoDuckH] = {
+    "..........#####.",
+    "#........#e#####",
+    "##..###########.",
+    ".##########s.#..",
+    "..########s.....",
+    "....s#..##......",
+    "........###....."
+};
+
+// 单株沙漠巨柱仙人掌 (7 x 9: 圆润冠顶 + 错落双臂 + 立体光影棱纹)
+const char* CACTUS_SINGLE[kCactusSingleH] = {
+    "...#...",
+    "..h#d..",
+    "h.h#d..",
+    "h.h#d.d",
+    "h#h#d.d",
+    ".hh#d#d",
+    "..h#dd.",
+    "..h#d..",
+    "..h#d.."
+};
+
+// 双生错落仙人掌丛 (12 x 10: 高矮自然错落 + 清晰留白缝隙)
+const char* CACTUS_DOUBLE[kCactusDoubleH] = {
+    "..#.........",
+    "..#d........",
+    "h.#d....#...",
+    "h.#d.d.h#d..",
+    "h##d.d.h#d.d",
+    ".h#d#d.h#d.d",
+    "..#dd..h#d#d",
+    "..#d...h#dd.",
+    "..#d...h#d..",
+    "..#d...h#d.."
+};
+
+// 高大巨柱仙人掌 (8 x 12: 粗壮主干 + 三分叉枝臂 + 立体棱纹)
+const char* CACTUS_TALL[kCactusTallH] = {
     "...##...",
-    "...##...",
-    ".####...",
-    ".####.##",
-    ".####.##",
-    ".####.##",
-    ".#######",
-    ".#######",
-    "...##.##",
-    "...##...",
-    "...##...",
-    "...##...",
-    "...##...",
-    "...##...",
-    "...##..."
+    "..h##d..",
+    "h.h##d..",
+    "h.h##d.d",
+    "h.h##d.d",
+    "h#h##d.d",
+    ".hh##d#d",
+    "..h##dd.",
+    "h.h##d..",
+    "h#h##d..",
+    "..h##d..",
+    "..h##d.."
 };
 
-// 双生仙人掌 (15 x 15)
-const char* CACTUS_DOUBLE[] = {
-    "...##......##..",
-    "...##......##..",
-    ".####....####..",
-    ".####.##.####.##",
-    ".####.##.####.##",
-    ".####.##.####.##",
-    ".#######.#######",
-    ".#######.#######",
-    "...##.##...##.##",
-    "...##......##..",
-    "...##......##..",
-    "...##......##..",
-    "...##......##..",
-    "...##......##..",
-    "...##......##.."
+// 12x8 翼龙双帧扇翅位图 (尖喙朝左 + 头冠 + 利落振翅)
+const char* BIRD_FRAME_UP[kBirdH] = {
+    ".....h#.....",
+    "....h##d....",
+    "..h.###d....",
+    "hh#e#####d..",
+    "...########d",
+    ".....####d..",
+    "............",
+    "............"
 };
 
-// 巨型高仙人掌 (9 x 18)
-const char* CACTUS_TALL[] = {
-    "....##...",
-    "....##...",
-    "..####...",
-    "..####.##",
-    "..####.##",
-    ".#######.",
-    ".#######.",
-    "....##.##",
-    "....##...",
-    "....##...",
-    "..####...",
-    ".#######.",
-    ".#######.",
-    "....##...",
-    "....##...",
-    "....##...",
-    "....##...",
-    "....##..."
-};
-
-// 16x9 翼龙双帧扇翅动画位图
-const char* BIRD_FRAME_UP[] = {
-    "......##........",
-    ".....####.......",
-    "....######......",
-    "...########.....",
-    "..##########....",
-    ".###############",
-    "..##.###.##...##",
-    ".....##.........",
-    ".....#.........."
-};
-
-const char* BIRD_FRAME_DOWN[] = {
-    "................",
-    ".....#..........",
-    ".....##.........",
-    "..##.###.##...##",
-    ".###############",
-    "..##########....",
-    "...########.....",
-    "....######......",
-    ".....####......."
+const char* BIRD_FRAME_DOWN[kBirdH] = {
+    "............",
+    "............",
+    "..h.........",
+    "hh#e#####d..",
+    "...########d",
+    "....h###d...",
+    ".....h##d...",
+    "......#d...."
 };
 
 struct Box {
@@ -180,7 +217,7 @@ DinoGame::DinoGame()
 void DinoGame::Init(int canvas_w, int canvas_h) {
     canvas_w_ = canvas_w;
     canvas_h_ = canvas_h;
-    ground_y_ = static_cast<float>(canvas_h_ - 14);
+    ground_y_ = static_cast<float>(canvas_h_ - 12);
 
     high_score_ = LocalDatabase::Instance().GetHighScore("dino");
 
@@ -190,19 +227,21 @@ void DinoGame::Init(int canvas_w, int canvas_h) {
 void DinoGame::OnResize(int new_w, int new_h) {
     canvas_w_ = new_w;
     canvas_h_ = new_h;
-    ground_y_ = static_cast<float>(canvas_h_ - 14);
+    ground_y_ = static_cast<float>(canvas_h_ - 12);
+    dino_x_ = std::clamp(static_cast<float>(canvas_w_) * 0.10f, 8.0f, 16.0f);
 }
 
 void DinoGame::Reset() {
-    dino_x_ = 16.0f;
+    ground_y_ = static_cast<float>(canvas_h_ - 12);
+    dino_x_ = std::clamp(static_cast<float>(canvas_w_) * 0.10f, 8.0f, 16.0f);
     dino_y_ = 0.0f;
     dino_vy_ = 0.0f;
     state_ = DinoState::Running;
     is_jumping_key_down_ = false;
     jump_hold_timer_ = 0.0f;
     duck_timer_ = 0.0f;
-    current_speed_ = 48.0f;
-    spawn_cooldown_ = 1.2f;
+    current_speed_ = kDinoBaseSpeed;
+    spawn_cooldown_ = 1.0f;
 
     score_ = 0;
     coins_ = 0;
@@ -254,47 +293,80 @@ void DinoGame::HandleInput(KeyCode key) {
         return;
     }
 
-    // 游戏中按键处理（全面支持自定义改键）
+    // 游戏中按键处理（只保留干脆的单一跳跃 + 下蹲/空中急坠两个动作）
     if (kb.Matches(key, ActionId::ActionPrimary) || kb.Matches(key, ActionId::MoveUp)) {
         if (state_ == DinoState::Running || state_ == DinoState::Ducking) {
-            // 科学起跳初速度 -102.0f，重力 210.0f，顶点跃升达 24.8 像素，完全从容超越所有障碍
-            dino_vy_ = -102.0f;
+            dino_vy_ = kDinoJumpVelocity;
             state_ = DinoState::Jumping;
-            is_jumping_key_down_ = true;
-            jump_hold_timer_ = 0.22f; // 长按升力时间窗口
+            is_jumping_key_down_ = false;
+            jump_hold_timer_ = 0.0f;
             duck_timer_ = 0.0f;
             RetroAudio::Instance().Play(SfxId::Jump);
         }
     } else if (kb.Matches(key, ActionId::MoveDown)) {
         if (state_ == DinoState::Jumping) {
-            // 空中俯冲急坠冲量：瞬间向下加速下潜
-            dino_vy_ = std::max(dino_vy_ + 70.0f, 90.0f);
+            // 空中俯冲急坠冲量：瞬间向下加速落地
+            dino_vy_ = std::max(dino_vy_ + kDinoFastFallBoost, kDinoFastFallMinVy);
+            duck_timer_ = 0.18f;
+        } else if (state_ == DinoState::Running || state_ == DinoState::Ducking) {
             state_ = DinoState::Ducking;
-        } else if (state_ == DinoState::Running) {
-            state_ = DinoState::Ducking;
-            duck_timer_ = 0.45f;
+            duck_timer_ = 0.35f;
         }
     }
 }
 
 void DinoGame::SimulateJump() {
     if (state_ == DinoState::Running || state_ == DinoState::Ducking) {
-        dino_vy_ = -102.0f;
+        dino_vy_ = kDinoJumpVelocity;
         state_ = DinoState::Jumping;
-        is_jumping_key_down_ = true;
-        jump_hold_timer_ = 0.22f;
+        is_jumping_key_down_ = false;
+        jump_hold_timer_ = 0.0f;
         duck_timer_ = 0.0f;
     }
 }
 
 void DinoGame::SimulateDuck() {
     if (state_ == DinoState::Jumping) {
-        dino_vy_ = std::max(dino_vy_ + 70.0f, 90.0f);
+        dino_vy_ = std::max(dino_vy_ + kDinoFastFallBoost, kDinoFastFallMinVy);
+        duck_timer_ = 0.18f;
+    } else if (state_ == DinoState::Running || state_ == DinoState::Ducking) {
         state_ = DinoState::Ducking;
-    } else if (state_ == DinoState::Running) {
-        state_ = DinoState::Ducking;
-        duck_timer_ = 0.45f;
+        duck_timer_ = 0.35f;
     }
+}
+
+void DinoGame::ForceSpawnObstacle(ObstacleType type, float x) {
+    Obstacle obs;
+    obs.type = type;
+    obs.x = x;
+    switch (type) {
+        case ObstacleType::CactusSingle:
+            obs.width = static_cast<float>(kCactusSingleW);
+            obs.height = static_cast<float>(kCactusSingleH);
+            obs.y = ground_y_ - obs.height;
+            break;
+        case ObstacleType::CactusDouble:
+            obs.width = static_cast<float>(kCactusDoubleW);
+            obs.height = static_cast<float>(kCactusDoubleH);
+            obs.y = ground_y_ - obs.height;
+            break;
+        case ObstacleType::CactusTall:
+            obs.width = static_cast<float>(kCactusTallW);
+            obs.height = static_cast<float>(kCactusTallH);
+            obs.y = ground_y_ - obs.height;
+            break;
+        case ObstacleType::BirdLow:
+            obs.width = static_cast<float>(kBirdW);
+            obs.height = static_cast<float>(kBirdH);
+            obs.y = ground_y_ - 15.0f;
+            break;
+        case ObstacleType::BirdHigh:
+            obs.width = static_cast<float>(kBirdW);
+            obs.height = static_cast<float>(kBirdH);
+            obs.y = ground_y_ - 21.0f;
+            break;
+    }
+    obstacles_.push_back(obs);
 }
 
 void DinoGame::Update(float dt) {
@@ -302,39 +374,24 @@ void DinoGame::Update(float dt) {
 
     dt = std::min(dt, 0.05f);
 
-    // 1. 物理重力与垂直动力学标定
-    const float GRAVITY = 210.0f; // 重力加速度 px/s^2
-
-    // 实时键态检测：真正支持轻按小跳/长按高跳，以及平滑持续下蹲（兼容自定义改键）
+    // 1. 实时键态检测：仅检测持续下蹲/空中急坠（取消长短跳，保持固定干脆起跳曲线）
     TerminalDriver& driver = TerminalDriver::Instance();
     if (driver.HasRealTimeKeyState()) {
         const KeyBindings& kb = KeyBindings::Instance();
-        bool jump_held = kb.IsActionHeld(ActionId::ActionPrimary) || kb.IsActionHeld(ActionId::MoveUp);
-        if (state_ == DinoState::Jumping && is_jumping_key_down_ && !jump_held) {
-            is_jumping_key_down_ = false;
-            jump_hold_timer_ = 0.0f;
-            if (dino_vy_ < -30.0f) {
-                dino_vy_ *= 0.65f; // 松开跳跃键平滑截断上升速度，实现真实可变跳跃高度
-            }
-        }
-
         bool duck_held = kb.IsActionHeld(ActionId::MoveDown);
-        if (duck_held && dino_y_ <= 0.0f && state_ != DinoState::Dead) {
-            state_ = DinoState::Ducking;
-            duck_timer_ = std::max(duck_timer_, 0.12f);
-        }
-    }
-
-    if (jump_hold_timer_ > 0.0f) {
-        jump_hold_timer_ -= dt;
-        // 长按跳跃持续提供平稳浮空升力
-        if (is_jumping_key_down_ && dino_vy_ < 0.0f) {
-            dino_vy_ -= 35.0f * dt;
+        if (duck_held && state_ != DinoState::Dead) {
+            if (dino_y_ <= 0.0f) {
+                state_ = DinoState::Ducking;
+                duck_timer_ = std::max(duck_timer_, 0.08f);
+            } else if (state_ == DinoState::Jumping) {
+                dino_vy_ = std::max(dino_vy_, kDinoFastFallMinVy);
+                duck_timer_ = std::max(duck_timer_, 0.08f);
+            }
         }
     }
 
     if (state_ == DinoState::Jumping || dino_y_ > 0.0f) {
-        dino_vy_ += GRAVITY * dt;
+        dino_vy_ += kDinoGravity * dt;
         dino_y_ -= dino_vy_ * dt;
 
         if (dino_y_ <= 0.0f) {
@@ -346,12 +403,12 @@ void DinoGame::Update(float dt) {
             // 落地激起扬尘微粒
             for (int p = 0; p < 3; ++p) {
                 particles_.push_back({
-                    dino_x_ + 4.0f + p * 3.0f,
+                    dino_x_ + 2.0f + p * 2.5f,
                     ground_y_ - 1.0f,
                     -15.0f - (p % 2) * 10.0f,
-                    -12.0f - p * 6.0f,
-                    0.25f,
-                    0.25f
+                    -10.0f - p * 5.0f,
+                    0.22f,
+                    0.22f
                 });
             }
         }
@@ -434,8 +491,8 @@ void DinoGame::Update(float dt) {
         }
     }
 
-    // 速度平滑平缓提升 (初始 48，最高 100)
-    current_speed_ = 48.0f + std::min(static_cast<float>(score_) * 0.038f, 52.0f);
+    // 速度平滑提升 (初始 54，最高 106，贴合 Chrome Dino 加速曲线)
+    current_speed_ = kDinoBaseSpeed + std::min(static_cast<float>(score_) * 0.040f, kDinoMaxSpeedBonus);
 
     // 5. 云朵更新
     for (auto& cloud : clouds_) {
@@ -477,10 +534,13 @@ void DinoGame::Update(float dt) {
 }
 
 void DinoGame::SpawnObstacle() {
-    float min_distance = 55.0f + current_speed_ * 0.35f;
+    // 参照 Chrome Dino 的安全间距策略：随视口宽度与当前速度动态拉宽，确保落地后留有充裕反应空间
+    // 即使在最高速 106 px/s 下，单跳水平跨度约 60 px，min_gap > 100 px，绝不出现无解连障
+    float min_gap = std::max(50.0f, static_cast<float>(canvas_w_) * 0.45f) + current_speed_ * 0.45f;
     if (!obstacles_.empty()) {
-        float last_x = obstacles_.back().x;
-        if (static_cast<float>(canvas_w_) - last_x < min_distance) {
+        const Obstacle& last = obstacles_.back();
+        float trailing_edge = last.x + last.width;
+        if (static_cast<float>(canvas_w_) - trailing_edge < min_gap) {
             return;
         }
     }
@@ -489,73 +549,76 @@ void DinoGame::SpawnObstacle() {
     int roll = type_dist(rng_);
 
     Obstacle obs;
-    obs.x = static_cast<float>(canvas_w_) + 5.0f;
+    obs.x = static_cast<float>(canvas_w_) + 4.0f;
 
     if (score_ > 200 && roll > 72) {
-        // 生成空中翼龙
+        // 生成空中翼龙 (12 x 8)
         bool low = (roll > 86);
         obs.type = low ? ObstacleType::BirdLow : ObstacleType::BirdHigh;
-        obs.width = 16.0f;
-        obs.height = 9.0f;
-        // Low: 离地 14 像素 (Ducking 状态高度仅 6 像素，轻松贴地滑过；站立 16 像素必撞)
-        // High: 离地 22 像素 (奔跑可直接通过，起跳会撞击)
-        obs.y = low ? (ground_y_ - 14.0f) : (ground_y_ - 22.0f);
-    } else if (roll > 45) {
-        // 双连仙人掌
+        obs.width = static_cast<float>(kBirdW);
+        obs.height = static_cast<float>(kBirdH);
+        // BirdLow: 躯干碰撞盒位于 [ground_y - 13, ground_y - 9]（站立 12.5px 必撞，下蹲 6px 轻松滑过）
+        // BirdHigh: 躯干碰撞盒位于 [ground_y - 19, ground_y - 15]（站立直过，起跳必撞）
+        obs.y = low ? (ground_y_ - 15.0f) : (ground_y_ - 21.0f);
+    } else if (roll > 48) {
+        // 双生错落仙人掌 (12 x 10)
         obs.type = ObstacleType::CactusDouble;
-        obs.width = 15.0f;
-        obs.height = 15.0f;
+        obs.width = static_cast<float>(kCactusDoubleW);
+        obs.height = static_cast<float>(kCactusDoubleH);
         obs.y = ground_y_ - obs.height;
-    } else if (roll > 20) {
-        // 巨型高仙人掌
+    } else if (roll > 24) {
+        // 高大巨柱仙人掌 (8 x 12)
         obs.type = ObstacleType::CactusTall;
-        obs.width = 9.0f;
-        obs.height = 18.0f;
+        obs.width = static_cast<float>(kCactusTallW);
+        obs.height = static_cast<float>(kCactusTallH);
         obs.y = ground_y_ - obs.height;
     } else {
-        // 单株仙人掌
+        // 单株沙漠仙人掌 (7 x 9)
         obs.type = ObstacleType::CactusSingle;
-        obs.width = 8.0f;
-        obs.height = 15.0f;
+        obs.width = static_cast<float>(kCactusSingleW);
+        obs.height = static_cast<float>(kCactusSingleH);
         obs.y = ground_y_ - obs.height;
     }
 
     obstacles_.push_back(obs);
 
-    std::uniform_real_distribution<float> cd_dist(1.3f, 2.6f);
+    // 额外随机间隔，让节拍自然舒展
+    std::uniform_real_distribution<float> cd_dist(0.45f, 1.35f);
     spawn_cooldown_ = cd_dist(rng_);
 }
 
 void DinoGame::CheckCollisions() {
-    // 构造恐龙的高精度复合碰撞体 (Compound Multi-Box)
-    // 消除单一包围盒在头颈下部、后腿下部的大面积“空气死区”
+    // 构造恐龙的高精度复合碰撞体 (Compound Multi-Box，严格匹配 13x13 站立与 16x7 下蹲精灵)
     std::vector<Box> dino_boxes;
 
     if (state_ == DinoState::Ducking) {
-        // 下蹲俯冲态：极致扁平流线盒 (宽 17 x 高 5.5 像素，贴地滑行)
+        // 下蹲态：扁平流线盒 (宽 12.5 x 高 5.5 像素，顶边位于 ground_y - 6.0)
         float dx = dino_x_;
-        float dy = ground_y_ - dino_y_ - 9.0f;
-        dino_boxes.push_back({dx + 3.0f, dy + 3.5f, dx + 20.0f, dy + 9.0f});
+        float dy = ground_y_ - dino_y_ - static_cast<float>(kDinoDuckH);
+        dino_boxes.push_back({dx + 2.0f, dy + 1.0f, dx + 14.5f, dy + 6.5f});
     } else {
-        // 站立/跳跃态：头部盒 + 躯干核心盒 + 双腿盒 (三盒贴合)
+        // 站立/跳跃态：头部盒 + 躯干核心盒 + 双腿盒 (三盒精确贴合，消除空角误判)
         float dx = dino_x_;
-        float dy = ground_y_ - dino_y_ - 16.0f;
+        float dy = ground_y_ - dino_y_ - static_cast<float>(kDinoRunH);
 
-        // 1. 头部盒 (靠右上)
-        dino_boxes.push_back({dx + 9.5f, dy + 1.0f, dx + 15.0f, dy + 6.0f});
-        // 2. 躯干胸腹核心盒
-        dino_boxes.push_back({dx + 4.0f, dy + 6.0f, dx + 13.0f, dy + 12.0f});
-        // 3. 腿部盒 (较窄，避免被跳跃擦过障碍的边缘误判)
-        dino_boxes.push_back({dx + 6.0f, dy + 12.0f, dx + 11.5f, dy + 15.5f});
+        // 1. 头部盒 (cols 6..12, rows 0..4)
+        dino_boxes.push_back({dx + 6.5f, dy + 0.5f, dx + 12.0f, dy + 4.5f});
+        // 2. 躯干胸腹核心盒 (cols 2..9, rows 4..10)
+        dino_boxes.push_back({dx + 2.5f, dy + 4.5f, dx + 9.5f, dy + 10.0f});
+        // 3. 腿部盒 (cols 3.5..8.5, rows 10..12.5，内缩 0.5px 避免跳跃擦边误杀)
+        dino_boxes.push_back({dx + 3.5f, dy + 10.0f, dx + 8.5f, dy + 12.5f});
     }
 
     for (const auto& obs : obstacles_) {
-        // 障碍物采用带内缩保护边缘 (Inset Padding) 的紧凑盒
+        // 障碍物采用带保护内缩 (Inset Padding) 的紧凑盒
         Box obs_box;
         if (obs.type == ObstacleType::BirdLow || obs.type == ObstacleType::BirdHigh) {
-            obs_box = {obs.x + 2.5f, obs.y + 1.5f, obs.x + obs.width - 2.5f, obs.y + obs.height - 1.5f};
+            // 翼龙仅取躯干核心 (高 4px)，避免扇翅边缘空气误碰
+            obs_box = {obs.x + 1.5f, obs.y + 2.0f, obs.x + obs.width - 1.5f, obs.y + obs.height - 2.0f};
+        } else if (obs.type == ObstacleType::CactusTall) {
+            obs_box = {obs.x + 1.5f, obs.y + 1.0f, obs.x + obs.width - 1.5f, obs.y + obs.height};
         } else {
-            obs_box = {obs.x + 2.0f, obs.y + 1.0f, obs.x + obs.width - 2.0f, obs.y + obs.height};
+            obs_box = {obs.x + 1.0f, obs.y + 1.0f, obs.x + obs.width - 1.0f, obs.y + obs.height};
         }
 
         // 精细多盒求交判定
@@ -571,7 +634,6 @@ void DinoGame::CheckCollisions() {
             is_game_over_ = true;
             state_ = DinoState::Dead;
             RetroAudio::Instance().Play(SfxId::GameOver);
-            TerminalCanvas::RequestGlobalShake(2, 0.16f);
 
             if (score_ > high_score_) {
                 high_score_ = score_;
@@ -616,7 +678,7 @@ void DinoGame::Render(TerminalCanvas& canvas) {
 
     // 6. 绘制小恐龙
     int draw_dx = static_cast<int>(dino_x_);
-    int draw_dy = static_cast<int>(ground_y_ - dino_y_ - ((state_ == DinoState::Ducking) ? 9 : 16));
+    int draw_dy = static_cast<int>(ground_y_ - dino_y_ - ((state_ == DinoState::Ducking) ? kDinoDuckH : kDinoRunH));
     DrawDino(canvas, draw_dx, draw_dy, dino_color);
 
     // 7. 绘制顶部 HUD 与超清文字
@@ -651,28 +713,45 @@ void DinoGame::Render(TerminalCanvas& canvas) {
 }
 
 void DinoGame::DrawDino(TerminalCanvas& canvas, int draw_x, int draw_y, Pixel color) {
+    Pixel shade{
+        static_cast<uint8_t>((static_cast<int>(color.r) * 68) / 100),
+        static_cast<uint8_t>((static_cast<int>(color.g) * 68) / 100),
+        static_cast<uint8_t>((static_cast<int>(color.b) * 68) / 100)
+    };
+    Pixel eye_col = is_night_mode_ ? Pixel{12, 16, 24} : colors::Black;
+    Pixel dead_eye = colors::White;
+
+    auto drawCell = [&](int px, int py, char c) {
+        if (c == '#') {
+            canvas.SetPixel(px, py, color);
+        } else if (c == 's') {
+            canvas.SetPixel(px, py, shade);
+        } else if (c == 'e') {
+            canvas.SetPixel(px, py, eye_col);
+        } else if (c == 'O') {
+            canvas.SetPixel(px, py, dead_eye);
+        }
+    };
+
     if (state_ == DinoState::Ducking) {
         const char** sprite = (leg_frame_ == 0) ? DINO_SPRITE_DUCK1 : DINO_SPRITE_DUCK2;
-        for (int row = 0; row < 9; ++row) {
-            for (int col = 0; col < 22; ++col) {
-                char c = sprite[row][col];
-                if (c == '#') {
-                    canvas.SetPixel(draw_x + col, draw_y + row, color);
-                } else if (c == 'o' || (row == 1 && col == 17 && state_ == DinoState::Dead)) {
-                    canvas.SetPixel(draw_x + col, draw_y + row, state_ == DinoState::Dead ? colors::ClassicRed : colors::Black);
-                }
+        for (int row = 0; row < kDinoDuckH; ++row) {
+            for (int col = 0; col < kDinoDuckW; ++col) {
+                drawCell(draw_x + col, draw_y + row, sprite[row][col]);
             }
         }
     } else {
-        const char** sprite = (leg_frame_ == 0 || state_ == DinoState::Jumping) ? DINO_SPRITE_RUN1 : DINO_SPRITE_RUN2;
-        for (int row = 0; row < 16; ++row) {
-            for (int col = 0; col < 16; ++col) {
-                char c = sprite[row][col];
-                if (c == '#') {
-                    canvas.SetPixel(draw_x + col, draw_y + row, color);
-                } else if (c == 'o' || (row == 1 && col == 12 && state_ == DinoState::Dead)) {
-                    canvas.SetPixel(draw_x + col, draw_y + row, state_ == DinoState::Dead ? colors::ClassicRed : colors::Black);
-                }
+        const char** sprite = nullptr;
+        if (state_ == DinoState::Dead) {
+            sprite = DINO_SPRITE_DEAD;
+        } else if (state_ == DinoState::Jumping) {
+            sprite = DINO_SPRITE_JUMP;
+        } else {
+            sprite = (leg_frame_ == 0) ? DINO_SPRITE_RUN1 : DINO_SPRITE_RUN2;
+        }
+        for (int row = 0; row < kDinoRunH; ++row) {
+            for (int col = 0; col < kDinoRunW; ++col) {
+                drawCell(draw_x + col, draw_y + row, sprite[row][col]);
             }
         }
     }
@@ -682,42 +761,42 @@ void DinoGame::DrawObstacle(TerminalCanvas& canvas, const Obstacle& obs, Pixel c
     int ox = static_cast<int>(obs.x);
     int oy = static_cast<int>(obs.y);
 
-    if (obs.type == ObstacleType::BirdLow || obs.type == ObstacleType::BirdHigh) {
-        const char** bsprite = (obs.anim_frame == 0) ? BIRD_FRAME_UP : BIRD_FRAME_DOWN;
-        for (int r = 0; r < 9; ++r) {
-            for (int c = 0; c < 16; ++c) {
-                if (bsprite[r][c] == '#') {
-                    canvas.SetPixel(ox + c, oy + r, color);
-                }
+    Pixel hi{
+        static_cast<uint8_t>(std::min(255, static_cast<int>(color.r) + 55)),
+        static_cast<uint8_t>(std::min(255, static_cast<int>(color.g) + 55)),
+        static_cast<uint8_t>(std::min(255, static_cast<int>(color.b) + 45))
+    };
+    Pixel dark{
+        static_cast<uint8_t>((static_cast<int>(color.r) * 58) / 100),
+        static_cast<uint8_t>((static_cast<int>(color.g) * 58) / 100),
+        static_cast<uint8_t>((static_cast<int>(color.b) * 58) / 100)
+    };
+    Pixel eye_col = is_night_mode_ ? Pixel{12, 16, 24} : colors::Black;
+
+    auto drawSprite = [&](const char** spr, int rows, int cols) {
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                char ch = spr[r][c];
+                if (ch == '#') canvas.SetPixel(ox + c, oy + r, color);
+                else if (ch == 'h') canvas.SetPixel(ox + c, oy + r, hi);
+                else if (ch == 'd') canvas.SetPixel(ox + c, oy + r, dark);
+                else if (ch == 'e') canvas.SetPixel(ox + c, oy + r, eye_col);
             }
         }
+    };
+
+    if (obs.type == ObstacleType::BirdLow || obs.type == ObstacleType::BirdHigh) {
+        const char** bsprite = (obs.anim_frame == 0) ? BIRD_FRAME_UP : BIRD_FRAME_DOWN;
+        drawSprite(bsprite, kBirdH, kBirdW);
         return;
     }
 
     if (obs.type == ObstacleType::CactusSingle) {
-        for (int r = 0; r < 15; ++r) {
-            for (int c = 0; c < 8; ++c) {
-                if (CACTUS_SINGLE[r][c] == '#') {
-                    canvas.SetPixel(ox + c, oy + r, color);
-                }
-            }
-        }
+        drawSprite(CACTUS_SINGLE, kCactusSingleH, kCactusSingleW);
     } else if (obs.type == ObstacleType::CactusDouble) {
-        for (int r = 0; r < 15; ++r) {
-            for (int c = 0; c < 15; ++c) {
-                if (CACTUS_DOUBLE[r][c] == '#') {
-                    canvas.SetPixel(ox + c, oy + r, color);
-                }
-            }
-        }
+        drawSprite(CACTUS_DOUBLE, kCactusDoubleH, kCactusDoubleW);
     } else if (obs.type == ObstacleType::CactusTall) {
-        for (int r = 0; r < 18; ++r) {
-            for (int c = 0; c < 9; ++c) {
-                if (CACTUS_TALL[r][c] == '#') {
-                    canvas.SetPixel(ox + c, oy + r, color);
-                }
-            }
-        }
+        drawSprite(CACTUS_TALL, kCactusTallH, kCactusTallW);
     }
 }
 
@@ -740,15 +819,20 @@ void DinoGame::DrawGround(TerminalCanvas& canvas, Pixel color) {
 }
 
 void DinoGame::DrawClouds(TerminalCanvas& canvas, Pixel color) {
+    Pixel hi{
+        static_cast<uint8_t>(std::min(255, static_cast<int>(color.r) + 28)),
+        static_cast<uint8_t>(std::min(255, static_cast<int>(color.g) + 28)),
+        static_cast<uint8_t>(std::min(255, static_cast<int>(color.b) + 28))
+    };
     for (const auto& cloud : clouds_) {
         int cx = static_cast<int>(cloud.x);
         int cy = static_cast<int>(cloud.y);
         if (cx < -20 || cx >= canvas_w_) continue;
 
-        // 细腻的微型层次复古云朵
-        canvas.DrawLine(cx + 3, cy, cx + 9, cy, color);
-        canvas.DrawLine(cx + 1, cy + 1, cx + 13, cy + 1, color);
-        canvas.DrawLine(cx, cy + 2, cx + 15, cy + 2, color);
+        // 蓬松多层复古云朵
+        canvas.DrawLine(cx + 4, cy, cx + 8, cy, hi);
+        canvas.DrawLine(cx + 2, cy + 1, cx + 11, cy + 1, hi);
+        canvas.DrawLine(cx, cy + 2, cx + 13, cy + 2, color);
     }
 }
 

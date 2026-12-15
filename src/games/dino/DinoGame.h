@@ -72,7 +72,10 @@ public:
     // 无头/自动化自测辅助接口
     void SimulateJump();
     void SimulateDuck();
+    void ForceClearObstacles() { obstacles_.clear(); spawn_cooldown_ = 999.0f; }
+    void ForceSpawnObstacle(ObstacleType type, float x);
     int GetScore() const { return score_; }
+    float GetDinoX() const { return dino_x_; }
     float GetDinoY() const { return dino_y_; }
     DinoState GetDinoState() const { return state_; }
 

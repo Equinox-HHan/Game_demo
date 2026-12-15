@@ -69,13 +69,13 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
 
     if (context_id_ == "dino") {
         lines.push_back({
-            (zh ? "  跳跃(长按更高) : " : "  Jump (Hold High): ") + keyTag(ActionId::ActionPrimary) + " / " + keyTag(ActionId::MoveUp) + " / [UP]",
+            (zh ? "  跳跃             : " : "  Jump               : ") + keyTag(ActionId::ActionPrimary) + " / " + keyTag(ActionId::MoveUp) + " / [UP]",
             colors::White});
         lines.push_back({
-            (zh ? "  下蹲 / 空中急坠: " : "  Duck / Air Plunge: ") + keyTag(ActionId::MoveDown) + " / [DOWN]",
+            (zh ? "  下蹲 / 空中急坠  : " : "  Duck / Air Plunge  : ") + keyTag(ActionId::MoveDown) + " / [DOWN]",
             colors::White});
         lines.push_back({
-            (zh ? "  死亡后重新开局 : " : "  Restart on Death : ") + keyTag(ActionId::Restart) + " / [ENTER]",
+            (zh ? "  死亡后重新开局   : " : "  Restart on Death   : ") + keyTag(ActionId::Restart) + " / [ENTER]",
             colors::LightGray});
     } else if (context_id_ == "snake") {
         lines.push_back({
@@ -159,8 +159,8 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
     // 3. 进阶小技巧
     lines.push_back({Tr(TextId::ManualSectionTips), colors::CoinGold});
     if (context_id_ == "dino") {
-        lines.push_back({zh ? "  * 空中按下蹲可急速下坠，快速衔接下一个起跳。" : "  * Press Duck mid-air to fast-fall before the next cactus.", colors::RetroGreen});
-        lines.push_back({zh ? "  * 轻点跳跃为小跳，按住跳跃键可跃过巨型高仙人掌。" : "  * Tap for a short hop; hold Jump to clear tall cacti.", colors::LightGray});
+        lines.push_back({zh ? "  * 单一固定高度跳跃，干脆利落且可稳定越过所有仙人掌。" : "  * Fixed snappy jump arc clears every cactus reliably.", colors::RetroGreen});
+        lines.push_back({zh ? "  * 空中按下蹲可急速落地，遇低飞翼龙请按住下蹲贴地滑过。" : "  * Press Duck mid-air to fast-fall; hold Duck under low birds.", colors::LightGray});
     } else if (context_id_ == "snake") {
         lines.push_back({zh ? "  * 支持双级连按输入缓冲，高速下可提前连续拐弯。" : "  * 2-step input queue lets you buffer rapid corner turns.", colors::RetroGreen});
         lines.push_back({zh ? "  * 每吃 4 颗红苹果刷出限时金苹果，吃掉 +350 分与金币。" : "  * Every 4 apples spawns a timed Golden Apple (+350 & coin).", colors::LightGray});
@@ -184,11 +184,11 @@ void ManualOverlay::Render(TerminalCanvas& canvas) {
     int cw = canvas.GetWidth();
     int ch = canvas.GetHeight();
     int ow = std::min(cw - 4, 78);
-    int oh = std::min(ch - 4, 52);
+    int oh = std::min(ch - 4, 52) & ~1;
     if (ow < 32 || oh < 16) return;
 
     int ox = (cw - ow) / 2;
-    int oy = (ch - oh) / 2;
+    int oy = ((ch - oh) / 2) & ~1;
 
     canvas.FillRect(ox, oy, ow, oh, Pixel{10, 14, 26});
     canvas.DrawRect(ox, oy, ow, oh, colors::RetroGreen);
