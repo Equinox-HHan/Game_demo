@@ -71,7 +71,16 @@ void RunCanvasUtf8SelfTest() {
         std::cerr << "[FAIL] CJK wide glyph should not split across canvas right boundary!" << std::endl;
         std::exit(1);
     }
-    std::cout << "[PASS] CJK wide glyph pairing, overwrite cleanup & right-edge guard verified" << std::endl;
+    // 覆盖弹窗区域 FillRect 必须联动清空底层文本网格（杜绝说明书/设置层与背景文字重叠乱码）
+    canvas.DrawTextRow(4, 3, "底层背景汉字TEST", colors::White);
+    canvas.FillRect(4, 6, 12, 4, colors::Black);
+    for (int col = 4; col < 16; ++col) {
+        if (canvas.GetTextGlyph(col, 3).HasText()) {
+            std::cerr << "[FAIL] FillRect did not clear underlying text_grid_ at col=" << col << "!" << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] CJK wide glyph pairing, overwrite cleanup, FillRect text clear & right-edge guard verified" << std::endl;
 
     // 3. 震屏与 CRT 扫描线状态验证
     canvas.SetScanlines(true);
@@ -510,26 +519,74 @@ void RunGamesSelfTest() {
             std::exit(1);
         }
 
-        // 测试起跳动力学
+        // 测试起跳动力学与实测顶点高度
         dino.SimulateJump();
         dino.Update(0.016f); // 1 帧
         if (dino.GetDinoY() <= 0.0f || dino.GetDinoState() != DinoState::Jumping) {
             std::cerr << "[FAIL] Dino jump physics did not elevate Y coordinate! Y=" << dino.GetDinoY() << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Dino jump impulse verified (elevated Y=" << dino.GetDinoY() << ")" << std::endl;
-
-        // 测试重力回落
+        float dino_peak_y = dino.GetDinoY();
         for (int i = 0; i < 90; ++i) {
             dino.Update(0.016f);
+            dino_peak_y = std::max(dino_peak_y, dino.GetDinoY());
         }
-        if (dino.GetDinoY() != 0.0f || dino.GetDinoState() != DinoState::Running) {
-            std::cerr << "[FAIL] Dino did not land correctly after jump! Y=" << dino.GetDinoY() << std::endl;
+        if (dino.GetDinoY() != 0.0f || dino.GetDinoState() != DinoState::Running || dino_peak_y < 21.0f) {
+            std::cerr << "[FAIL] Dino jump peak or landing invalid! Peak=" << dino_peak_y << ", Y=" << dino.GetDinoY() << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Dino gravity landing verified (grounded Y=0)" << std::endl;
+        std::cout << "  [PASS] Dino jump arc & landing verified (peak=" << dino_peak_y << "px)" << std::endl;
+
+        // 逐一仿真验证：单一跳跃可无伤跳过全部三类地面仙人掌障碍物
+        auto verifyJumpClear = [&](ObstacleType type, float spawn_x, const char* name) {
+            dino.Reset();
+            dino.ForceClearObstacles();
+            dino.ForceSpawnObstacle(type, spawn_x);
+            dino.SimulateJump();
+            for (int f = 0; f < 60; ++f) {
+                dino.Update(0.016f);
+                if (dino.IsGameOver()) {
+                    std::cerr << "[FAIL] Dino collided while jumping over " << name << " at frame " << f << "!" << std::endl;
+                    std::exit(1);
+                }
+            }
+            if (dino.GetDinoY() != 0.0f) {
+                std::cerr << "[FAIL] Dino did not land after clearing " << name << "!" << std::endl;
+                std::exit(1);
+            }
+        };
+        verifyJumpClear(ObstacleType::CactusSingle, dino.GetDinoX() + 18.0f, "CactusSingle");
+        verifyJumpClear(ObstacleType::CactusDouble, dino.GetDinoX() + 15.5f, "CactusDouble");
+        verifyJumpClear(ObstacleType::CactusTall,   dino.GetDinoX() + 17.5f, "CactusTall");
+        std::cout << "  [PASS] Dino single-jump clearance verified for all ground obstacles (Single/Double/Tall)" << std::endl;
+
+        // 验证翼龙高度判定：低飞翼龙下蹲安全通过，高飞翼龙站立直过
+        dino.Reset();
+        dino.ForceClearObstacles();
+        dino.ForceSpawnObstacle(ObstacleType::BirdLow, dino.GetDinoX() + 20.0f);
+        for (int f = 0; f < 45; ++f) {
+            dino.SimulateDuck();
+            dino.Update(0.016f);
+            if (dino.IsGameOver()) {
+                std::cerr << "[FAIL] Ducking Dino was hit by BirdLow at frame " << f << "!" << std::endl;
+                std::exit(1);
+            }
+        }
+        dino.Reset();
+        dino.ForceClearObstacles();
+        dino.ForceSpawnObstacle(ObstacleType::BirdHigh, dino.GetDinoX() + 20.0f);
+        for (int f = 0; f < 45; ++f) {
+            dino.Update(0.016f);
+            if (dino.IsGameOver()) {
+                std::cerr << "[FAIL] Running Dino was hit by BirdHigh at frame " << f << "!" << std::endl;
+                std::exit(1);
+            }
+        }
+        std::cout << "  [PASS] Dino BirdLow (duck-clear) & BirdHigh (run-clear) altitudes verified" << std::endl;
 
         // 测试下蹲俯冲状态
+        dino.Reset();
+        dino.ForceClearObstacles();
         dino.SimulateDuck();
         if (dino.GetDinoState() != DinoState::Ducking) {
             std::cerr << "[FAIL] Dino did not enter ducking state!" << std::endl;
@@ -794,13 +851,32 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Mario variable jump cutoff (50% damping) verified (vy=" << vy_cutoff << ")" << std::endl;
 
-        // 模拟重力下落与落地回弹
-        for (int i = 0; i < 90; ++i) mario.Update(0.016f);
+        // 模拟重力下落与落地回弹（并对比短跳与长跳实测顶点高度差）
+        float base_y = 65.0f;
+        float short_min_y = base_y;
+        for (int i = 0; i < 90; ++i) {
+            mario.Update(0.016f);
+            short_min_y = std::min(short_min_y, mario.GetMarioY());
+        }
         if (!mario.IsGrounded() || mario.GetMarioVy() != 0.0f) {
             std::cerr << "[FAIL] Mario did not land stably after jump! Grounded=" << mario.IsGrounded() << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Mario gravity trajectory & landing verified" << std::endl;
+        float short_peak = base_y - short_min_y;
+        mario.SimulateJump();
+        float long_min_y = base_y;
+        for (int i = 0; i < 90; ++i) {
+            mario.Update(0.016f);
+            long_min_y = std::min(long_min_y, mario.GetMarioY());
+        }
+        float long_peak = base_y - long_min_y;
+        if (long_peak - short_peak < 15.0f) {
+            std::cerr << "[FAIL] Mario short vs long jump height delta too small! short=" << short_peak
+                      << ", long=" << long_peak << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario gravity trajectory & variable jump height verified (short="
+                  << short_peak << "px, long=" << long_peak << "px)" << std::endl;
 
         // 4.4 水平走动与固体撞墙阻隔 (X 轴分离轴判定)
         // 将马里奥放置在水管左侧 (地图中 col 29 为第一根水管，kTileSize=6，pipe Left = 29*6 = 174)
@@ -1398,7 +1474,7 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
     driver.Restore();
     std::cout << "\n[Retro Arcade] Thanks for playing! [Theme: "
               << PaletteDisplayName(lobby.GetPalette())
-              << ", Lang: " << I18n::Instance().GetPreferenceDisplayName()
+              << ", Lang: " << I18n::Instance().GetPreferenceAsciiName()
               << ", Cloud: " << cloud.GetStateLabel()
               << ", Pending: " << db.GetPendingSyncCount() << "]\n" << std::endl;
 }
@@ -1998,7 +2074,7 @@ int RunConfigCommand(int argc, char* argv[]) {
     } else if (action == "set-lang" && argc >= 4) {
         LangPreference lp = I18n::PreferenceFromString(argv[3]);
         I18n::Instance().SetPreference(lp, true);
-        std::cout << "[OK] Language preference saved: " << I18n::Instance().GetPreferenceDisplayName() << "\n";
+        std::cout << "[OK] Language preference saved: " << I18n::Instance().GetPreferenceAsciiName() << "\n";
     } else if (action == "show") {
         std::string ep = cloud.GetEndpoint();
         std::string key = cloud.GetApiKey();
@@ -2010,7 +2086,7 @@ int RunConfigCommand(int argc, char* argv[]) {
         std::cout << "  DB Path        : " << db.GetDbPath() << "\n";
         std::cout << "  Device ID      : " << db.GetDeviceId() << "\n";
         std::cout << "  Nickname       : " << db.GetNickname() << "\n";
-        std::cout << "  Language       : " << I18n::Instance().GetPreferenceDisplayName() << "\n";
+        std::cout << "  Language       : " << I18n::Instance().GetPreferenceAsciiName() << "\n";
         std::cout << "  Color Theme    : " << PaletteDisplayName(theme) << " (" << PaletteToString(theme) << ")\n";
         std::cout << "  Cloud Endpoint : " << (ep.empty() ? "(not configured)" : ep) << "\n";
         std::cout << "  Cloud API Key  : " << (key.empty() ? "(none)" : "***configured***") << "\n";
