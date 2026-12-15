@@ -219,13 +219,21 @@ bool TerminalDriver::Init() {
 void TerminalDriver::Restore() {
     if (!initialized_) return;
 
-    std::cout << "\033[0m\033[2J\033[H\033[?25h\033[?7h\033[?1049l" << std::flush;
+    // 统一使用 stdout 原子写出恢复序列，避免与 TerminalCanvas 的 fwrite 缓冲交错导致退出残影/乱码
+    std::cout.flush();
+    static constexpr const char kRestoreSeq[] = "\033[0m\033[2J\033[H\033[?25h\033[?7h\033[?1049l";
+    std::fwrite(kRestoreSeq, 1, sizeof(kRestoreSeq) - 1, stdout);
+    std::fflush(stdout);
 
 #if defined(_WIN32) || defined(_WIN64)
     timeEndPeriod(1);
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
 
+    if (hIn != INVALID_HANDLE_VALUE) {
+        // 清空退出瞬间残留的按键输入缓冲，防止字符泄漏回终端命令行
+        FlushConsoleInputBuffer(hIn);
+    }
     if (hOut != INVALID_HANDLE_VALUE && original_out_mode_ != 0) {
         SetConsoleMode(hOut, original_out_mode_);
     }
@@ -364,8 +372,12 @@ bool TerminalDriver::IsKeyDown(KeyCode key) {
     if (!initialized_) return false;
 
     HWND console_wnd = GetConsoleWindow();
-    if (console_wnd && IsWindowVisible(console_wnd) && GetForegroundWindow() != console_wnd) {
-        return false;
+    if (console_wnd && IsWindowVisible(console_wnd)) {
+        HWND fg = GetForegroundWindow();
+        HWND root_console = GetAncestor(console_wnd, GA_ROOT);
+        if (fg && fg != console_wnd && fg != root_console) {
+            return false;
+        }
     }
 
     if (key >= KeyCode::KeyA && key <= KeyCode::KeyZ) {

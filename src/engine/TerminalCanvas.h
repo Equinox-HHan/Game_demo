@@ -61,6 +61,7 @@ public:
     void DrawLine(int x0, int y0, int x1, int y1, Pixel color);
     void DrawRect(int x, int y, int w, int h, Pixel color);
     void FillRect(int x, int y, int w, int h, Pixel color);
+    void ClearTextRect(int x, int y, int w, int h);
     void DrawCircle(int xc, int yc, int r, Pixel color);
     void FillCircle(int xc, int yc, int r, Pixel color);
 

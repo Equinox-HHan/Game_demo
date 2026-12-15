@@ -668,9 +668,9 @@ void AsciiLobby::DrawFooter(TerminalCanvas& canvas) {
 void AsciiLobby::DrawLeaderboardOverlay(TerminalCanvas& canvas) {
     bool zh = I18n::Instance().IsZh();
     int ow = std::min(canvas_w_ - 8, 76);
-    int oh = std::min(canvas_h_ - 8, 36);
+    int oh = std::min(canvas_h_ - 8, 36) & ~1;
     int ox = (canvas_w_ - ow) / 2;
-    int oy = (canvas_h_ - oh) / 2;
+    int oy = ((canvas_h_ - oh) / 2) & ~1;
 
     canvas.FillRect(ox, oy, ow, oh, Pixel{10, 14, 26});
     canvas.DrawRect(ox, oy, ow, oh, colors::CoinGold);

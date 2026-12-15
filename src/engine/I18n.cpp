@@ -216,4 +216,14 @@ std::string I18n::GetPreferenceDisplayName() const {
     return Tr(TextId::LangPrefEn);
 }
 
+std::string I18n::GetPreferenceAsciiName() const {
+    if (preference_ == LangPreference::Auto) {
+        return (resolved_lang_ == Language::Zh) ? "Auto [ZH]" : "Auto [EN]";
+    }
+    if (preference_ == LangPreference::Zh) {
+        return "Chinese (ZH)";
+    }
+    return "English (EN)";
+}
+
 } // namespace retro

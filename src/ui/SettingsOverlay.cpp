@@ -190,11 +190,11 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
     int cw = canvas.GetWidth();
     int ch = canvas.GetHeight();
     int ow = std::min(cw - 4, 78);
-    int oh = std::min(ch - 4, 52);
+    int oh = std::min(ch - 4, 52) & ~1;
     if (ow < 32 || oh < 16) return;
 
     int ox = (cw - ow) / 2;
-    int oy = (ch - oh) / 2;
+    int oy = ((ch - oh) / 2) & ~1;
 
     canvas.FillRect(ox, oy, ow, oh, Pixel{10, 14, 26});
     canvas.DrawRect(ox, oy, ow, oh, colors::CyberCyan);

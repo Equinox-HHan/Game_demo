@@ -224,6 +224,28 @@ void TerminalCanvas::FillRect(int x, int y, int w, int h, Pixel color) {
             back_buffer_[row_offset + cx] = color;
         }
     }
+
+    // 同步清理覆盖区域内的底层文本图层，防止弹窗/覆盖层与背景文字重叠乱码
+    ClearTextRect(x, y, w, h);
+}
+
+void TerminalCanvas::ClearTextRect(int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    int x_start = std::max(0, x);
+    int x_end = std::min(width_, x + w);
+    int y_start = std::max(0, y);
+    int y_end = std::min(height_, y + h);
+    if (x_start >= x_end || y_start >= y_end) return;
+
+    int max_rows = height_ / 2;
+    int row_start = std::clamp(y_start / 2, 0, max_rows - 1);
+    int row_end = std::clamp((y_end - 1) / 2, 0, max_rows - 1);
+
+    for (int r = row_start; r <= row_end; ++r) {
+        for (int c = x_start; c < x_end; ++c) {
+            ClearTextCellPair(r, c);
+        }
+    }
 }
 
 void TerminalCanvas::DrawCircle(int xc, int yc, int r, Pixel color) {
@@ -554,7 +576,12 @@ void TerminalCanvas::Present() {
                     }
 
                     output_buffer_ += cur_text.utf8;
-                    cursor_col += (cur_text.width == 2 ? 2 : 1);
+                    if (cur_text.width == 2) {
+                        // 宽字符输出后强制下一次重定位光标，彻底消除 VSCode xterm.js / ConPTY 宽字符列宽漂移
+                        cursor_col = -1;
+                    } else {
+                        cursor_col += 1;
+                    }
                 } else {
                     // 半字符 TrueColor 像素渲染 (▀)
                     if (cur_top.r != last_fg_r || cur_top.g != last_fg_g || cur_top.b != last_fg_b) {

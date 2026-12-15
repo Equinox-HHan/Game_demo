@@ -116,6 +116,7 @@ public:
     static std::string PreferenceToString(LangPreference pref);
     static LangPreference PreferenceFromString(const std::string& raw);
     std::string GetPreferenceDisplayName() const;
+    std::string GetPreferenceAsciiName() const;
 
 private:
     I18n();
