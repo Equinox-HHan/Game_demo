@@ -204,7 +204,6 @@ void SnakeGame::Step() {
     if (next_head.x < 0 || next_head.x >= grid_w_ || next_head.y < 0 || next_head.y >= grid_h_) {
         is_game_over_ = true;
         RetroAudio::Instance().Play(SfxId::GameOver);
-        TerminalCanvas::RequestGlobalShake(2, 0.14f);
         if (score_ > high_score_) {
             high_score_ = score_;
             is_new_record_ = true;
@@ -218,7 +217,6 @@ void SnakeGame::Step() {
         if (next_head == snake_[i]) {
             is_game_over_ = true;
             RetroAudio::Instance().Play(SfxId::GameOver);
-            TerminalCanvas::RequestGlobalShake(2, 0.14f);
             if (score_ > high_score_) {
                 high_score_ = score_;
                 is_new_record_ = true;
@@ -259,7 +257,6 @@ void SnakeGame::Step() {
         coins_ += 1;
         golden_apple_.active = false;
         RetroAudio::Instance().Play(SfxId::GoldenApple);
-        TerminalCanvas::RequestGlobalShake(1, 0.08f);
     }
 
     // 未吃到任何食物时正常缩尾

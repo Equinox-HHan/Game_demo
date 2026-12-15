@@ -188,7 +188,10 @@ void MarioGame::HandleInput(KeyCode key) {
             input_left_timer_ = 0.24f;
         }
     } else if (kb.Matches(key, ActionId::ActionPrimary) || kb.Matches(key, ActionId::MoveUp)) {
-        SimulateJump();
+        // 避免 Windows 按键自动重复在按住跳跃时反复重填起跳缓冲
+        if (!TerminalDriver::Instance().HasRealTimeKeyState() || !last_jump_key_state_) {
+            SimulateJump();
+        }
     } else if (kb.Matches(key, ActionId::ActionSecondary) || kb.Matches(key, ActionId::ActionHold)) {
         if (!TerminalDriver::Instance().HasRealTimeKeyState()) {
             sprint_active_ = !sprint_active_;
@@ -241,7 +244,6 @@ void MarioGame::OnHeadHitTile(const RectF& tile_box) {
         coins_collected_++;
         score_ += 200;
         RetroAudio::Instance().Play(SfxId::Coin);
-        TerminalCanvas::RequestGlobalShake(1, 0.06f);
 
         // 生成金币腾空跃起动画实体
         BouncingCoin coin;
@@ -260,7 +262,6 @@ void MarioGame::OnHeadHitTile(const RectF& tile_box) {
         // 顶普通砖：敲击震颤得分
         score_ += 50;
         RetroAudio::Instance().Play(SfxId::BrickBump);
-        TerminalCanvas::RequestGlobalShake(1, 0.06f);
         AddFloatingText(static_cast<float>(col * mario_physics::kTileSize),
                         static_cast<float>(row * mario_physics::kTileSize - 6),
                         "+50", colors::White);
@@ -321,7 +322,6 @@ void MarioGame::TriggerDeath() {
     vy_ = -110.0f; // 阵亡后腾空跃起动画
     vx_ = 0.0f;
     RetroAudio::Instance().Play(SfxId::GameOver);
-    TerminalCanvas::RequestGlobalShake(2, 0.16f);
 
     // 同步结算并持久化至本地数据库
     if (score_ > 0 && score_ > high_score_) {
@@ -408,10 +408,11 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
             last_move_key_held_ = false;
         }
 
-        // 跳跃键实时边沿检测与释放截断
+        // 跳跃键实时边沿检测与释放截断（检查 is_jump_held_，确保哪怕 1 帧极短轻按也能立即截断）
         if (key_jump && !last_jump_key_state_) {
             jump_buffer_timer_ = mario_physics::kJumpBufferTime;
-        } else if (!key_jump && last_jump_key_state_) {
+        }
+        if (!key_jump && is_jump_held_) {
             SimulateJumpRelease();
         }
         last_jump_key_state_ = key_jump;
@@ -432,6 +433,14 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
             coyote_timer_ = 0.0f;
             jump_buffer_timer_ = 0.0f;
             is_jump_held_ = true;
+            RetroAudio::Instance().Play(SfxId::Jump);
+            if (driver.HasRealTimeKeyState()) {
+                const KeyBindings& kb = KeyBindings::Instance();
+                bool still_held = kb.IsActionHeld(ActionId::ActionPrimary) || kb.IsActionHeld(ActionId::MoveUp);
+                if (!still_held) {
+                    SimulateJumpRelease();
+                }
+            }
         }
     }
 
@@ -488,8 +497,11 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
         }
     }
 
-    // 5. 分离轴 AABB 动力学 - Y 轴重力与位移修正 (含顶头角部滑入优化)
-    vy_ += mario_physics::kGravity * dt;
+    // 5. 分离轴 AABB 动力学 - Y 轴重力与位移修正 (含双段可变跳跃重力 + 顶头角部滑入优化)
+    float active_gravity = (vy_ < 0.0f && !is_jump_held_)
+        ? mario_physics::kJumpReleaseGravity
+        : mario_physics::kGravity;
+    vy_ += active_gravity * dt;
     if (vy_ > mario_physics::kMaxFallSpeed) {
         vy_ = mario_physics::kMaxFallSpeed;
     }
@@ -506,6 +518,7 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
                 mario_box_.y = tile.Top() - mario_box_.h;
                 vy_ = 0.0f;
                 is_grounded_ = true;
+                is_jump_held_ = false;
             } else if (move_y < 0.0f) {
                 // 顶头碰撞：角部微小挂角滑入判定
                 float left_overlap = mario_box_.Right() - tile.Left();
@@ -673,7 +686,6 @@ void MarioGame::CheckEntityCollisions() {
                 vy_ = jump_held ? -120.0f : -85.0f;
                 score_ += 200;
                 RetroAudio::Instance().Play(SfxId::Stomp);
-                TerminalCanvas::RequestGlobalShake(1, 0.08f);
 
                 AddFloatingText(g.box.x, g.box.Top() - 4.0f, "+200", colors::White);
             } else {
