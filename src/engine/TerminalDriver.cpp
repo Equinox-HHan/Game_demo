@@ -1,8 +1,10 @@
 #include "TerminalDriver.h"
 
-#include <iostream>
-#include <cstdio>
+#include <algorithm>
+#include <cctype>
 #include <csignal>
+#include <cstdio>
+#include <iostream>
 
 #if defined(_WIN32) || defined(_WIN64)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -32,6 +34,115 @@ static void PosixSignalHandler(int sig) {
 #endif
 
 namespace retro {
+
+namespace {
+
+KeyCode MapPrintableChar(int ch) {
+    if (ch == 32) return KeyCode::Space;
+    if (ch == 13 || ch == 10) return KeyCode::Enter;
+    if (ch == 27) return KeyCode::Escape;
+    if (ch == 9) return KeyCode::Tab;
+    if (ch == 8 || ch == 127) return KeyCode::Backspace;
+    if (ch == '?') return KeyCode::Question;
+    if (ch >= 'a' && ch <= 'z') {
+        return static_cast<KeyCode>(static_cast<int>(KeyCode::KeyA) + (ch - 'a'));
+    }
+    if (ch >= 'A' && ch <= 'Z') {
+        return static_cast<KeyCode>(static_cast<int>(KeyCode::KeyA) + (ch - 'A'));
+    }
+    if (ch >= '0' && ch <= '9') {
+        return static_cast<KeyCode>(static_cast<int>(KeyCode::Key0) + (ch - '0'));
+    }
+    return KeyCode::Other;
+}
+
+} // namespace
+
+std::string KeyCodeToLabel(KeyCode key) {
+    if (key >= KeyCode::KeyA && key <= KeyCode::KeyZ) {
+        char c = static_cast<char>('A' + (static_cast<int>(key) - static_cast<int>(KeyCode::KeyA)));
+        return std::string(1, c);
+    }
+    if (key >= KeyCode::Key0 && key <= KeyCode::Key9) {
+        char c = static_cast<char>('0' + (static_cast<int>(key) - static_cast<int>(KeyCode::Key0)));
+        return std::string(1, c);
+    }
+    switch (key) {
+        case KeyCode::Up: return "UP";
+        case KeyCode::Down: return "DOWN";
+        case KeyCode::Left: return "LEFT";
+        case KeyCode::Right: return "RIGHT";
+        case KeyCode::Space: return "SPACE";
+        case KeyCode::Enter: return "ENTER";
+        case KeyCode::Escape: return "ESC";
+        case KeyCode::Tab: return "TAB";
+        case KeyCode::Backspace: return "BKSP";
+        case KeyCode::Question: return "?";
+        case KeyCode::F1: return "F1";
+        case KeyCode::F2: return "F2";
+        case KeyCode::F3: return "F3";
+        case KeyCode::F4: return "F4";
+        default: return "-";
+    }
+}
+
+std::string KeyCodeToToken(KeyCode key) {
+    if (key >= KeyCode::KeyA && key <= KeyCode::KeyZ) {
+        char c = static_cast<char>('A' + (static_cast<int>(key) - static_cast<int>(KeyCode::KeyA)));
+        return std::string("KEY_") + c;
+    }
+    if (key >= KeyCode::Key0 && key <= KeyCode::Key9) {
+        char c = static_cast<char>('0' + (static_cast<int>(key) - static_cast<int>(KeyCode::Key0)));
+        return std::string("KEY_") + c;
+    }
+    switch (key) {
+        case KeyCode::Up: return "UP";
+        case KeyCode::Down: return "DOWN";
+        case KeyCode::Left: return "LEFT";
+        case KeyCode::Right: return "RIGHT";
+        case KeyCode::Space: return "SPACE";
+        case KeyCode::Enter: return "ENTER";
+        case KeyCode::Escape: return "ESCAPE";
+        case KeyCode::Tab: return "TAB";
+        case KeyCode::Backspace: return "BACKSPACE";
+        case KeyCode::Question: return "QUESTION";
+        case KeyCode::F1: return "F1";
+        case KeyCode::F2: return "F2";
+        case KeyCode::F3: return "F3";
+        case KeyCode::F4: return "F4";
+        default: return "NONE";
+    }
+}
+
+KeyCode KeyCodeFromToken(const std::string& token) {
+    std::string up = token;
+    std::transform(up.begin(), up.end(), up.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+    if (up.size() == 5 && up.rfind("KEY_", 0) == 0) {
+        char c = up[4];
+        if (c >= 'A' && c <= 'Z') {
+            return static_cast<KeyCode>(static_cast<int>(KeyCode::KeyA) + (c - 'A'));
+        }
+        if (c >= '0' && c <= '9') {
+            return static_cast<KeyCode>(static_cast<int>(KeyCode::Key0) + (c - '0'));
+        }
+    }
+    if (up == "UP") return KeyCode::Up;
+    if (up == "DOWN") return KeyCode::Down;
+    if (up == "LEFT") return KeyCode::Left;
+    if (up == "RIGHT") return KeyCode::Right;
+    if (up == "SPACE") return KeyCode::Space;
+    if (up == "ENTER") return KeyCode::Enter;
+    if (up == "ESCAPE" || up == "ESC") return KeyCode::Escape;
+    if (up == "TAB") return KeyCode::Tab;
+    if (up == "BACKSPACE") return KeyCode::Backspace;
+    if (up == "QUESTION") return KeyCode::Question;
+    if (up == "F1") return KeyCode::F1;
+    if (up == "F2") return KeyCode::F2;
+    if (up == "F3") return KeyCode::F3;
+    if (up == "F4") return KeyCode::F4;
+    return KeyCode::None;
+}
 
 TerminalDriver& TerminalDriver::Instance() {
     static TerminalDriver instance;
@@ -65,7 +176,6 @@ bool TerminalDriver::Init() {
     original_cp_ = GetConsoleCP();
     original_output_cp_ = GetConsoleOutputCP();
 
-    // Enable Virtual Terminal Processing (VT100) and UTF-8
     DWORD out_mode = original_out_mode_ | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
 #ifdef DISABLE_NEWLINE_AUTO_RETURN
     out_mode |= DISABLE_NEWLINE_AUTO_RETURN;
@@ -78,7 +188,6 @@ bool TerminalDriver::Init() {
     SetConsoleCP(CP_UTF8);
     SetConsoleOutputCP(CP_UTF8);
 
-    // Register Ctrl+C / close handler to guarantee restore on unexpected termination
     SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 #else
     termios raw;
@@ -97,15 +206,11 @@ bool TerminalDriver::Init() {
 #endif
 
 #if defined(_WIN32) || defined(_WIN64)
-    timeBeginPeriod(1); // 提升 Windows 定时器精度至 1ms，保证 60 FPS 平稳
+    timeBeginPeriod(1);
 #endif
 
     initialized_ = true;
 
-    // 1. Enter Alternate Screen Buffer (saves user's primary terminal & scrollback!)
-    // 2. Hide cursor (\033[?25l)
-    // 3. Disable auto-wrap (\033[?7l) to prevent edge scrolling distortion
-    // 4. Clear screen and move cursor to home 1,1 (\033[2J\033[H)
     std::cout << "\033[?1049h\033[?25l\033[?7l\033[2J\033[H" << std::flush;
 
     return true;
@@ -114,18 +219,21 @@ bool TerminalDriver::Init() {
 void TerminalDriver::Restore() {
     if (!initialized_) return;
 
-    // 1. Reset text attributes & colors
-    // 2. Clear alternate screen
-    // 3. Show cursor
-    // 4. Re-enable auto-wrap (\033[?7h)
-    // 5. Switch back to Primary Screen Buffer (restores previous terminal view 100% cleanly!)
-    std::cout << "\033[0m\033[2J\033[H\033[?25h\033[?7h\033[?1049l" << std::flush;
+    // 统一使用 stdout 原子写出恢复序列，避免与 TerminalCanvas 的 fwrite 缓冲交错导致退出残影/乱码
+    std::cout.flush();
+    static constexpr const char kRestoreSeq[] = "\033[0m\033[2J\033[H\033[?25h\033[?7h\033[?1049l";
+    std::fwrite(kRestoreSeq, 1, sizeof(kRestoreSeq) - 1, stdout);
+    std::fflush(stdout);
 
 #if defined(_WIN32) || defined(_WIN64)
     timeEndPeriod(1);
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
 
+    if (hIn != INVALID_HANDLE_VALUE) {
+        // 清空退出瞬间残留的按键输入缓冲，防止字符泄漏回终端命令行
+        FlushConsoleInputBuffer(hIn);
+    }
     if (hOut != INVALID_HANDLE_VALUE && original_out_mode_ != 0) {
         SetConsoleMode(hOut, original_out_mode_);
     }
@@ -175,7 +283,6 @@ bool TerminalDriver::GetTerminalSize(int& cols, int& rows) {
     cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
     rows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
 
-    // Fallback to buffer size if window coordinates are invalid
     if (cols <= 0 || rows <= 0) {
         cols = csbi.dwSize.X;
         rows = csbi.dwSize.Y;
@@ -211,45 +318,15 @@ KeyCode TerminalDriver::PollKey() {
             case 80: return KeyCode::Down;
             case 75: return KeyCode::Left;
             case 77: return KeyCode::Right;
+            case 59: return KeyCode::F1;
+            case 60: return KeyCode::F2;
+            case 61: return KeyCode::F3;
+            case 62: return KeyCode::F4;
             default: return KeyCode::Other;
         }
     }
 
-    switch (ch) {
-        case 32: return KeyCode::Space;
-        case 13:
-        case 10: return KeyCode::Enter;
-        case 27: return KeyCode::Escape;
-        case 'w':
-        case 'W': return KeyCode::KeyW;
-        case 'a':
-        case 'A': return KeyCode::KeyA;
-        case 's':
-        case 'S': return KeyCode::KeyS;
-        case 'd':
-        case 'D': return KeyCode::KeyD;
-        case 'q':
-        case 'Q': return KeyCode::KeyQ;
-        case 't':
-        case 'T': return KeyCode::KeyT;
-        case 'r':
-        case 'R': return KeyCode::KeyR;
-        case 'c':
-        case 'C': return KeyCode::KeyC;
-        case 'z':
-        case 'Z': return KeyCode::KeyZ;
-        case 'p':
-        case 'P': return KeyCode::KeyP;
-        case 'l':
-        case 'L': return KeyCode::KeyL;
-        case 'y':
-        case 'Y': return KeyCode::KeyY;
-        case '1': return KeyCode::Key1;
-        case '2': return KeyCode::Key2;
-        case '3': return KeyCode::Key3;
-        case '4': return KeyCode::Key4;
-        default: return KeyCode::Other;
-    }
+    return MapPrintableChar(ch);
 #else
     char ch = 0;
     int n = read(STDIN_FILENO, &ch, 1);
@@ -267,44 +344,26 @@ KeyCode TerminalDriver::PollKey() {
                 case 'C': return KeyCode::Right;
                 case 'D': return KeyCode::Left;
             }
+        } else if (seq[0] == 'O') {
+            switch (seq[1]) {
+                case 'P': return KeyCode::F1;
+                case 'Q': return KeyCode::F2;
+                case 'R': return KeyCode::F3;
+                case 'S': return KeyCode::F4;
+            }
         }
         return KeyCode::Escape;
     }
 
-    switch (ch) {
-        case 32: return KeyCode::Space;
-        case 10:
-        case 13: return KeyCode::Enter;
-        case 'w':
-        case 'W': return KeyCode::KeyW;
-        case 'a':
-        case 'A': return KeyCode::KeyA;
-        case 's':
-        case 'S': return KeyCode::KeyS;
-        case 'd':
-        case 'D': return KeyCode::KeyD;
-        case 'q':
-        case 'Q': return KeyCode::KeyQ;
-        case 't':
-        case 'T': return KeyCode::KeyT;
-        case 'r':
-        case 'R': return KeyCode::KeyR;
-        case 'c':
-        case 'C': return KeyCode::KeyC;
-        case 'z':
-        case 'Z': return KeyCode::KeyZ;
-        case 'p':
-        case 'P': return KeyCode::KeyP;
-        case 'l':
-        case 'L': return KeyCode::KeyL;
-        case 'y':
-        case 'Y': return KeyCode::KeyY;
-        case '1': return KeyCode::Key1;
-        case '2': return KeyCode::Key2;
-        case '3': return KeyCode::Key3;
-        case '4': return KeyCode::Key4;
-        default: return KeyCode::Other;
-    }
+    return MapPrintableChar(static_cast<unsigned char>(ch));
+#endif
+}
+
+bool TerminalDriver::HasRealTimeKeyState() const {
+#if defined(_WIN32) || defined(_WIN64)
+    return initialized_;
+#else
+    return false;
 #endif
 }
 
@@ -312,43 +371,39 @@ bool TerminalDriver::IsKeyDown(KeyCode key) {
 #if defined(_WIN32) || defined(_WIN64)
     if (!initialized_) return false;
 
-    // 若当前控制台窗口不是前台激活窗口，则不接收按键，防止切屏误触
     HWND console_wnd = GetConsoleWindow();
-    if (console_wnd && GetForegroundWindow() != console_wnd) {
-        return false;
+    if (console_wnd && IsWindowVisible(console_wnd)) {
+        HWND fg = GetForegroundWindow();
+        HWND root_console = GetAncestor(console_wnd, GA_ROOT);
+        if (fg && fg != console_wnd && fg != root_console) {
+            return false;
+        }
+    }
+
+    if (key >= KeyCode::KeyA && key <= KeyCode::KeyZ) {
+        int vk = 'A' + (static_cast<int>(key) - static_cast<int>(KeyCode::KeyA));
+        return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    }
+    if (key >= KeyCode::Key0 && key <= KeyCode::Key9) {
+        int vk = '0' + (static_cast<int>(key) - static_cast<int>(KeyCode::Key0));
+        return (GetAsyncKeyState(vk) & 0x8000) != 0;
     }
 
     switch (key) {
-        case KeyCode::KeyW:
-            return (GetAsyncKeyState('W') & 0x8000) != 0;
-        case KeyCode::KeyA:
-            return (GetAsyncKeyState('A') & 0x8000) != 0;
-        case KeyCode::KeyS:
-            return (GetAsyncKeyState('S') & 0x8000) != 0;
-        case KeyCode::KeyD:
-            return (GetAsyncKeyState('D') & 0x8000) != 0;
-        case KeyCode::Up:
-            return (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
-        case KeyCode::Down:
-            return (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
-        case KeyCode::Left:
-            return (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
-        case KeyCode::Right:
-            return (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
-        case KeyCode::Space:
-            return (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
-        case KeyCode::KeyZ:
-            return (GetAsyncKeyState('Z') & 0x8000) != 0;
-        case KeyCode::KeyC:
-            return (GetAsyncKeyState('C') & 0x8000) != 0;
-        case KeyCode::KeyQ:
-            return (GetAsyncKeyState('Q') & 0x8000) != 0;
-        case KeyCode::KeyR:
-            return (GetAsyncKeyState('R') & 0x8000) != 0;
-        case KeyCode::Escape:
-            return (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
-        default:
-            return false;
+        case KeyCode::Up:        return (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
+        case KeyCode::Down:      return (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
+        case KeyCode::Left:      return (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
+        case KeyCode::Right:     return (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
+        case KeyCode::Space:     return (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+        case KeyCode::Enter:     return (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
+        case KeyCode::Escape:    return (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+        case KeyCode::Tab:       return (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
+        case KeyCode::Backspace: return (GetAsyncKeyState(VK_BACK) & 0x8000) != 0;
+        case KeyCode::F1:        return (GetAsyncKeyState(VK_F1) & 0x8000) != 0;
+        case KeyCode::F2:        return (GetAsyncKeyState(VK_F2) & 0x8000) != 0;
+        case KeyCode::F3:        return (GetAsyncKeyState(VK_F3) & 0x8000) != 0;
+        case KeyCode::F4:        return (GetAsyncKeyState(VK_F4) & 0x8000) != 0;
+        default:                 return false;
     }
 #else
     (void)key;

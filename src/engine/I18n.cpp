@@ -1,0 +1,229 @@
+#include "engine/I18n.h"
+#include "db/LocalDatabase.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+
+#if defined(_WIN32) || defined(_WIN64)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+namespace retro {
+
+namespace {
+
+struct BilingualEntry {
+    const char* en;
+    const char* zh;
+};
+
+constexpr BilingualEntry kTextTable[static_cast<size_t>(TextId::Count)] = {
+    // 通用状态与选项
+    {"ON", "开启"},
+    {"OFF", "关闭"},
+    {"AUTO", "自动"},
+    {"English", "英文"},
+    {"Chinese", "中文"},
+    {"AUTO (System)", "自动 (跟随系统)"},
+    {"English (EN)", "英文 (EN)"},
+    {"Chinese (ZH)", "简体中文 (ZH)"},
+
+    // 大厅核心文案
+    {":: TERMINAL 60FPS TRUECOLOR 4-IN-1 CARTRIDGE SYSTEM ::", ":: 终端原生 60FPS 真彩四合一复古街机系统 ::"},
+    {" GAME CARTRIDGES [1-4] ", " 游戏卡带列表 [1-4] "},
+    {" LIVE PREVIEW // ", " 实时预览 // "},
+    {"PRESS [ENTER] OR [SPACE] TO PLAY", "按 [ENTER] 或 [SPACE] 投币开玩"},
+    {"=== RETRO ARCADE HALL OF FAME (LOCAL PROFILE) ===", "=== 复古街机名人堂 (本地战绩总览) ==="},
+    {"CLI Global Top 10: 'retro rank'  |  Press [L] or [ESC] to close", "命令行查全球榜: retro rank  |  按 [L] 或 [ESC] 关闭"},
+    {"LOCAL-ONLY MODE: Run 'retro config set-url <url>' to bind cloud", "当前为本地离线模式: 运行 retro config set-url <url> 绑定云端"},
+    {"CLOUD SYNC TRIGGERED -> ", "已触发后台云同步 -> "},
+    {"THEME SWITCHED -> ", "主题滤镜已切换 -> "},
+    {"LANGUAGE -> ", "界面语言已切换 -> "},
+    {"AUDIO SFX: MUTED", "8-bit 音效: 已静音"},
+    {"AUDIO SFX: ON", "8-bit 音效: 已开启"},
+    {"CRT SCANLINES: ON", "CRT 扫描线: 已开启"},
+    {"CRT SCANLINES: OFF", "CRT 扫描线: 已关闭"},
+
+    // 四款游戏名称与副标题
+    {"GOOGLE DINO RUNNER", "谷歌小恐龙跑酷"},
+    {"Endless Desert Hurdles & Day/Night Cycle", "无尽沙漠越障 · 昼夜交替与飞翼翼龙"},
+    {"CLASSIC RETRO SNAKE", "经典复古贪吃蛇"},
+    {"2x2 Gem Grid, Input Queue & Golden Apples", "2x2 宝石网格 · 双级连按队列与金苹果"},
+    {"RETRO ARCADE TETRIS", "街机俄罗斯方块"},
+    {"12x20 Wide Well, SRS Kicks, Ghost & Hold", "12x20 宽幅容器 · SRS 踢墙 · 虚影与暂存"},
+    {"PIXEL MARIO 1-1", "像素马里奥 1-1"},
+    {"AABB Physics, ?-Blocks, Goombas & Flagpole", "精准跳跃物理 · 顶砖踩怪与旗杆通关"},
+
+    // 通用弹窗与状态
+    {"GAME PAUSED", "游戏已暂停"},
+    {"G A M E   O V E R", "游 戏 结 束"},
+    {"* NEW HIGH SCORE *", "* 刷新历史最高纪录 *"},
+    {"* STAGE CLEAR! *", "* 恭喜通关！ *"},
+    {"[R] RESTART  |  [Q] QUIT", "[R] 重新开始  |  [Q] 返回退出"},
+
+    // 设置界面
+    {"=== SETTINGS & KEY BINDINGS ===", "=== 系统设置与自定义按键 ==="},
+    {"[ PREFERENCES ]", "[ 偏好设置 ]"},
+    {"[ CUSTOM KEY BINDINGS ] (Enter: Rebind)", "[ 自定义按键 ] (回车开始改键)"},
+    {"Language", "界面语言"},
+    {"Color Theme", "色彩主题"},
+    {"8-Bit Sound SFX", "8-bit 复古音效"},
+    {"CRT Scanlines", "CRT 扫描线效果"},
+    {"Reset Key Bindings to Defaults", "一键恢复默认按键"},
+    {"PRESS NEW KEY... (ESC TO CANCEL)", "请按下新按键... (按 ESC 取消)"},
+    {"RESERVED KEY (ESC/ENTER/ARROWS CANNOT BE REBOUND)", "系统保留键 (ESC/回车/方向箭头不可占用)"},
+    {"CONFLICT SWAPPED -> ", "检测到按键冲突，已自动互换 -> "},
+    {"BOUND -> ", "按键已更新 -> "},
+    {"ALL KEY BINDINGS RESTORED TO DEFAULTS", "全部按键已恢复默认设置"},
+    {"[UP/DOWN] Move  [LEFT/RIGHT/ENTER] Change  [ESC] Close", "[上下] 选择  [左右/回车] 修改  [ESC] 保存关闭"},
+
+    // 按键说明书
+    {"=== CONTROLS & KEY MANUAL ===", "=== 按键操作说明书 ==="},
+    {"[ GLOBAL SHORTCUTS ]", "[ 全局通用快捷键 ]"},
+    {"[ ACTIVE CONTROLS ]", "[ 当前操作键位 ]"},
+    {"[ PRO TIPS ]", "[ 进阶操作技巧 ]"},
+    {"[UP/DOWN] Scroll  |  [O] Settings  |  [H / ESC] Close", "[上下] 翻页  |  [O] 改键设置  |  [H / ESC] 关闭"}
+};
+
+} // namespace
+
+I18n& I18n::Instance() {
+    static I18n instance;
+    return instance;
+}
+
+I18n::I18n() {
+    ResolveLanguage();
+}
+
+Language I18n::DetectSystemLanguage() const {
+#if defined(_WIN32) || defined(_WIN64)
+    LANGID lang_id = GetUserDefaultUILanguage();
+    WORD primary = PRIMARYLANGID(lang_id);
+    if (primary == LANG_CHINESE) {
+        return Language::Zh;
+    }
+    return Language::En;
+#else
+    const char* env_vars[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
+    for (const char* name : env_vars) {
+        const char* val = std::getenv(name);
+        if (val && val[0] != '\0') {
+            std::string s(val);
+            std::transform(s.begin(), s.end(), s.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            if (s.rfind("zh", 0) == 0) {
+                return Language::Zh;
+            }
+            if (s != "c" && s != "posix") {
+                return Language::En;
+            }
+        }
+    }
+    return Language::En;
+#endif
+}
+
+void I18n::ResolveLanguage() {
+    if (preference_ == LangPreference::Zh) {
+        resolved_lang_ = Language::Zh;
+    } else if (preference_ == LangPreference::En) {
+        resolved_lang_ = Language::En;
+    } else {
+        resolved_lang_ = DetectSystemLanguage();
+    }
+}
+
+void I18n::LoadFromDatabase() {
+    LocalDatabase& db = LocalDatabase::Instance();
+    if (db.IsOpen()) {
+        std::string saved = db.GetConfig("lang", "auto");
+        preference_ = PreferenceFromString(saved);
+    } else {
+        preference_ = LangPreference::Auto;
+    }
+    ResolveLanguage();
+}
+
+void I18n::SetPreference(LangPreference pref, bool persist) {
+    preference_ = pref;
+    ResolveLanguage();
+    if (persist && LocalDatabase::Instance().IsOpen()) {
+        LocalDatabase::Instance().SetConfig("lang", PreferenceToString(preference_));
+    }
+}
+
+void I18n::ToggleLanguage(bool persist) {
+    if (resolved_lang_ == Language::Zh) {
+        SetPreference(LangPreference::En, persist);
+    } else {
+        SetPreference(LangPreference::Zh, persist);
+    }
+}
+
+void I18n::CyclePreference(bool persist) {
+    if (preference_ == LangPreference::Auto) {
+        SetPreference(LangPreference::Zh, persist);
+    } else if (preference_ == LangPreference::Zh) {
+        SetPreference(LangPreference::En, persist);
+    } else {
+        SetPreference(LangPreference::Auto, persist);
+    }
+}
+
+const char* I18n::Tr(TextId id) const {
+    size_t idx = static_cast<size_t>(id);
+    if (idx >= static_cast<size_t>(TextId::Count)) {
+        return "";
+    }
+    return (resolved_lang_ == Language::Zh) ? kTextTable[idx].zh : kTextTable[idx].en;
+}
+
+std::string I18n::PreferenceToString(LangPreference pref) {
+    switch (pref) {
+        case LangPreference::En: return "en";
+        case LangPreference::Zh: return "zh";
+        case LangPreference::Auto:
+        default: return "auto";
+    }
+}
+
+LangPreference I18n::PreferenceFromString(const std::string& raw) {
+    std::string lower = raw;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (lower == "zh" || lower == "cn" || lower == "zh-cn" || lower == "chinese") {
+        return LangPreference::Zh;
+    }
+    if (lower == "en" || lower == "en-us" || lower == "english") {
+        return LangPreference::En;
+    }
+    return LangPreference::Auto;
+}
+
+std::string I18n::GetPreferenceDisplayName() const {
+    if (preference_ == LangPreference::Auto) {
+        std::string resolved = (resolved_lang_ == Language::Zh) ? "ZH" : "EN";
+        return std::string(Tr(TextId::LangPrefAuto)) + " [" + resolved + "]";
+    }
+    if (preference_ == LangPreference::Zh) {
+        return Tr(TextId::LangPrefZh);
+    }
+    return Tr(TextId::LangPrefEn);
+}
+
+std::string I18n::GetPreferenceAsciiName() const {
+    if (preference_ == LangPreference::Auto) {
+        return (resolved_lang_ == Language::Zh) ? "Auto [ZH]" : "Auto [EN]";
+    }
+    if (preference_ == LangPreference::Zh) {
+        return "Chinese (ZH)";
+    }
+    return "English (EN)";
+}
+
+} // namespace retro

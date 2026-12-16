@@ -33,7 +33,8 @@ struct RectF {
 
 namespace mario_physics {
     // 像素马里奥物理与动力学校准常数 (针对 60 FPS 终端画布手感与障碍物越障标定)
-    inline constexpr float kGravity = 250.0f;          // 重力加速度 (px/s^2)
+    inline constexpr float kGravity = 250.0f;          // 重力加速度 (px/s^2, 按住跳跃键上升与下落基准重力)
+    inline constexpr float kJumpReleaseGravity = 460.0f; // 松开跳跃键后上升阶段加强重力 (px/s^2, 令短按/长按高度层次分明)
     inline constexpr float kRunAccel = 260.0f;         // 跑动水平加速度 (px/s^2, 响应灵敏迅捷)
     inline constexpr float kMaxWalkSpeed = 54.0f;      // 正常行走最大水平速度 (px/s)
     inline constexpr float kMaxSprintSpeed = 82.0f;    // 冲刺/疾跑最大水平速度 (px/s)

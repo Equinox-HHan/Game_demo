@@ -1,8 +1,8 @@
-# 🎮 Terminal Retro Arcade v1.0.1 (极客复古终端街机平台)
+# 🎮 Terminal Retro Arcade v1.0.2 (极客复古终端街机平台)
 
 > **纯终端原生 60 FPS 真彩渲染 · 经典四合一复古矩阵 · 本地优先零运维持久化 · 一行命令秒级开玩**
 
-[![Release](https://img.shields.io/badge/Release-v1.0.1-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.0.2-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-cyan?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Database](https://img.shields.io/badge/Database-SQLite%20(Local--First)%20%2B%20Cloudflare%20D1%20(Optional)-orange?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
@@ -30,6 +30,12 @@
 - **交互式 ASCII 艺术大厅 & 4 大复古调色盘热切**：
   - 无参数运行 `retro` 进入全屏动态卡带大厅（实时精灵预览、个人战绩面板、内置本地名人堂覆盖层）；
   - 随时按 `T` 键即时切换 **NES TrueColor / Matrix 绿 / GameBoy DMG / 琥珀 CRT** 四套全局色彩滤镜，自动落盘持久化。
+- **v1.0.2 全新极客体验升级**：
+  - 🌐 **默认跟随系统的中英文切换（UTF-8 CJK 双列宽安全渲染）**：首次启动自动识别系统语言，支持按 `G`/`F2` 或在设置面板随时无错位热切中英文，并支持 `retro config set-lang <auto|zh|en>`；
+  - ⚙️ **统一设置界面与自定义改键（按 `O`/`F1`）**：支持全键盘自定义游戏与系统按键（冲突自动互换、内置保留键防锁死、一键恢复默认），同时集中控制语言、复古主题、8-bit 音效开关与 CRT 扫描线滤镜；
+  - 📖 **全局动态按键说明书（按 `H`/`?`）**：大厅与四款游戏内随时唤出（游戏内自动暂停），实时展示玩家当前自定义键位与各游戏进阶技巧；
+  - 🎵 **零依赖 8-bit 芯片合成音效 & 画布震屏 / CRT 扫描线**：纯内存数学合成方波/三角波/白噪声 15 种复古音效（Windows 直出 WinMM、POSIX 安全降级，按 `M` 一键静音），配合硬降/消行/踩怪震屏反馈；
+  - 🕵️ **全局摸鱼老板键（按 `Tab`）**：一键静音冻结游戏，瞬间切换为逼真滚动的 CMake Release 编译日志，再按一次无缝恢复现场。
 - **本地优先持久化 + 可选云端同步**：
   - 内嵌官方 SQLite3 单源文件，开箱即用、零配置断网畅玩；
   - 可选接入 Cloudflare Workers + D1 Serverless 后端，后台独立线程异步上报 + 2.0s 硬超时看门狗 + 离线脏队列补交，永不阻塞 60 FPS 主循环。
@@ -101,19 +107,24 @@ retro help            # 查看完整命令帮助
 | :--- | :--- |
 | `W` / `S` 或 `↑` / `↓`、`1`~`4` | 切换 / 快捷选中卡带 |
 | `Enter` / `Space` | 启动当前选中的游戏 |
+| `O` / `F1` | 打开系统设置与自定义改键界面（含 CRT 扫描线、音效、语言、主题） |
+| `H` / `?` | 打开动态双语按键操作说明书 |
+| `G` / `F2` | 即时切换中 / 英文界面（默认跟随系统语言） |
 | `T` | 实时轮播 4 套全局复古调色盘并自动保存 |
+| `M` | 开关 8-bit 芯片合成音效（静音状态持久化） |
+| `Tab` | 摸鱼老板键（伪装成 CMake 编译日志并冻结游戏与音效） |
 | `L` | 打开 / 关闭本地名人堂战绩总览覆盖层 |
 | `Y` | 触发云端成绩补交（未绑定云端时提示本地模式） |
 | `Q` / `Esc` | 退出平台并恢复原终端现场 |
 
 ### 游戏内按键
-| 游戏 | 核心操控 | 其他按键 |
+| 游戏 | 核心操控（均可在 `[O]` 设置中自定义） | 其他按键 |
 | :--- | :--- | :--- |
-| **全局通用** | `T` 实时切换复古调色盘 | `Q` / `Esc` 退出当前游戏返回大厅 |
-| **Dino 小恐龙** | `Space` / `W` / `↑` 跳跃（长按增高），`S` / `↓` 下蹲或空中急坠 | 死亡后 `R` / `Space` / `Enter` 重开 |
-| **Snake 贪吃蛇** | `W` `A` `S` `D` 或方向键转向 | `Space` 暂停/继续，死亡后 `R` / `Space` / `Enter` 重开 |
-| **Tetris 俄罗斯方块** | `A` / `D` 或 `←` / `→` 平移，`W` / `↑` 顺转，`Z` 逆转，`S` / `↓` 软降，`Space` 硬降 | `C` 暂存 Hold，`P` 暂停，`R` 重开 |
-| **Mario 马里奥** | `A` / `D` 或 `←` / `→` 移动，`Space` / `W` / `↑` 可变高度跳跃，`Z` / `C` 切换疾跑 | `R` 重开，结算后 `Space` / `R` 再来一局 |
+| **全局通用** | `O`/`F1` 设置改键，`H`/`?` 按键说明书（自动暂停），`G`/`F2` 中英热切，`T` 调色盘，`M` 静音，`Tab` 老板键 | `Q` / `Esc` 退出当前游戏返回大厅 |
+| **Dino 小恐龙** | `Space` / `W` / `↑` 跳跃（轻按小跳/长按高跳），`S` / `↓` 下蹲或空中急坠 | 死亡后 `R` / `Space` / `Enter` 重开 |
+| **Snake 贪吃蛇** | `W` `A` `S` `D` 或方向键转向 | `P` / `Space` 暂停/继续，`R` 重开 |
+| **Tetris 俄罗斯方块** | `A` / `D` 或 `←` / `→` 平移（支持 DAS/ARR 连移），`W` / `↑` 顺转，`Z` 逆转，`S` / `↓` 软降，`Space` 硬降 | `C` 暂存 Hold，`P` 暂停，`R` / `Enter` 重开 |
+| **Mario 马里奥** | `A` / `D` 或 `←` / `→` 移动，`Space` / `W` / `↑` 可变高度跳跃，`Z` / `C` 切换疾跑（HUD 显示 `[RUN]`） | `R` 重开，结算后 `Space` / `R` / `Enter` 再来一局 |
 
 ---
 
@@ -187,7 +198,7 @@ cmake --build build --config Release
 ```text
 Game_demo/
 ├── README.md                   # 项目说明与使用指南
-├── ANTIGRAVITY.md              # 架构设计蓝图与七日迭代排期
+├── GEMINI.md                   # 架构设计蓝图、版本分支规范与迭代排期
 ├── CMakeLists.txt              # 跨平台 CMake 构建配置
 ├── build.bat                   # Windows 静态编译一键脚本
 ├── play.ps1                    # Windows 一键安装与启动脚本

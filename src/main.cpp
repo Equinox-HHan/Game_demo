@@ -1,6 +1,12 @@
 #include "engine/TerminalDriver.h"
 #include "engine/TerminalCanvas.h"
 #include "engine/Color.h"
+#include "engine/I18n.h"
+#include "engine/RetroAudio.h"
+#include "engine/KeyBindings.h"
+#include "ui/SettingsOverlay.h"
+#include "ui/ManualOverlay.h"
+#include "ui/BossScreen.h"
 #include "db/LocalDatabase.h"
 #include "db/CloudSyncWorker.h"
 #include "lobby/AsciiLobby.h"
@@ -21,6 +27,346 @@
 #include <memory>
 
 using namespace retro;
+
+// v1.0.2 Task 1: UTF-8 双列宽画布、震屏与 CRT 扫描线自动化自测
+void RunCanvasUtf8SelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.0.2] Running Canvas UTF-8 & Effects Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    // 1. UTF-8 列宽与安全截断验证
+    if (DisplayWidthUtf8("ABC") != 3 || DisplayWidthUtf8("中A文") != 5) {
+        std::cerr << "[FAIL] DisplayWidthUtf8 calculation mismatch!" << std::endl;
+        std::exit(1);
+    }
+    std::string trunc = TruncateUtf8Cols("超级马里奥关卡", 7);
+    if (DisplayWidthUtf8(trunc) > 7 || trunc.empty()) {
+        std::cerr << "[FAIL] TruncateUtf8Cols exceeded column limit: " << trunc << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] UTF-8 display width & safe truncation verified (" << trunc << ", cols=" << DisplayWidthUtf8(trunc) << ")" << std::endl;
+
+    // 2. 双列宽写入、右半占位与覆盖联动清除验证
+    TerminalCanvas canvas(40, 20);
+    canvas.Clear(colors::Black);
+    canvas.DrawTextRow(2, 1, "中文A", colors::White);
+    TextGlyph g2 = canvas.GetTextGlyph(2, 1);
+    TextGlyph g3 = canvas.GetTextGlyph(3, 1);
+    TextGlyph g4 = canvas.GetTextGlyph(4, 1);
+    TextGlyph g5 = canvas.GetTextGlyph(5, 1);
+    TextGlyph g6 = canvas.GetTextGlyph(6, 1);
+    if (g2.width != 2 || !g3.is_continuation || g4.width != 2 || !g5.is_continuation || g6.width != 1 || g6.utf8[0] != 'A') {
+        std::cerr << "[FAIL] CJK double-width cell layout invalid!" << std::endl;
+        std::exit(1);
+    }
+    // 覆盖宽字符右半列时必须联动清除其左半首列，杜绝残影
+    canvas.DrawTextRow(3, 1, "X", colors::CyberCyan);
+    if (canvas.GetTextGlyph(2, 1).HasText() || canvas.GetTextGlyph(3, 1).utf8[0] != 'X') {
+        std::cerr << "[FAIL] Overwriting CJK trailing cell did not clear paired leading cell!" << std::endl;
+        std::exit(1);
+    }
+    // 右边缘不足 2 列时禁止拆字
+    canvas.DrawTextRow(39, 2, "中", colors::White);
+    if (canvas.GetTextGlyph(39, 2).HasText()) {
+        std::cerr << "[FAIL] CJK wide glyph should not split across canvas right boundary!" << std::endl;
+        std::exit(1);
+    }
+    // 覆盖弹窗区域 FillRect 必须联动清空底层文本网格（杜绝说明书/设置层与背景文字重叠乱码）
+    canvas.DrawTextRow(4, 3, "底层背景汉字TEST", colors::White);
+    canvas.FillRect(4, 6, 12, 4, colors::Black);
+    for (int col = 4; col < 16; ++col) {
+        if (canvas.GetTextGlyph(col, 3).HasText()) {
+            std::cerr << "[FAIL] FillRect did not clear underlying text_grid_ at col=" << col << "!" << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] CJK wide glyph pairing, overwrite cleanup, FillRect text clear & right-edge guard verified" << std::endl;
+
+    // 3. 震屏与 CRT 扫描线状态验证
+    canvas.SetScanlines(true);
+    if (!canvas.IsScanlinesEnabled()) {
+        std::cerr << "[FAIL] CRT scanlines toggle failed!" << std::endl;
+        std::exit(1);
+    }
+    TerminalCanvas::RequestGlobalShake(2, 0.12f);
+    canvas.UpdateEffects(0.016f);
+    if (std::abs(canvas.GetShakeOffsetX()) > 2 || std::abs(canvas.GetShakeOffsetY()) > 2) {
+        std::cerr << "[FAIL] Screen shake offset out of bounds!" << std::endl;
+        std::exit(1);
+    }
+    canvas.UpdateEffects(0.20f);
+    if (canvas.GetShakeOffsetX() != 0 || canvas.GetShakeOffsetY() != 0) {
+        std::cerr << "[FAIL] Screen shake did not decay back to zero!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Screen shake decay & CRT scanlines toggle verified" << std::endl;
+}
+
+// v1.0.2 Task 2: 默认跟随系统的中英文切换与词典完整性自测
+void RunI18nSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.0.2] Running I18n Bilingual Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_i18n_arcade.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_i18n_arcade.db")) {
+        std::cerr << "[FAIL] Failed to open test_i18n_arcade.db!" << std::endl;
+        std::exit(1);
+    }
+
+    I18n& i18n = I18n::Instance();
+    i18n.LoadFromDatabase();
+    if (i18n.GetPreference() != LangPreference::Auto ||
+        i18n.GetLanguage() != i18n.DetectSystemLanguage()) {
+        std::cerr << "[FAIL] Fresh DB did not default to Auto/System language!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Default Auto OS-locale resolution verified ("
+              << (i18n.IsZh() ? "ZH" : "EN") << ")" << std::endl;
+
+    // 校验所有 TextId 在中英文下均非空
+    i18n.SetPreference(LangPreference::En, true);
+    for (size_t i = 0; i < static_cast<size_t>(TextId::Count); ++i) {
+        const char* s = i18n.Tr(static_cast<TextId>(i));
+        if (!s || s[0] == '\0') {
+            std::cerr << "[FAIL] Empty EN string at TextId=" << i << std::endl;
+            std::exit(1);
+        }
+    }
+    i18n.SetPreference(LangPreference::Zh, true);
+    for (size_t i = 0; i < static_cast<size_t>(TextId::Count); ++i) {
+        const char* s = i18n.Tr(static_cast<TextId>(i));
+        if (!s || s[0] == '\0') {
+            std::cerr << "[FAIL] Empty ZH string at TextId=" << i << std::endl;
+            std::exit(1);
+        }
+    }
+    if (db.GetConfig("lang") != "zh") {
+        std::cerr << "[FAIL] Language preference did not persist to SQLite!" << std::endl;
+        std::exit(1);
+    }
+    i18n.ToggleLanguage(true);
+    if (i18n.GetLanguage() != Language::En || db.GetConfig("lang") != "en") {
+        std::cerr << "[FAIL] ToggleLanguage failed!" << std::endl;
+        std::exit(1);
+    }
+    i18n.SetPreference(LangPreference::Auto, true);
+    db.Close();
+    std::remove("test_i18n_arcade.db");
+    std::cout << "[PASS] All EN/ZH dictionary entries & SQLite persistence verified ("
+              << static_cast<size_t>(TextId::Count) << " keys)" << std::endl;
+}
+
+// v1.0.2 Task 3: 零依赖 8-bit 合成音效引擎无头安全自测
+void RunAudioSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.0.2] Running RetroAudio 8-Bit Synth Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_audio_arcade.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_audio_arcade.db")) {
+        std::cerr << "[FAIL] Failed to open test_audio_arcade.db!" << std::endl;
+        std::exit(1);
+    }
+
+    RetroAudio& audio = RetroAudio::Instance();
+    audio.Init();
+    if (!audio.IsSynthesized()) {
+        std::cerr << "[FAIL] RetroAudio failed to synthesize 8-bit PCM clips!" << std::endl;
+        std::exit(1);
+    }
+    for (size_t i = 0; i < static_cast<size_t>(SfxId::Count); ++i) {
+        if (audio.GetClipSampleCount(static_cast<SfxId>(i)) == 0) {
+            std::cerr << "[FAIL] Empty PCM clip for SfxId=" << i << std::endl;
+            std::exit(1);
+        }
+    }
+    audio.Play(SfxId::Coin);
+    audio.Play(SfxId::Jump);
+
+    audio.SetMuted(true, true);
+    if (!audio.IsMuted() || db.GetConfig("audio_muted") != "1") {
+        std::cerr << "[FAIL] RetroAudio mute persistence failed!" << std::endl;
+        std::exit(1);
+    }
+    audio.ToggleMute(true);
+    if (audio.IsMuted() || db.GetConfig("audio_muted") != "0") {
+        std::cerr << "[FAIL] RetroAudio unmute toggle failed!" << std::endl;
+        std::exit(1);
+    }
+    audio.Shutdown();
+    db.Close();
+    std::remove("test_audio_arcade.db");
+    std::cout << "[PASS] 8-bit PCM synthesis (" << static_cast<size_t>(SfxId::Count)
+              << " clips), headless playback & mute persistence verified" << std::endl;
+}
+
+// v1.0.2 Task 4: 全键位驱动、自定义改键、冲突互换与 SQLite 持久化自测
+void RunKeyBindingsSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.0.2] Running KeyBindings & Custom Rebind Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_keys_arcade.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_keys_arcade.db")) {
+        std::cerr << "[FAIL] Failed to open test_keys_arcade.db!" << std::endl;
+        std::exit(1);
+    }
+
+    KeyBindings& kb = KeyBindings::Instance();
+    kb.ResetToDefaults(true);
+
+    // 1. 保留键拦截验证
+    auto res_esc = kb.Rebind(ActionId::ActionPrimary, KeyCode::Escape, true);
+    auto res_q = kb.Rebind(ActionId::ActionPrimary, KeyCode::KeyQ, true);
+    if (res_esc.status != RebindStatus::ReservedKey || res_q.status != RebindStatus::ReservedKey) {
+        std::cerr << "[FAIL] Reserved keys (ESC/Q) were not rejected!" << std::endl;
+        std::exit(1);
+    }
+
+    // 2. 改键为未占用键 K 并验证 Dino 响应自定义跳跃键
+    auto res_k = kb.Rebind(ActionId::ActionPrimary, KeyCode::KeyK, true);
+    if (res_k.status != RebindStatus::Updated || !kb.Matches(KeyCode::KeyK, ActionId::ActionPrimary)) {
+        std::cerr << "[FAIL] Rebinding ActionPrimary to KeyK failed!" << std::endl;
+        std::exit(1);
+    }
+    DinoGame dino;
+    dino.Init(120, 80);
+    dino.HandleInput(KeyCode::KeyK);
+    dino.Update(0.016f);
+    if (dino.GetDinoState() != DinoState::Jumping) {
+        std::cerr << "[FAIL] DinoGame did not respond to custom rebound Jump key K!" << std::endl;
+        std::exit(1);
+    }
+
+    // 3. 冲突自动互换验证：把 Pause (默认 P) 改绑到当前已被 ActionPrimary 占用的 K
+    auto res_swap = kb.Rebind(ActionId::Pause, KeyCode::KeyK, true);
+    if (res_swap.status != RebindStatus::Swapped ||
+        res_swap.swapped_with != ActionId::ActionPrimary ||
+        kb.GetKey(ActionId::Pause) != KeyCode::KeyK ||
+        kb.GetKey(ActionId::ActionPrimary) != KeyCode::KeyP) {
+        std::cerr << "[FAIL] Conflict auto-swap failed!" << std::endl;
+        std::exit(1);
+    }
+
+    // 4. SQLite 重载持久性验证
+    kb.ResetToDefaults(false); // 仅清内存不落盘
+    kb.LoadFromDatabase();
+    if (kb.GetKey(ActionId::Pause) != KeyCode::KeyK || kb.GetKey(ActionId::ActionPrimary) != KeyCode::KeyP) {
+        std::cerr << "[FAIL] KeyBindings did not reload persisted bindings from SQLite!" << std::endl;
+        std::exit(1);
+    }
+
+    // 5. 恢复默认按键（确保不污染后续回归测试）
+    kb.ResetToDefaults(true);
+    if (kb.GetKey(ActionId::ActionPrimary) != KeyCode::Space || kb.GetKey(ActionId::Pause) != KeyCode::KeyP) {
+        std::cerr << "[FAIL] ResetToDefaults failed!" << std::endl;
+        std::exit(1);
+    }
+
+    db.Close();
+    std::remove("test_keys_arcade.db");
+    std::cout << "[PASS] Key rebinding, reserved-key guard, conflict swap, Dino routing & SQLite reload verified" << std::endl;
+}
+
+// v1.0.2 Task 5: 设置面板、动态按键说明书与摸鱼老板键覆盖层自测
+void RunOverlaysSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.0.2] Running Settings, Manual & BossScreen Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_overlays_arcade.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_overlays_arcade.db")) {
+        std::cerr << "[FAIL] Failed to open test_overlays_arcade.db!" << std::endl;
+        std::exit(1);
+    }
+
+    TerminalCanvas canvas(100, 56);
+    KeyBindings& kb = KeyBindings::Instance();
+    kb.ResetToDefaults(true);
+    I18n::Instance().SetPreference(LangPreference::Zh, true);
+
+    // 1. SettingsOverlay 改键、CRT 切换与渲染验证
+    SettingsOverlay settings;
+    settings.Open();
+    settings.SelectRow(3); // CRT Scanlines 行
+    settings.HandleInput(KeyCode::Enter, canvas);
+    if (!canvas.IsScanlinesEnabled() || db.GetConfig("crt_scanlines") != "1") {
+        std::cerr << "[FAIL] SettingsOverlay CRT scanlines toggle failed!" << std::endl;
+        std::exit(1);
+    }
+    // 选中 ActionPrimary 行 (index = 4 + 4 = 8) 并改绑为 KeyJ
+    settings.SelectRow(4 + static_cast<int>(ActionId::ActionPrimary));
+    settings.HandleInput(KeyCode::Enter, canvas);
+    if (!settings.IsCapturingKey()) {
+        std::cerr << "[FAIL] SettingsOverlay did not enter key capture mode!" << std::endl;
+        std::exit(1);
+    }
+    settings.HandleInput(KeyCode::KeyJ, canvas);
+    if (settings.IsCapturingKey() || kb.GetKey(ActionId::ActionPrimary) != KeyCode::KeyJ) {
+        std::cerr << "[FAIL] SettingsOverlay key capture rebind to J failed!" << std::endl;
+        std::exit(1);
+    }
+    settings.Update(0.05f);
+    settings.Render(canvas);
+    settings.HandleInput(KeyCode::Escape, canvas);
+    if (settings.IsOpen()) {
+        std::cerr << "[FAIL] SettingsOverlay did not close on Escape!" << std::endl;
+        std::exit(1);
+    }
+
+    // 2. ManualOverlay 动态反映最新自定义按键（验证 Mario 说明书包含 [J]）
+    ManualOverlay manual;
+    manual.Open("mario");
+    auto lines = manual.BuildLines();
+    bool found_custom_j = false;
+    for (const auto& l : lines) {
+        if (l.text.find("[J]") != std::string::npos) {
+            found_custom_j = true;
+            break;
+        }
+    }
+    if (!found_custom_j) {
+        std::cerr << "[FAIL] ManualOverlay did not dynamically display rebound key [J]!" << std::endl;
+        std::exit(1);
+    }
+    manual.Render(canvas);
+    manual.HandleInput(KeyCode::KeyO); // 跳转设置请求
+    if (manual.IsOpen() || !manual.ConsumeOpenSettingsRequest()) {
+        std::cerr << "[FAIL] ManualOverlay OpenSettings jump failed!" << std::endl;
+        std::exit(1);
+    }
+
+    // 3. BossScreen 伪装屏状态与渲染验证
+    BossScreen boss;
+    boss.Activate();
+    if (!boss.IsActive()) {
+        std::cerr << "[FAIL] BossScreen failed to activate!" << std::endl;
+        std::exit(1);
+    }
+    boss.Update(0.6f);
+    boss.Render(canvas);
+    boss.Deactivate();
+    if (boss.IsActive()) {
+        std::cerr << "[FAIL] BossScreen failed to deactivate!" << std::endl;
+        std::exit(1);
+    }
+
+    // 恢复默认键位与环境
+    kb.ResetToDefaults(true);
+    I18n::Instance().SetPreference(LangPreference::Auto, true);
+    db.Close();
+    std::remove("test_overlays_arcade.db");
+    std::cout << "[PASS] SettingsOverlay (CRT + live rebind), dynamic ManualOverlay ([J] in Mario) & BossScreen verified" << std::endl;
+}
 
 // Day 1 数据库自动化自测
 void RunDatabaseSelfTest() {
@@ -173,26 +519,74 @@ void RunGamesSelfTest() {
             std::exit(1);
         }
 
-        // 测试起跳动力学
+        // 测试起跳动力学与实测顶点高度
         dino.SimulateJump();
         dino.Update(0.016f); // 1 帧
         if (dino.GetDinoY() <= 0.0f || dino.GetDinoState() != DinoState::Jumping) {
             std::cerr << "[FAIL] Dino jump physics did not elevate Y coordinate! Y=" << dino.GetDinoY() << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Dino jump impulse verified (elevated Y=" << dino.GetDinoY() << ")" << std::endl;
-
-        // 测试重力回落
+        float dino_peak_y = dino.GetDinoY();
         for (int i = 0; i < 90; ++i) {
             dino.Update(0.016f);
+            dino_peak_y = std::max(dino_peak_y, dino.GetDinoY());
         }
-        if (dino.GetDinoY() != 0.0f || dino.GetDinoState() != DinoState::Running) {
-            std::cerr << "[FAIL] Dino did not land correctly after jump! Y=" << dino.GetDinoY() << std::endl;
+        if (dino.GetDinoY() != 0.0f || dino.GetDinoState() != DinoState::Running || dino_peak_y < 21.0f) {
+            std::cerr << "[FAIL] Dino jump peak or landing invalid! Peak=" << dino_peak_y << ", Y=" << dino.GetDinoY() << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Dino gravity landing verified (grounded Y=0)" << std::endl;
+        std::cout << "  [PASS] Dino jump arc & landing verified (peak=" << dino_peak_y << "px)" << std::endl;
+
+        // 逐一仿真验证：单一跳跃可无伤跳过全部三类地面仙人掌障碍物
+        auto verifyJumpClear = [&](ObstacleType type, float spawn_x, const char* name) {
+            dino.Reset();
+            dino.ForceClearObstacles();
+            dino.ForceSpawnObstacle(type, spawn_x);
+            dino.SimulateJump();
+            for (int f = 0; f < 60; ++f) {
+                dino.Update(0.016f);
+                if (dino.IsGameOver()) {
+                    std::cerr << "[FAIL] Dino collided while jumping over " << name << " at frame " << f << "!" << std::endl;
+                    std::exit(1);
+                }
+            }
+            if (dino.GetDinoY() != 0.0f) {
+                std::cerr << "[FAIL] Dino did not land after clearing " << name << "!" << std::endl;
+                std::exit(1);
+            }
+        };
+        verifyJumpClear(ObstacleType::CactusSingle, dino.GetDinoX() + 18.0f, "CactusSingle");
+        verifyJumpClear(ObstacleType::CactusDouble, dino.GetDinoX() + 15.5f, "CactusDouble");
+        verifyJumpClear(ObstacleType::CactusTall,   dino.GetDinoX() + 17.5f, "CactusTall");
+        std::cout << "  [PASS] Dino single-jump clearance verified for all ground obstacles (Single/Double/Tall)" << std::endl;
+
+        // 验证翼龙高度判定：低飞翼龙下蹲安全通过，高飞翼龙站立直过
+        dino.Reset();
+        dino.ForceClearObstacles();
+        dino.ForceSpawnObstacle(ObstacleType::BirdLow, dino.GetDinoX() + 20.0f);
+        for (int f = 0; f < 45; ++f) {
+            dino.SimulateDuck();
+            dino.Update(0.016f);
+            if (dino.IsGameOver()) {
+                std::cerr << "[FAIL] Ducking Dino was hit by BirdLow at frame " << f << "!" << std::endl;
+                std::exit(1);
+            }
+        }
+        dino.Reset();
+        dino.ForceClearObstacles();
+        dino.ForceSpawnObstacle(ObstacleType::BirdHigh, dino.GetDinoX() + 20.0f);
+        for (int f = 0; f < 45; ++f) {
+            dino.Update(0.016f);
+            if (dino.IsGameOver()) {
+                std::cerr << "[FAIL] Running Dino was hit by BirdHigh at frame " << f << "!" << std::endl;
+                std::exit(1);
+            }
+        }
+        std::cout << "  [PASS] Dino BirdLow (duck-clear) & BirdHigh (run-clear) altitudes verified" << std::endl;
 
         // 测试下蹲俯冲状态
+        dino.Reset();
+        dino.ForceClearObstacles();
         dino.SimulateDuck();
         if (dino.GetDinoState() != DinoState::Ducking) {
             std::cerr << "[FAIL] Dino did not enter ducking state!" << std::endl;
@@ -259,6 +653,17 @@ void RunGamesSelfTest() {
             std::exit(1);
         }
         std::cout << "  [PASS] Snake anti-reverse safety lock verified" << std::endl;
+
+        // 测试 P 键暂停与恢复一致性 (v1.0.2 修复)
+        snake.HandleInput(KeyCode::KeyP);
+        GridPoint paused_head = snake.GetHeadPos();
+        snake.Update(0.25f);
+        if (snake.GetHeadPos() != paused_head) {
+            std::cerr << "[FAIL] Snake KeyP pause did not freeze movement!" << std::endl;
+            std::exit(1);
+        }
+        snake.HandleInput(KeyCode::KeyP);
+        std::cout << "  [PASS] Snake KeyP pause/resume verified" << std::endl;
 
         // 测试撞墙死亡
         for (int i = 0; i < 40; ++i) {
@@ -371,7 +776,7 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Tetris Hold piece & single-swap lock verified" << std::endl;
 
-        // 验证 Game Over 堆叠与数据库记录
+        // 验证 Game Over 堆叠、0 分不误判新纪录与数据库记录
         tetris.Reset();
         for (int r = 0; r <= 3; ++r) {
             for (int c = 0; c < TetrisGame::kBoardWidth; ++c) {
@@ -383,7 +788,11 @@ void RunGamesSelfTest() {
             std::cerr << "[FAIL] Tetris failed to trigger GameOver on spawn blockage!" << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Tetris spawn blockage GameOver verified" << std::endl;
+        if (tetris.GetReport().is_new_record) {
+            std::cerr << "[FAIL] Tetris 0-score GameOver falsely triggered is_new_record!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Tetris spawn blockage GameOver & zero-score record guard verified" << std::endl;
 
         // 验证 Reset 状态复原
         tetris.Reset();
@@ -442,13 +851,32 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Mario variable jump cutoff (50% damping) verified (vy=" << vy_cutoff << ")" << std::endl;
 
-        // 模拟重力下落与落地回弹
-        for (int i = 0; i < 90; ++i) mario.Update(0.016f);
+        // 模拟重力下落与落地回弹（并对比短跳与长跳实测顶点高度差）
+        float base_y = 65.0f;
+        float short_min_y = base_y;
+        for (int i = 0; i < 90; ++i) {
+            mario.Update(0.016f);
+            short_min_y = std::min(short_min_y, mario.GetMarioY());
+        }
         if (!mario.IsGrounded() || mario.GetMarioVy() != 0.0f) {
             std::cerr << "[FAIL] Mario did not land stably after jump! Grounded=" << mario.IsGrounded() << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Mario gravity trajectory & landing verified" << std::endl;
+        float short_peak = base_y - short_min_y;
+        mario.SimulateJump();
+        float long_min_y = base_y;
+        for (int i = 0; i < 90; ++i) {
+            mario.Update(0.016f);
+            long_min_y = std::min(long_min_y, mario.GetMarioY());
+        }
+        float long_peak = base_y - long_min_y;
+        if (long_peak - short_peak < 15.0f) {
+            std::cerr << "[FAIL] Mario short vs long jump height delta too small! short=" << short_peak
+                      << ", long=" << long_peak << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario gravity trajectory & variable jump height verified (short="
+                  << short_peak << "px, long=" << long_peak << "px)" << std::endl;
 
         // 4.4 水平走动与固体撞墙阻隔 (X 轴分离轴判定)
         // 将马里奥放置在水管左侧 (地图中 col 29 为第一根水管，kTileSize=6，pipe Left = 29*6 = 174)
@@ -666,10 +1094,11 @@ void RunGamesSelfTest() {
             std::cerr << "[FAIL] Level clear time tally did not complete with GameOver flag!" << std::endl;
             std::exit(1);
         }
-        // 验证数据库持久化
+        // 验证数据库持久化与新纪录标志
         int mario_high = db.GetHighScore("mario");
-        if (mario_high < 1000) {
-            std::cerr << "[FAIL] Level clear score was not persisted to SQLite! HighScore=" << mario_high << std::endl;
+        if (mario_high < 1000 || !mario.GetReport().is_new_record) {
+            std::cerr << "[FAIL] Level clear score/new-record was not persisted! HighScore=" << mario_high
+                      << ", is_new_record=" << mario.GetReport().is_new_record << std::endl;
             std::exit(1);
         }
         std::cout << "  [PASS] Level clear time score tally & SQLite persistence verified (Score=" 
@@ -690,6 +1119,18 @@ void RunGamesSelfTest() {
     std::cout << "========================================" << std::endl;
 }
 
+// 初始化用户偏好（语言、按键绑定、音效与 CRT 扫描线）
+void LoadUserPreferences(LocalDatabase& db, TerminalCanvas& canvas) {
+    I18n::Instance().LoadFromDatabase();
+    KeyBindings::Instance().LoadFromDatabase();
+    RetroAudio::Instance().LoadFromDatabase();
+    RetroAudio::Instance().Init();
+    if (db.IsOpen()) {
+        canvas.SetPalette(PaletteFromString(db.GetConfig("palette", "nes")));
+        canvas.SetScanlines(db.GetConfig("crt_scanlines", "0") == "1");
+    }
+}
+
 // 内部可复用的 60 FPS 游戏会话循环 (供单游戏直达与 ASCII 大厅无缝共享)
 void RunGameSession(std::unique_ptr<IGame> game,
                     TerminalDriver& driver,
@@ -702,6 +1143,12 @@ void RunGameSession(std::unique_ptr<IGame> game,
     canvas.ForceRedraw();
     game->Init(canvas.GetWidth(), canvas.GetHeight());
 
+    SettingsOverlay settings;
+    ManualOverlay manual;
+    BossScreen boss;
+    PaletteTheme boss_saved_palette = canvas.GetPalette();
+    bool boss_saved_scanlines = canvas.IsScanlinesEnabled();
+
     auto last_frame_time = std::chrono::steady_clock::now();
     int frame_counter = 0;
 
@@ -711,7 +1158,7 @@ void RunGameSession(std::unique_ptr<IGame> game,
         last_frame_time = frame_start;
         float dt = delta.count();
 
-        // 1. 动态自适应：每 10 帧检测一次终端尺寸 (针对 VSCode 拖拽/缩放终端面板秒级自适应)
+        // 1. 动态自适应：每 10 帧检测一次终端尺寸
         frame_counter++;
         if (custom_w == 0 && custom_h == 0 && (frame_counter % 10 == 0)) {
             int cur_cols = 0, cur_rows = 0;
@@ -727,28 +1174,90 @@ void RunGameSession(std::unique_ptr<IGame> game,
             }
         }
 
-        // 2. 轮询并分发输入 (含全局 T 键复古调色盘即时热切)
+        // 2. 轮询并分发输入 (最高优先级：老板键 -> 设置/说明书覆盖层 -> 全局热键 -> 游戏逻辑)
+        const KeyBindings& kb = KeyBindings::Instance();
         KeyCode key = driver.PollKey();
         while (key != KeyCode::None) {
-            if (key == KeyCode::KeyT) {
+            if (!settings.IsCapturingKey() && kb.Matches(key, ActionId::BossKey)) {
+                if (!boss.IsActive()) {
+                    boss_saved_palette = canvas.GetPalette();
+                    boss_saved_scanlines = canvas.IsScanlinesEnabled();
+                    RetroAudio::Instance().SilenceAll();
+                    canvas.SetPalette(PaletteTheme::NES);
+                    canvas.SetScanlines(false);
+                    boss.Activate();
+                } else {
+                    boss.Deactivate();
+                    canvas.SetPalette(boss_saved_palette);
+                    canvas.SetScanlines(boss_saved_scanlines);
+                }
+                canvas.ForceRedraw();
+                key = driver.PollKey();
+                continue;
+            }
+
+            if (boss.IsActive()) {
+                key = driver.PollKey();
+                continue;
+            }
+
+            if (settings.IsOpen()) {
+                settings.HandleInput(key, canvas);
+            } else if (manual.IsOpen()) {
+                manual.HandleInput(key);
+                if (manual.ConsumeOpenSettingsRequest()) {
+                    settings.Open();
+                }
+            } else if (kb.Matches(key, ActionId::OpenSettings)) {
+                settings.Open();
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (kb.Matches(key, ActionId::OpenManual)) {
+                manual.Open(game->GetGameId());
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (kb.Matches(key, ActionId::ToggleTheme)) {
                 PaletteTheme next_theme = NextPalette(canvas.GetPalette());
                 canvas.SetPalette(next_theme);
                 if (LocalDatabase::Instance().IsOpen()) {
                     LocalDatabase::Instance().SetConfig("palette", PaletteToString(next_theme));
                 }
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (kb.Matches(key, ActionId::ToggleLang)) {
+                I18n::Instance().ToggleLanguage(true);
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (kb.Matches(key, ActionId::ToggleMute)) {
+                RetroAudio::Instance().ToggleMute(true);
+                if (!RetroAudio::Instance().IsMuted()) {
+                    RetroAudio::Instance().Play(SfxId::MenuSelect);
+                }
             } else {
                 game->HandleInput(key);
             }
+
             if (game->ShouldExit()) break;
             key = driver.PollKey();
         }
         if (game->ShouldExit()) break;
 
-        // 3. 状态与物理更新
-        game->Update(dt);
+        // 3. 状态与物理更新（老板键/设置/说明书打开时自动冻结游戏逻辑）
+        if (boss.IsActive()) {
+            boss.Update(dt);
+            boss.Render(canvas);
+        } else {
+            if (!settings.IsOpen() && !manual.IsOpen()) {
+                game->Update(dt);
+                canvas.UpdateEffects(dt);
+            }
+            settings.Update(dt);
 
-        // 4. 画面渲染
-        game->Render(canvas);
+            // 4. 画面渲染 + 覆盖层叠加
+            game->Render(canvas);
+            if (manual.IsOpen()) {
+                manual.Render(canvas);
+            }
+            if (settings.IsOpen()) {
+                settings.Render(canvas);
+            }
+        }
 
         // 5. 双缓冲差量刷新
         canvas.Present();
@@ -777,23 +1286,21 @@ void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0
     LocalDatabase& db = LocalDatabase::Instance();
     db.Open(); // 开启默认用户数据库
 
-    // Day 6: 启动后台非阻塞云端异步同步线程 (弱网/断网静默降级，永不阻塞 60 FPS 主循环)
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
     cloud.Start();
 
     int term_cols = 120, term_rows = 40;
     driver.GetTerminalSize(term_cols, term_rows);
 
-    // 默认自适应当前终端窗口尺寸，底部保留 1 行终端保护边距防止自动滚动
     int canvas_w = custom_w > 0 ? custom_w : term_cols;
     int canvas_h = custom_h > 0 ? custom_h : std::max(20, (term_rows - 1) * 2);
 
     TerminalCanvas canvas(canvas_w, canvas_h);
-    canvas.SetPalette(PaletteFromString(db.GetConfig("palette", "nes")));
+    LoadUserPreferences(db, canvas);
 
     RunGameSession(std::move(game), driver, canvas, custom_w, custom_h);
 
-    // 退出前短暂等待进行中的异步上报 (最多 300ms)，随后优雅回收后台线程
+    RetroAudio::Instance().Shutdown();
     cloud.WaitForIdle(300);
     cloud.Stop();
 
@@ -824,12 +1331,19 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
     int canvas_h = custom_h > 0 ? custom_h : std::max(20, (term_rows - 1) * 2);
 
     TerminalCanvas canvas(canvas_w, canvas_h);
+    LoadUserPreferences(db, canvas);
     driver.ClearScreen();
     canvas.ForceRedraw();
 
     AsciiLobby lobby;
     lobby.Init(canvas_w, canvas_h);
     canvas.SetPalette(lobby.GetPalette());
+
+    SettingsOverlay settings;
+    ManualOverlay manual;
+    BossScreen boss;
+    PaletteTheme boss_saved_palette = canvas.GetPalette();
+    bool boss_saved_scanlines = canvas.IsScanlinesEnabled();
 
     auto last_frame_time = std::chrono::steady_clock::now();
     int frame_counter = 0;
@@ -858,9 +1372,49 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
         }
 
         // 轮询输入
+        const KeyBindings& kb = KeyBindings::Instance();
         KeyCode key = driver.PollKey();
         while (key != KeyCode::None) {
-            lobby.HandleInput(key);
+            if (!settings.IsCapturingKey() && kb.Matches(key, ActionId::BossKey)) {
+                if (!boss.IsActive()) {
+                    boss_saved_palette = canvas.GetPalette();
+                    boss_saved_scanlines = canvas.IsScanlinesEnabled();
+                    RetroAudio::Instance().SilenceAll();
+                    canvas.SetPalette(PaletteTheme::NES);
+                    canvas.SetScanlines(false);
+                    boss.Activate();
+                } else {
+                    boss.Deactivate();
+                    canvas.SetPalette(boss_saved_palette);
+                    canvas.SetScanlines(boss_saved_scanlines);
+                }
+                canvas.ForceRedraw();
+                key = driver.PollKey();
+                continue;
+            }
+
+            if (boss.IsActive()) {
+                key = driver.PollKey();
+                continue;
+            }
+
+            if (settings.IsOpen()) {
+                settings.HandleInput(key, canvas);
+                lobby.SetPalette(canvas.GetPalette(), false);
+            } else if (manual.IsOpen()) {
+                manual.HandleInput(key);
+                if (manual.ConsumeOpenSettingsRequest()) {
+                    settings.Open();
+                }
+            } else if (!lobby.IsLeaderboardOpen() && kb.Matches(key, ActionId::OpenSettings)) {
+                settings.Open();
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (!lobby.IsLeaderboardOpen() && kb.Matches(key, ActionId::OpenManual)) {
+                manual.Open("lobby");
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else {
+                lobby.HandleInput(key);
+            }
             key = driver.PollKey();
         }
 
@@ -890,8 +1444,20 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
             }
         }
 
-        lobby.Update(dt);
-        lobby.Render(canvas);
+        if (boss.IsActive()) {
+            boss.Update(dt);
+            boss.Render(canvas);
+        } else {
+            lobby.Update(dt);
+            settings.Update(dt);
+            lobby.Render(canvas);
+            if (manual.IsOpen()) {
+                manual.Render(canvas);
+            }
+            if (settings.IsOpen()) {
+                settings.Render(canvas);
+            }
+        }
         canvas.Present();
 
         auto frame_end = std::chrono::steady_clock::now();
@@ -902,11 +1468,13 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
         }
     }
 
+    RetroAudio::Instance().Shutdown();
     cloud.WaitForIdle(300);
     cloud.Stop();
     driver.Restore();
     std::cout << "\n[Retro Arcade] Thanks for playing! [Theme: "
               << PaletteDisplayName(lobby.GetPalette())
+              << ", Lang: " << I18n::Instance().GetPreferenceAsciiName()
               << ", Cloud: " << cloud.GetStateLabel()
               << ", Pending: " << db.GetPendingSyncCount() << "]\n" << std::endl;
 }
@@ -1503,16 +2071,22 @@ int RunConfigCommand(int argc, char* argv[]) {
         PaletteTheme t = PaletteFromString(argv[3]);
         db.SetConfig("palette", PaletteToString(t));
         std::cout << "[OK] Retro color theme saved: " << PaletteDisplayName(t) << "\n";
+    } else if (action == "set-lang" && argc >= 4) {
+        LangPreference lp = I18n::PreferenceFromString(argv[3]);
+        I18n::Instance().SetPreference(lp, true);
+        std::cout << "[OK] Language preference saved: " << I18n::Instance().GetPreferenceAsciiName() << "\n";
     } else if (action == "show") {
         std::string ep = cloud.GetEndpoint();
         std::string key = cloud.GetApiKey();
         PaletteTheme theme = PaletteFromString(db.GetConfig("palette", "nes"));
+        I18n::Instance().LoadFromDatabase();
         std::cout << "\n=======================================================\n";
         std::cout << "   R E T R O   A R C A D E   //   C O N F I G\n";
         std::cout << "=======================================================\n";
         std::cout << "  DB Path        : " << db.GetDbPath() << "\n";
         std::cout << "  Device ID      : " << db.GetDeviceId() << "\n";
         std::cout << "  Nickname       : " << db.GetNickname() << "\n";
+        std::cout << "  Language       : " << I18n::Instance().GetPreferenceAsciiName() << "\n";
         std::cout << "  Color Theme    : " << PaletteDisplayName(theme) << " (" << PaletteToString(theme) << ")\n";
         std::cout << "  Cloud Endpoint : " << (ep.empty() ? "(not configured)" : ep) << "\n";
         std::cout << "  Cloud API Key  : " << (key.empty() ? "(none)" : "***configured***") << "\n";
@@ -1525,6 +2099,7 @@ int RunConfigCommand(int argc, char* argv[]) {
                   << "  retro config clear-url\n"
                   << "  retro config set-name <nickname>\n"
                   << "  retro config set-theme <nes|matrix|gameboy|amber>\n"
+                  << "  retro config set-lang <auto|zh|en>\n"
                   << "  retro config set-key <api-key>\n";
     }
 
@@ -1535,7 +2110,7 @@ int RunConfigCommand(int argc, char* argv[]) {
 // CLI 帮助手册
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "   T E R M I N A L   R E T R O   A R C A D E   v1.0\n";
+    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.0.2\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Interactive Lobby & Direct Game Dispatch:\n";
     std::cout << "    retro                 Launch Interactive ASCII Art Lobby\n";
@@ -1547,17 +2122,22 @@ void ShowRetroGuide() {
     std::cout << "  Cloud Leaderboard & Configuration:\n";
     std::cout << "    retro rank [game]     Show local records & cloud global Top 10\n";
     std::cout << "    retro sync            Force sync offline scores to Cloudflare D1\n";
-    std::cout << "    retro config          Configure cloud URL, nickname & theme\n";
+    std::cout << "    retro config          Configure cloud URL, nickname, theme & lang\n";
     std::cout << "    retro help            Display this command reference\n\n";
     std::cout << "  Automated Verification:\n";
-    std::cout << "    retro --test-all      Run full offline automated suite (DB+Games+Lobby+Cloud)\n";
+    std::cout << "    retro --test-all      Run full offline automated suite (v1.0.2 + All)\n";
     std::cout << "    retro --test-games    Run headless automated tests for all 4 games\n";
     std::cout << "    retro --test-lobby    Run Day 7 ASCII lobby & 4-theme palette tests\n";
     std::cout << "    retro --test-db       Run SQLite3 automated integration tests\n";
     std::cout << "    retro --test-cloud    Run Day 6 cloud sync & offline tests\n";
     std::cout << "    retro --test-render   Run 60 FPS delta rendering benchmark\n\n";
-    std::cout << "  In-Game / Lobby Hotkeys:\n";
-    std::cout << "    [T] Hot-swap Retro Theme (NES / Matrix / GameBoy / Amber)\n";
+    std::cout << "  Global In-Game / Lobby Hotkeys (Customizable via [O]):\n";
+    std::cout << "    [O / F1]  Open Settings & Custom Keybindings Overlay\n";
+    std::cout << "    [H / ?]   Open Dynamic Bilingual Controls Manual\n";
+    std::cout << "    [G / F2]  Quick Switch Language (EN / ZH, default: OS locale)\n";
+    std::cout << "    [T]       Hot-swap Retro Theme (NES / Matrix / GameBoy / Amber)\n";
+    std::cout << "    [M]       Toggle 8-Bit Chiptune Sound Effects\n";
+    std::cout << "    [Tab]     Boss Key (Instant CMake Build-Log Stealth Disguise)\n";
     std::cout << "    [Q / Esc] Exit Game / Return to Lobby\n";
     std::cout << "=======================================================\n";
 }
@@ -1600,11 +2180,16 @@ int main(int argc, char* argv[]) {
     } else if (command == "config") {
         return RunConfigCommand(argc, argv);
     } else if (command == "--test-all") {
+        RunCanvasUtf8SelfTest();
+        RunI18nSelfTest();
+        RunAudioSelfTest();
+        RunKeyBindingsSelfTest();
+        RunOverlaysSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();
         RunCloudSelfTest("");
-        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.0 SELF-TEST SUITE PASSED 100%!\n";
+        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.0.2 SELF-TEST SUITE PASSED 100%!\n";
         return 0;
     } else if (command == "--test-games") {
         RunGamesSelfTest();

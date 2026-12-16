@@ -159,11 +159,14 @@ private:
     float time_remaining_ = 300.0f;
     bool is_game_over_ = false;
     bool should_exit_ = false;
+    bool is_new_record_ = false;
 
     // 输入平滑缓冲与手感增强计时器
     float input_left_timer_ = 0.0f;
     float input_right_timer_ = 0.0f;
     bool sprint_active_ = false;
+    bool last_sprint_key_state_ = false;
+    bool last_move_key_held_ = false;
     float anim_timer_ = 0.0f;
     int anim_frame_ = 0;
     float coyote_timer_ = 0.0f;

@@ -17,6 +17,12 @@ set(SOURCES
     src/main.cpp
     src/engine/TerminalDriver.cpp
     src/engine/TerminalCanvas.cpp
+    src/engine/I18n.cpp
+    src/engine/RetroAudio.cpp
+    src/engine/KeyBindings.cpp
+    src/ui/SettingsOverlay.cpp
+    src/ui/ManualOverlay.cpp
+    src/ui/BossScreen.cpp
     src/db/LocalDatabase.cpp
     src/db/CloudSyncWorker.cpp
     src/db/sqlite3.c

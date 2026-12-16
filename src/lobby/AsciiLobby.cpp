@@ -1,6 +1,9 @@
 #include "lobby/AsciiLobby.h"
 #include "db/CloudSyncWorker.h"
 #include "db/LocalDatabase.h"
+#include "engine/I18n.h"
+#include "engine/KeyBindings.h"
+#include "engine/RetroAudio.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,7 +14,7 @@ namespace retro {
 
 namespace {
 
-// 宽屏像素块状 ASCII 大标题 (58 列宽 x 5 终端行)
+// 宽屏像素块状 ASCII 大标题 (71 列宽 x 5 终端行)
 const char* kWideBanner[] = {
     " ____  _____ _____ ____   ___     _    ____   ____    _    ____  _____ ",
     "|  _ \\| ____|_   _|  _ \\ / _ \\   / \\  |  _ \\ / ___|  / \\  |  _ \\| ____|",
@@ -59,11 +62,58 @@ const char* kMiniMario[] = {
     ".NN.NN."
 };
 
-std::string TruncateText(const std::string& s, int max_len) {
-    if (max_len <= 0) return "";
-    if (static_cast<int>(s.size()) <= max_len) return s;
-    if (max_len <= 3) return s.substr(0, max_len);
-    return s.substr(0, max_len - 3) + "...";
+std::string LocalizedCartTitle(const std::string& id) {
+    if (id == "dino") return Tr(TextId::GameDinoTitle);
+    if (id == "snake") return Tr(TextId::GameSnakeTitle);
+    if (id == "tetris") return Tr(TextId::GameTetrisTitle);
+    if (id == "mario") return Tr(TextId::GameMarioTitle);
+    return id;
+}
+
+std::string LocalizedCartSubtitle(const std::string& id) {
+    if (id == "dino") return Tr(TextId::GameDinoSub);
+    if (id == "snake") return Tr(TextId::GameSnakeSub);
+    if (id == "tetris") return Tr(TextId::GameTetrisSub);
+    if (id == "mario") return Tr(TextId::GameMarioSub);
+    return "";
+}
+
+std::string DynamicCartControls(const std::string& id) {
+    const KeyBindings& kb = KeyBindings::Instance();
+    bool zh = I18n::Instance().IsZh();
+    if (id == "dino") {
+        return kb.GetKeyLabel(ActionId::ActionPrimary) + (zh ? ":跳跃 " : ":Jump ") +
+               kb.GetKeyLabel(ActionId::MoveDown) + (zh ? ":下蹲 " : ":Duck ") +
+               kb.GetKeyLabel(ActionId::OpenManual) + (zh ? ":说明书" : ":Manual");
+    }
+    if (id == "snake") {
+        return kb.GetKeyLabel(ActionId::MoveUp) + kb.GetKeyLabel(ActionId::MoveLeft) +
+               kb.GetKeyLabel(ActionId::MoveDown) + kb.GetKeyLabel(ActionId::MoveRight) + (zh ? ":转向 " : ":Steer ") +
+               kb.GetKeyLabel(ActionId::Pause) + (zh ? ":暂停 " : ":Pause ") +
+               kb.GetKeyLabel(ActionId::OpenManual) + (zh ? ":说明书" : ":Manual");
+    }
+    if (id == "tetris") {
+        return kb.GetKeyLabel(ActionId::MoveLeft) + "/" + kb.GetKeyLabel(ActionId::MoveRight) + (zh ? ":移 " : ":Move ") +
+               kb.GetKeyLabel(ActionId::MoveUp) + (zh ? ":转 " : ":Rot ") +
+               kb.GetKeyLabel(ActionId::ActionPrimary) + (zh ? ":硬降 " : ":Drop ") +
+               kb.GetKeyLabel(ActionId::ActionHold) + (zh ? ":暂存" : ":Hold");
+    }
+    if (id == "mario") {
+        return kb.GetKeyLabel(ActionId::MoveLeft) + "/" + kb.GetKeyLabel(ActionId::MoveRight) + (zh ? ":跑 " : ":Run ") +
+               kb.GetKeyLabel(ActionId::ActionPrimary) + (zh ? ":跳 " : ":Jump ") +
+               kb.GetKeyLabel(ActionId::ActionSecondary) + (zh ? ":疾跑 " : ":Sprint ") +
+               kb.GetKeyLabel(ActionId::OpenManual) + (zh ? ":说明书" : ":Manual");
+    }
+    return "";
+}
+
+std::string PadColsRight(const std::string& text, int target_cols) {
+    std::string out = TruncateUtf8Cols(text, target_cols);
+    int w = DisplayWidthUtf8(out);
+    if (w < target_cols) {
+        out.append(static_cast<size_t>(target_cols - w), ' ');
+    }
+    return out;
 }
 
 } // namespace
@@ -80,7 +130,7 @@ AsciiLobby::AsciiLobby() {
         {
             "snake", "02", "CLASSIC RETRO SNAKE",
             "2x2 Gem Grid, Input Queue & Golden Apples",
-            "WASD/Arrows: Steer  P: Pause  R: Retry  Q: Lobby",
+            "WASD/Arrows: Steer  P/Space: Pause  R: Retry  Q: Lobby",
             colors::CyberCyan,
             LobbyAction::LaunchSnake
         },
@@ -107,7 +157,6 @@ void AsciiLobby::Init(int canvas_w, int canvas_h) {
     pending_action_ = LobbyAction::None;
     show_leaderboard_ = false;
 
-    // 从本地 SQLite 恢复上次保存的复古调色盘
     if (LocalDatabase::Instance().IsOpen()) {
         std::string saved = LocalDatabase::Instance().GetConfig("palette", "nes");
         palette_ = PaletteFromString(saved);
@@ -176,7 +225,8 @@ void AsciiLobby::SetPalette(PaletteTheme theme, bool persist) {
 
 void AsciiLobby::CyclePalette() {
     SetPalette(NextPalette(palette_), true);
-    ShowToast("THEME SWITCHED -> " + PaletteDisplayName(palette_), colors::CoinGold, 2.2f);
+    RetroAudio::Instance().Play(SfxId::MenuSelect);
+    ShowToast(std::string(Tr(TextId::LobbyToastThemeSwitched)) + PaletteDisplayName(palette_), colors::CoinGold, 2.2f);
 }
 
 void AsciiLobby::ShowToast(const std::string& msg, Pixel color, float duration) {
@@ -199,60 +249,92 @@ LobbyAction AsciiLobby::ConsumeAction() {
 void AsciiLobby::HandleInput(KeyCode key) {
     if (key == KeyCode::None) return;
 
+    const KeyBindings& kb = KeyBindings::Instance();
+
     // 排行榜覆盖层打开时，按 L/Esc/Enter/Space 关闭返回大厅
     if (show_leaderboard_) {
         if (key == KeyCode::KeyL || key == KeyCode::Escape ||
             key == KeyCode::Enter || key == KeyCode::Space || key == KeyCode::KeyQ) {
             show_leaderboard_ = false;
-        } else if (key == KeyCode::KeyT) {
+            RetroAudio::Instance().Play(SfxId::MenuMove);
+        } else if (kb.Matches(key, ActionId::ToggleTheme)) {
             CyclePalette();
+        } else if (kb.Matches(key, ActionId::ToggleLang)) {
+            I18n::Instance().ToggleLanguage(true);
+            RetroAudio::Instance().Play(SfxId::MenuSelect);
         }
         return;
     }
 
     int count = static_cast<int>(cartridges_.size());
+
+    if (kb.Matches(key, ActionId::MoveUp)) {
+        selected_index_ = (selected_index_ - 1 + count) % count;
+        RetroAudio::Instance().Play(SfxId::MenuMove);
+        return;
+    }
+    if (kb.Matches(key, ActionId::MoveDown)) {
+        selected_index_ = (selected_index_ + 1) % count;
+        RetroAudio::Instance().Play(SfxId::MenuMove);
+        return;
+    }
+    if (kb.Matches(key, ActionId::ToggleTheme)) {
+        CyclePalette();
+        return;
+    }
+    if (kb.Matches(key, ActionId::ToggleLang)) {
+        I18n::Instance().ToggleLanguage(true);
+        RetroAudio::Instance().Play(SfxId::MenuSelect);
+        ShowToast(std::string(Tr(TextId::LobbyToastLangSwitched)) + I18n::Instance().GetPreferenceDisplayName(), colors::CyberCyan, 2.2f);
+        return;
+    }
+    if (kb.Matches(key, ActionId::ToggleMute)) {
+        RetroAudio::Instance().ToggleMute(true);
+        bool muted = RetroAudio::Instance().IsMuted();
+        if (!muted) RetroAudio::Instance().Play(SfxId::MenuSelect);
+        ShowToast(muted ? Tr(TextId::LobbyToastAudioMuted) : Tr(TextId::LobbyToastAudioUnmuted),
+                  muted ? colors::AmberYellow : colors::RetroGreen, 2.2f);
+        return;
+    }
+
     switch (key) {
-        case KeyCode::Up:
-        case KeyCode::KeyW:
-            selected_index_ = (selected_index_ - 1 + count) % count;
-            break;
-        case KeyCode::Down:
-        case KeyCode::KeyS:
-            selected_index_ = (selected_index_ + 1) % count;
-            break;
         case KeyCode::Key1:
             selected_index_ = 0;
+            RetroAudio::Instance().Play(SfxId::MenuMove);
             break;
         case KeyCode::Key2:
             selected_index_ = 1;
+            RetroAudio::Instance().Play(SfxId::MenuMove);
             break;
         case KeyCode::Key3:
             selected_index_ = 2;
+            RetroAudio::Instance().Play(SfxId::MenuMove);
             break;
         case KeyCode::Key4:
             selected_index_ = 3;
+            RetroAudio::Instance().Play(SfxId::MenuMove);
             break;
         case KeyCode::Enter:
         case KeyCode::Space:
             if (selected_index_ >= 0 && selected_index_ < count) {
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
                 pending_action_ = cartridges_[selected_index_].action;
             }
-            break;
-        case KeyCode::KeyT:
-            CyclePalette();
             break;
         case KeyCode::KeyL:
             RefreshStats();
             show_leaderboard_ = true;
+            RetroAudio::Instance().Play(SfxId::MenuSelect);
             break;
         case KeyCode::KeyY: {
             CloudSyncWorker& cloud = CloudSyncWorker::Instance();
             if (!cloud.IsConfigured()) {
-                ShowToast("LOCAL-ONLY MODE: Run 'retro config set-url <url>' to bind cloud", colors::AmberYellow, 3.0f);
+                ShowToast(Tr(TextId::LobbyToastLocalOnly), colors::AmberYellow, 3.0f);
             } else {
                 LocalDatabase::Instance().QueueAllStatsForSync();
                 cloud.NotifyPendingSync();
-                ShowToast("CLOUD SYNC TRIGGERED -> " + cloud.GetEndpoint(), colors::CyberCyan, 2.5f);
+                RetroAudio::Instance().Play(SfxId::PowerToast);
+                ShowToast(std::string(Tr(TextId::LobbyToastSyncTriggered)) + cloud.GetEndpoint(), colors::CyberCyan, 2.5f);
             }
             break;
         }
@@ -284,7 +366,6 @@ void AsciiLobby::Update(float dt) {
         }
     }
 
-    // 每 1.5 秒温和刷新一次待同步计数（方便后台云线程完成后实时翻新状态）
     stats_refresh_timer_ += dt;
     if (stats_refresh_timer_ >= 1.5f) {
         stats_refresh_timer_ = 0.0f;
@@ -303,7 +384,6 @@ void AsciiLobby::DrawBackground(TerminalCanvas& canvas) {
     Pixel bg{10, 12, 22};
     canvas.Clear(bg);
 
-    // 缓缓飘动的极客像素星空
     for (size_t i = 0; i < stars_.size(); ++i) {
         const auto& s = stars_[i];
         int sx = static_cast<int>(s.x);
@@ -313,11 +393,9 @@ void AsciiLobby::DrawBackground(TerminalCanvas& canvas) {
         canvas.SetPixel(sx, sy, Pixel{static_cast<uint8_t>(v * 0.75f), static_cast<uint8_t>(v * 0.85f), v});
     }
 
-    // 外层双线复古街机机台边框
     canvas.DrawRect(0, 0, canvas_w_, canvas_h_, Pixel{38, 48, 74});
     canvas.DrawRect(1, 1, canvas_w_ - 2, canvas_h_ - 2, Pixel{24, 32, 52});
 
-    // 顶部霓虹呼吸扫描光带 (像素 y=2)
     int scan_x = static_cast<int>(std::fmod(anim_time_ * 42.0f, static_cast<float>(std::max(10, canvas_w_ - 4))));
     for (int x = 2; x < canvas_w_ - 2; ++x) {
         int dist = std::abs((x - 2) - scan_x);
@@ -336,22 +414,26 @@ void AsciiLobby::DrawBackground(TerminalCanvas& canvas) {
 }
 
 void AsciiLobby::DrawHeader(TerminalCanvas& canvas) {
-    // 第 1 终端行：系统状态顶栏
+    bool zh = I18n::Instance().IsZh();
     std::string cloud_badge = CloudSyncWorker::Instance().GetStateLabel();
     if (pending_sync_count_ > 0) {
         cloud_badge += "(" + std::to_string(pending_sync_count_) + ")";
     }
 
-    std::string left_info = "PLAYER:" + player_name_ + "  COINS:" + std::to_string(total_coins_all_);
-    std::string right_info = "THEME:" + PaletteDisplayName(palette_) + "  CLOUD:" + cloud_badge;
+    std::string left_info = std::string(zh ? "玩家:" : "PLAYER:") + player_name_ +
+                            (zh ? "  金币:" : "  COINS:") + std::to_string(total_coins_all_);
+    std::string sfx_tag = RetroAudio::Instance().IsMuted() ? (zh ? "静音" : "MUTE") : (zh ? "音效开" : "SFX");
+    std::string right_info = std::string(zh ? "主题:" : "THEME:") + PaletteDisplayName(palette_) +
+                             "  [" + sfx_tag + "]  " + cloud_badge;
 
-    canvas.DrawTextRow(3, 1, TruncateText(left_info, canvas_w_ / 2 - 2), colors::CyberCyan);
-    int rx = std::max(3, canvas_w_ - static_cast<int>(right_info.size()) - 3);
-    if (rx > static_cast<int>(left_info.size()) + 4) {
+    std::string left_trim = TruncateUtf8Cols(left_info, canvas_w_ / 2 - 2);
+    canvas.DrawTextRow(3, 1, left_trim, colors::CyberCyan);
+    int right_w = DisplayWidthUtf8(right_info);
+    int rx = std::max(3, canvas_w_ - right_w - 3);
+    if (rx > DisplayWidthUtf8(left_trim) + 4) {
         canvas.DrawTextRow(rx, 1, right_info, colors::AmberYellow);
     }
 
-    // 标题区域：根据终端宽/高动态选择宽幅 ASCII Art 或紧凑徽标
     bool use_wide_banner = (canvas_w_ >= 78 && canvas_h_ >= 44);
     if (use_wide_banner) {
         int banner_len = 71;
@@ -366,23 +448,24 @@ void AsciiLobby::DrawHeader(TerminalCanvas& canvas) {
         for (int i = 0; i < 5; ++i) {
             canvas.DrawTextRow(start_col, 3 + i, kWideBanner[i], row_colors[i]);
         }
-        std::string sub = ":: TERMINAL 60FPS TRUECOLOR 4-IN-1 CARTRIDGE SYSTEM ::";
-        int sub_col = std::max(3, (canvas_w_ - static_cast<int>(sub.size())) / 2);
-        canvas.DrawTextRow(sub_col, 8, sub, colors::LightGray);
+        std::string sub = Tr(TextId::LobbySubtitle);
+        int sub_col = std::max(3, (canvas_w_ - DisplayWidthUtf8(sub)) / 2);
+        canvas.DrawTextRow(sub_col, 8, TruncateUtf8Cols(sub, canvas_w_ - 6), colors::LightGray);
     } else {
-        std::string compact = "=== TERMINAL RETRO ARCADE (4-IN-1) ===";
-        int col = std::max(3, (canvas_w_ - static_cast<int>(compact.size())) / 2);
-        canvas.DrawTextRow(col, 3, TruncateText(compact, canvas_w_ - 6), colors::RetroGreen);
+        std::string compact = zh ? "=== 终端复古街机平台 (四合一) ===" : "=== TERMINAL RETRO ARCADE (4-IN-1) ===";
+        int col = std::max(3, (canvas_w_ - DisplayWidthUtf8(compact)) / 2);
+        canvas.DrawTextRow(col, 3, TruncateUtf8Cols(compact, canvas_w_ - 6), colors::RetroGreen);
     }
 }
 
 void AsciiLobby::DrawCartridgeList(TerminalCanvas& canvas, int ox, int oy, int w, int h) {
-    // 面板底框
+    bool zh = I18n::Instance().IsZh();
     canvas.FillRect(ox, oy, w, h, Pixel{14, 18, 32});
     canvas.DrawRect(ox, oy, w, h, Pixel{50, 72, 110});
 
     int title_row = oy / 2;
-    canvas.DrawTextRow(ox + 2, title_row, " GAME CARTRIDGES [1-4] ", colors::White, Pixel{30, 52, 88}, false);
+    canvas.DrawTextRow(ox + 2, title_row, TruncateUtf8Cols(Tr(TextId::LobbyCartridgesHeader), w - 4),
+                       colors::White, Pixel{30, 52, 88}, false);
 
     int inner_top = oy + 4;
     int inner_h = std::max(16, h - 6);
@@ -403,28 +486,26 @@ void AsciiLobby::DrawCartridgeList(TerminalCanvas& canvas, int ox, int oy, int w
         canvas.FillRect(ox + 2, cy, w - 4, ch, fill_col);
         canvas.DrawRect(ox + 2, cy, w - 4, ch, border_col);
 
-        // 左侧卡带色标竖条
         canvas.FillRect(ox + 3, cy + 1, 2, ch - 2, cart.accent);
 
         int text_row = (cy + 1) / 2;
         bool blink = (static_cast<int>(anim_time_ * 4.0f) % 2 == 0);
         std::string prefix = selected ? (blink ? ">> " : " > ") : "   ";
-        std::string line1 = prefix + "[" + cart.code + "] " + cart.title;
-        canvas.DrawTextRow(ox + 6, text_row, TruncateText(line1, w - 9),
+        std::string line1 = prefix + "[" + cart.code + "] " + LocalizedCartTitle(cart.id);
+        canvas.DrawTextRow(ox + 6, text_row, TruncateUtf8Cols(line1, w - 9),
                            selected ? colors::White : colors::LightGray);
 
         if (ch >= 6) {
-            std::string line2 = "    HI:" + std::to_string(cart.high_score) +
-                                "  PLAYS:" + std::to_string(cart.play_count) +
-                                "  COINS:" + std::to_string(cart.total_coins);
-            canvas.DrawTextRow(ox + 6, text_row + 1, TruncateText(line2, w - 9),
+            std::string line2 = (zh ? "    最高:" : "    HI:") + std::to_string(cart.high_score) +
+                                (zh ? "  局数:" : "  PLAYS:") + std::to_string(cart.play_count) +
+                                (zh ? "  金币:" : "  COINS:") + std::to_string(cart.total_coins);
+            canvas.DrawTextRow(ox + 6, text_row + 1, TruncateUtf8Cols(line2, w - 9),
                                selected ? cart.accent : colors::Gray);
         }
     }
 }
 
 void AsciiLobby::DrawPreviewSprite(TerminalCanvas& canvas, int px, int py, int pw, int ph, const std::string& game_id) {
-    // 像素视窗背景
     canvas.FillRect(px, py, pw, ph, Pixel{8, 10, 18});
     canvas.DrawRect(px, py, pw, ph, Pixel{42, 56, 86});
 
@@ -433,7 +514,6 @@ void AsciiLobby::DrawPreviewSprite(TerminalCanvas& canvas, int px, int py, int p
     int ground_y = py + ph - 3;
 
     if (game_id == "dino") {
-        // 沙漠地面与移动仙人掌
         canvas.DrawLine(px + 2, ground_y, px + pw - 3, ground_y, colors::RetroGreen);
         int run_frame = static_cast<int>(anim_time_ * 8.0f) % 2;
         int jump_phase = static_cast<int>(anim_time_ * 3.0f) % 6;
@@ -449,14 +529,12 @@ void AsciiLobby::DrawPreviewSprite(TerminalCanvas& canvas, int px, int py, int p
                 }
             }
         }
-        // 移动仙人掌
         int span = std::max(10, pw - 10);
         int cac_x = px + pw - 4 - (static_cast<int>(anim_time_ * 18.0f) % span);
         canvas.FillRect(cac_x, ground_y - 7, 2, 7, colors::AmberYellow);
         canvas.FillRect(cac_x - 2, ground_y - 5, 2, 2, colors::AmberYellow);
         canvas.FillRect(cac_x + 2, ground_y - 4, 2, 2, colors::AmberYellow);
     } else if (game_id == "snake") {
-        // 游走的宝石贪吃蛇 + 闪烁金苹果
         int segs = 10;
         for (int i = 0; i < segs; ++i) {
             float t = anim_time_ * 3.2f - i * 0.35f;
@@ -468,26 +546,21 @@ void AsciiLobby::DrawPreviewSprite(TerminalCanvas& canvas, int px, int py, int p
         bool glow = (static_cast<int>(anim_time_ * 6.0f) % 2 == 0);
         canvas.FillRect(px + pw - 9, py + 4, 2, 2, glow ? colors::CoinGold : colors::ClassicRed);
     } else if (game_id == "tetris") {
-        // 霓虹下落 T 块与 I/O/L 堆叠
         int well_w = std::min(20, pw - 8);
         int well_x = cx - well_w / 2;
         canvas.DrawRect(well_x, py + 2, well_w, ph - 4, colors::DarkGray);
-        // 底部已堆叠宝石块
         canvas.FillRect(well_x + 2, ground_y - 2, 6, 2, colors::CyberCyan);
         canvas.FillRect(well_x + 8, ground_y - 2, 4, 2, colors::AmberYellow);
         canvas.FillRect(well_x + 12, ground_y - 4, 4, 4, colors::RetroGreen);
-        // 下落 T 块
         int fall = static_cast<int>(anim_time_ * 6.0f) % std::max(4, ph - 10);
         int tx = cx - 3;
         int ty = py + 3 + fall;
         canvas.FillRect(tx, ty, 6, 2, colors::NeonPink);
         canvas.FillRect(tx + 2, ty + 2, 2, 2, colors::NeonPink);
     } else if (game_id == "mario") {
-        // 蓝天 + 红砖地 + 问号砖 + 跃动马里奥
         canvas.FillRect(px + 1, py + 1, pw - 2, ph - 2, Pixel{42, 86, 168});
         canvas.FillRect(px + 1, ground_y, pw - 2, 2, colors::GroundBrown);
 
-        // 问号砖与金币弹跳
         int qx = cx + 4;
         int qy = ground_y - 12;
         int bump = (static_cast<int>(anim_time_ * 4.0f) % 4 == 1) ? -1 : 0;
@@ -498,7 +571,6 @@ void AsciiLobby::DrawPreviewSprite(TerminalCanvas& canvas, int px, int py, int p
             canvas.FillRect(qx + 1, qy - 5, 3, 3, colors::AmberYellow);
         }
 
-        // 奔跑跳跃马里奥
         int mx = cx - 8;
         int my = ground_y - 8 + (bump != 0 ? -3 : 0);
         for (int r = 0; r < 8; ++r) {
@@ -515,51 +587,52 @@ void AsciiLobby::DrawPreviewSprite(TerminalCanvas& canvas, int px, int py, int p
 }
 
 void AsciiLobby::DrawPreviewPanel(TerminalCanvas& canvas, int ox, int oy, int w, int h) {
+    bool zh = I18n::Instance().IsZh();
     const auto& cart = cartridges_[selected_index_];
 
     canvas.FillRect(ox, oy, w, h, Pixel{14, 18, 32});
     canvas.DrawRect(ox, oy, w, h, cart.accent);
 
     int title_row = oy / 2;
-    canvas.DrawTextRow(ox + 2, title_row, " LIVE PREVIEW // " + cart.id + " ", colors::Black, cart.accent, false);
+    std::string header = std::string(Tr(TextId::LobbyPreviewPrefix)) + cart.id + " ";
+    canvas.DrawTextRow(ox + 2, title_row, TruncateUtf8Cols(header, w - 4), colors::Black, cart.accent, false);
 
-    // 上半部分：动态精灵预览画框
     int sprite_h = std::clamp((h * 46) / 100, 12, 22);
     if (sprite_h > h - 10) sprite_h = std::max(8, h - 10);
     DrawPreviewSprite(canvas, ox + 2, oy + 4, w - 4, sprite_h, cart.id);
 
-    // 下半部分：战绩详情与操控说明
     int info_row = (oy + 4 + sprite_h + 2) / 2;
     int max_row = (oy + h - 2) / 2;
     int inner_w = w - 4;
 
     if (info_row <= max_row) {
-        canvas.DrawTextRow(ox + 2, info_row, TruncateText(cart.title, inner_w), colors::White);
+        canvas.DrawTextRow(ox + 2, info_row, TruncateUtf8Cols(LocalizedCartTitle(cart.id), inner_w), colors::White);
     }
     if (info_row + 1 <= max_row) {
-        canvas.DrawTextRow(ox + 2, info_row + 1, TruncateText(cart.subtitle, inner_w), colors::LightGray);
+        canvas.DrawTextRow(ox + 2, info_row + 1, TruncateUtf8Cols(LocalizedCartSubtitle(cart.id), inner_w), colors::LightGray);
     }
     if (info_row + 3 <= max_row) {
-        std::string stats_line = "BEST: " + std::to_string(cart.high_score) +
-                                 "   PLAYS: " + std::to_string(cart.play_count) +
-                                 "   COINS: " + std::to_string(cart.total_coins);
-        canvas.DrawTextRow(ox + 2, info_row + 3, TruncateText(stats_line, inner_w), colors::CoinGold);
+        std::string stats_line = (zh ? "最高分: " : "BEST: ") + std::to_string(cart.high_score) +
+                                 (zh ? "   局数: " : "   PLAYS: ") + std::to_string(cart.play_count) +
+                                 (zh ? "   金币: " : "   COINS: ") + std::to_string(cart.total_coins);
+        canvas.DrawTextRow(ox + 2, info_row + 3, TruncateUtf8Cols(stats_line, inner_w), colors::CoinGold);
     }
     if (info_row + 4 <= max_row) {
         std::string sync_status = (cart.play_count == 0)
-            ? "SYNC: NO RECORD YET"
-            : (cart.synced ? "SYNC: CLOUD SYNCED" : "SYNC: PENDING LOCAL OUTBOX");
+            ? (zh ? "云同步: 暂无游玩记录" : "SYNC: NO RECORD YET")
+            : (cart.synced ? (zh ? "云同步: 已同步至云端" : "SYNC: CLOUD SYNCED")
+                           : (zh ? "云同步: 待同步(本地缓存)" : "SYNC: PENDING LOCAL OUTBOX"));
         Pixel sync_col = cart.synced ? colors::RetroGreen : colors::AmberYellow;
-        canvas.DrawTextRow(ox + 2, info_row + 4, TruncateText(sync_status, inner_w), sync_col);
+        canvas.DrawTextRow(ox + 2, info_row + 4, TruncateUtf8Cols(sync_status, inner_w), sync_col);
     }
     if (info_row + 6 <= max_row) {
-        canvas.DrawTextRow(ox + 2, info_row + 6, TruncateText("KEYS: " + cart.controls, inner_w), colors::CyberCyan);
+        std::string kline = std::string(zh ? "按键: " : "KEYS: ") + DynamicCartControls(cart.id);
+        canvas.DrawTextRow(ox + 2, info_row + 6, TruncateUtf8Cols(kline, inner_w), colors::CyberCyan);
     }
     if (info_row + 8 <= max_row) {
         bool blink = (static_cast<int>(anim_time_ * 3.0f) % 2 == 0);
-        std::string cta = blink ? ">>> PRESS [ENTER] OR [SPACE] TO INSERT COIN <<<"
-                                : "    PRESS [ENTER] OR [SPACE] TO INSERT COIN    ";
-        canvas.DrawTextRow(ox + 2, info_row + 8, TruncateText(cta, inner_w), cart.accent);
+        std::string cta = (blink ? ">>> " : "    ") + std::string(Tr(TextId::LobbyInsertCoin)) + (blink ? " <<<" : "    ");
+        canvas.DrawTextRow(ox + 2, info_row + 8, TruncateUtf8Cols(cta, inner_w), cart.accent);
     }
 }
 
@@ -571,63 +644,70 @@ void AsciiLobby::DrawFooter(TerminalCanvas& canvas) {
 
     if (toast_timer_ > 0.0f && !toast_msg_.empty()) {
         std::string msg = "[*] " + toast_msg_;
-        int col = std::max(3, (canvas_w_ - static_cast<int>(msg.size())) / 2);
-        canvas.DrawTextRow(col, bottom_row, TruncateText(msg, canvas_w_ - 6), toast_color_);
+        int col = std::max(3, (canvas_w_ - DisplayWidthUtf8(msg)) / 2);
+        canvas.DrawTextRow(col, bottom_row, TruncateUtf8Cols(msg, canvas_w_ - 6), toast_color_);
     } else {
-        std::string help = "[W/S] Select  [1-4] Quick  [ENTER] Play  [T] Theme  [L] Rank  [Y] Sync  [Q] Quit";
-        int col = std::max(3, (canvas_w_ - static_cast<int>(help.size())) / 2);
-        canvas.DrawTextRow(col, bottom_row, TruncateText(help, canvas_w_ - 6), colors::LightGray);
+        const KeyBindings& kb = KeyBindings::Instance();
+        bool zh = I18n::Instance().IsZh();
+        std::string help =
+            "[" + kb.GetKeyLabel(ActionId::MoveUp) + "/" + kb.GetKeyLabel(ActionId::MoveDown) + "]" + (zh ? "选 " : "Sel ") +
+            "[ENTER]" + (zh ? "开玩 " : "Play ") +
+            "[" + kb.GetKeyLabel(ActionId::OpenSettings) + "]" + (zh ? "设置 " : "Set ") +
+            "[" + kb.GetKeyLabel(ActionId::OpenManual) + "]" + (zh ? "说明书 " : "Help ") +
+            "[" + kb.GetKeyLabel(ActionId::ToggleLang) + "]" + (zh ? "中/EN " : "EN/中 ") +
+            "[" + kb.GetKeyLabel(ActionId::ToggleTheme) + "]" + (zh ? "主题 " : "Theme ") +
+            "[" + kb.GetKeyLabel(ActionId::ToggleMute) + "]" + (zh ? "静音 " : "SFX ") +
+            "[L]" + (zh ? "榜单 " : "Rank ") +
+            "[" + kb.GetKeyLabel(ActionId::BossKey) + "]" + (zh ? "老板键 " : "Boss ") +
+            "[Q]" + (zh ? "退" : "Quit");
+        int col = std::max(3, (canvas_w_ - DisplayWidthUtf8(help)) / 2);
+        canvas.DrawTextRow(col, bottom_row, TruncateUtf8Cols(help, canvas_w_ - 6), colors::LightGray);
     }
 }
 
 void AsciiLobby::DrawLeaderboardOverlay(TerminalCanvas& canvas) {
+    bool zh = I18n::Instance().IsZh();
     int ow = std::min(canvas_w_ - 8, 76);
-    int oh = std::min(canvas_h_ - 8, 36);
+    int oh = std::min(canvas_h_ - 8, 36) & ~1;
     int ox = (canvas_w_ - ow) / 2;
-    int oy = (canvas_h_ - oh) / 2;
+    int oy = ((canvas_h_ - oh) / 2) & ~1;
 
     canvas.FillRect(ox, oy, ow, oh, Pixel{10, 14, 26});
     canvas.DrawRect(ox, oy, ow, oh, colors::CoinGold);
     canvas.DrawRect(ox + 1, oy + 1, ow - 2, oh - 2, colors::AmberYellow);
 
     int r0 = oy / 2 + 1;
-    std::string header = "=== RETRO ARCADE HALL OF FAME (LOCAL PROFILE) ===";
-    int hcol = ox + std::max(2, (ow - static_cast<int>(header.size())) / 2);
-    canvas.DrawTextRow(hcol, r0, TruncateText(header, ow - 4), colors::CoinGold);
+    std::string header = Tr(TextId::LobbyLeaderboardTitle);
+    int hcol = ox + std::max(2, (ow - DisplayWidthUtf8(header)) / 2);
+    canvas.DrawTextRow(hcol, r0, TruncateUtf8Cols(header, ow - 4), colors::CoinGold);
 
-    std::string player_line = "PLAYER: " + player_name_ + " (" + device_short_ + "...)  TOTAL COINS: " +
-                              std::to_string(total_coins_all_) + "  TOTAL PLAYS: " + std::to_string(total_plays_all_);
-    canvas.DrawTextRow(ox + 3, r0 + 2, TruncateText(player_line, ow - 6), colors::CyberCyan);
+    std::string player_line = std::string(zh ? "玩家: " : "PLAYER: ") + player_name_ + " (" + device_short_ + "...)  " +
+                              (zh ? "总金币: " : "COINS: ") + std::to_string(total_coins_all_) +
+                              (zh ? "  总局数: " : "  PLAYS: ") + std::to_string(total_plays_all_);
+    canvas.DrawTextRow(ox + 3, r0 + 2, TruncateUtf8Cols(player_line, ow - 6), colors::CyberCyan);
 
-    canvas.DrawTextRow(ox + 3, r0 + 4, TruncateText("GAME               HIGH SCORE   PLAYS   COINS   CLOUD", ow - 6), colors::LightGray);
-    canvas.DrawTextRow(ox + 3, r0 + 5, TruncateText("-----------------------------------------------------", ow - 6), colors::Gray);
+    std::string cols_hdr = zh
+        ? (PadColsRight("游戏项目", 20) + PadColsRight("历史最高分", 13) + PadColsRight("局数", 8) + PadColsRight("金币", 8) + "同步状态")
+        : "GAME                HIGH SCORE   PLAYS   COINS   CLOUD";
+    canvas.DrawTextRow(ox + 3, r0 + 4, TruncateUtf8Cols(cols_hdr, ow - 6), colors::LightGray);
+    canvas.DrawTextRow(ox + 3, r0 + 5, TruncateUtf8Cols("--------------------------------------------------------", ow - 6), colors::Gray);
 
     for (size_t i = 0; i < cartridges_.size(); ++i) {
         const auto& c = cartridges_[i];
-        std::ostringstream oss;
-        std::string name = c.title;
-        if (name.size() > 18) name.resize(18);
-        oss << name;
-        while (oss.str().size() < 19) oss << ' ';
-        std::string hi = std::to_string(c.high_score);
-        oss << hi;
-        while (oss.str().size() < 32) oss << ' ';
-        std::string pl = std::to_string(c.play_count);
-        oss << pl;
-        while (oss.str().size() < 40) oss << ' ';
-        std::string co = std::to_string(c.total_coins);
-        oss << co;
-        while (oss.str().size() < 48) oss << ' ';
-        oss << (c.play_count == 0 ? "-" : (c.synced ? "SYNCED" : "PENDING"));
-
+        std::string sync_str = c.play_count == 0 ? "-" : (c.synced ? (zh ? "已同步" : "SYNCED") : (zh ? "待同步" : "PENDING"));
+        std::string row = PadColsRight(LocalizedCartTitle(c.id), 20) +
+                          PadColsRight(std::to_string(c.high_score), 13) +
+                          PadColsRight(std::to_string(c.play_count), 8) +
+                          PadColsRight(std::to_string(c.total_coins), 8) +
+                          sync_str;
         canvas.DrawTextRow(ox + 3, r0 + 6 + static_cast<int>(i) * 2,
-                           TruncateText(oss.str(), ow - 6), c.accent);
+                           TruncateUtf8Cols(row, ow - 6), c.accent);
     }
 
     int foot_r = (oy + oh) / 2 - 2;
-    std::string tip = "CLI Global Top 10: run 'retro rank'  |  Press [L] or [ESC] to close";
-    int tcol = ox + std::max(2, (ow - static_cast<int>(tip.size())) / 2);
-    canvas.DrawTextRow(tcol, foot_r, TruncateText(tip, ow - 4), colors::White);
+    std::string tip = Tr(TextId::LobbyLeaderboardCloseTip);
+    int tcol = ox + std::max(2, (ow - DisplayWidthUtf8(tip)) / 2);
+    canvas.DrawTextRow(tcol, foot_r, TruncateUtf8Cols(tip, ow - 4), colors::White);
 }
 
 void AsciiLobby::Render(TerminalCanvas& canvas) {
@@ -641,7 +721,6 @@ void AsciiLobby::Render(TerminalCanvas& canvas) {
     int body_h = std::max(18, body_bottom - body_top);
 
     if (canvas_w_ >= 76) {
-        // 双栏宽屏街机布局：左侧卡带列表 + 右侧动态预览与详情
         int left_w = std::clamp((canvas_w_ * 46) / 100, 34, 54);
         int right_ox = 3 + left_w + 2;
         int right_w = canvas_w_ - right_ox - 3;
@@ -650,7 +729,6 @@ void AsciiLobby::Render(TerminalCanvas& canvas) {
             DrawPreviewPanel(canvas, right_ox, body_top, right_w, body_h);
         }
     } else {
-        // 紧凑窄屏布局：居中单栏卡带列表
         DrawCartridgeList(canvas, 3, body_top, canvas_w_ - 6, body_h);
     }
 

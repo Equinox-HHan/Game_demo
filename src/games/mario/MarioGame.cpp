@@ -1,6 +1,9 @@
 #include "MarioGame.h"
 #include "db/LocalDatabase.h"
 #include "engine/TerminalDriver.h"
+#include "engine/RetroAudio.h"
+#include "engine/KeyBindings.h"
+#include "engine/I18n.h"
 #include <iomanip>
 #include <sstream>
 #include <algorithm>
@@ -50,11 +53,14 @@ void MarioGame::ResetPlayer() {
     input_left_timer_ = 0.0f;
     input_right_timer_ = 0.0f;
     sprint_active_ = false;
+    last_sprint_key_state_ = false;
+    last_move_key_held_ = false;
     anim_timer_ = 0.0f;
     anim_frame_ = 0;
     coyote_timer_ = 0.0f;
     jump_buffer_timer_ = 0.0f;
     last_jump_key_state_ = false;
+    is_new_record_ = false;
 }
 
 void MarioGame::Reset() {
@@ -132,6 +138,7 @@ void MarioGame::SimulateJump() {
         coyote_timer_ = 0.0f;
         jump_buffer_timer_ = 0.0f;
         is_jump_held_ = true;
+        RetroAudio::Instance().Play(SfxId::Jump);
     }
 }
 
@@ -152,8 +159,10 @@ void MarioGame::ForceSetPosition(float x, float y) {
 }
 
 void MarioGame::HandleInput(KeyCode key) {
+    const KeyBindings& kb = KeyBindings::Instance();
+
     if (state_ == MarioState::Dead || (state_ == MarioState::LevelClear && is_game_over_)) {
-        if (key == KeyCode::Space || key == KeyCode::KeyR) {
+        if (kb.Matches(key, ActionId::ActionPrimary) || kb.Matches(key, ActionId::Restart) || key == KeyCode::Enter) {
             Reset();
         } else if (key == KeyCode::KeyQ || key == KeyCode::Escape) {
             should_exit_ = true;
@@ -166,33 +175,29 @@ void MarioGame::HandleInput(KeyCode key) {
         return;
     }
 
-    switch (key) {
-        case KeyCode::KeyD:
-        case KeyCode::Right:
-            SimulateMove(1.0f);
-            break;
-        case KeyCode::KeyA:
-        case KeyCode::Left:
-            SimulateMove(-1.0f);
-            break;
-        case KeyCode::Space:
-        case KeyCode::KeyW:
-        case KeyCode::Up:
+    if (key == KeyCode::KeyQ || key == KeyCode::Escape) {
+        should_exit_ = true;
+    } else if (kb.Matches(key, ActionId::MoveRight)) {
+        SimulateMove(1.0f);
+        if (!TerminalDriver::Instance().HasRealTimeKeyState() && TerminalDriver::Instance().IsInitialized()) {
+            input_right_timer_ = 0.24f; // POSIX 无实时键态采样时扩大按键重复容错窗口
+        }
+    } else if (kb.Matches(key, ActionId::MoveLeft)) {
+        SimulateMove(-1.0f);
+        if (!TerminalDriver::Instance().HasRealTimeKeyState() && TerminalDriver::Instance().IsInitialized()) {
+            input_left_timer_ = 0.24f;
+        }
+    } else if (kb.Matches(key, ActionId::ActionPrimary) || kb.Matches(key, ActionId::MoveUp)) {
+        // 避免 Windows 按键自动重复在按住跳跃时反复重填起跳缓冲
+        if (!TerminalDriver::Instance().HasRealTimeKeyState() || !last_jump_key_state_) {
             SimulateJump();
-            break;
-        case KeyCode::KeyZ:
-        case KeyCode::KeyC:
+        }
+    } else if (kb.Matches(key, ActionId::ActionSecondary) || kb.Matches(key, ActionId::ActionHold)) {
+        if (!TerminalDriver::Instance().HasRealTimeKeyState()) {
             sprint_active_ = !sprint_active_;
-            break;
-        case KeyCode::KeyR:
-            Reset();
-            break;
-        case KeyCode::KeyQ:
-        case KeyCode::Escape:
-            should_exit_ = true;
-            break;
-        default:
-            break;
+        }
+    } else if (kb.Matches(key, ActionId::Restart)) {
+        Reset();
     }
 }
 
@@ -238,6 +243,7 @@ void MarioGame::OnHeadHitTile(const RectF& tile_box) {
         level_map_.SetTile(col, row, TileType::QuestionEmpty);
         coins_collected_++;
         score_ += 200;
+        RetroAudio::Instance().Play(SfxId::Coin);
 
         // 生成金币腾空跃起动画实体
         BouncingCoin coin;
@@ -255,6 +261,7 @@ void MarioGame::OnHeadHitTile(const RectF& tile_box) {
     } else if (tile == TileType::Brick) {
         // 顶普通砖：敲击震颤得分
         score_ += 50;
+        RetroAudio::Instance().Play(SfxId::BrickBump);
         AddFloatingText(static_cast<float>(col * mario_physics::kTileSize),
                         static_cast<float>(row * mario_physics::kTileSize - 6),
                         "+50", colors::White);
@@ -314,11 +321,16 @@ void MarioGame::TriggerDeath() {
     death_timer_ = 2.0f;
     vy_ = -110.0f; // 阵亡后腾空跃起动画
     vx_ = 0.0f;
+    RetroAudio::Instance().Play(SfxId::GameOver);
 
     // 同步结算并持久化至本地数据库
+    if (score_ > 0 && score_ > high_score_) {
+        high_score_ = score_;
+        is_new_record_ = true;
+    }
     LocalDatabase& db = LocalDatabase::Instance();
     db.SaveScore("mario", score_, coins_collected_);
-    high_score_ = db.GetHighScore("mario");
+    high_score_ = std::max(high_score_, db.GetHighScore("mario"));
 }
 
 void MarioGame::TriggerFlagpoleHit() {
@@ -334,6 +346,7 @@ void MarioGame::TriggerFlagpoleHit() {
     vy_ = 45.0f; // 沿杆平稳滑落
     flag_y_ = 12.0f;
     score_ += 400; // 触碰旗杆荣誉加分
+    RetroAudio::Instance().Play(SfxId::StageClear);
     AddFloatingText(mario_box_.x, mario_box_.y - 5.0f, "+400", colors::CoinGold);
 }
 
@@ -349,9 +362,13 @@ void MarioGame::ForceFinishTimeTally() {
     }
     if (!score_persisted_) {
         score_ += 1000;
+        if (score_ > 0 && score_ > high_score_) {
+            high_score_ = score_;
+            is_new_record_ = true;
+        }
         LocalDatabase& db = LocalDatabase::Instance();
         db.SaveScore("mario", score_, coins_collected_);
-        high_score_ = db.GetHighScore("mario");
+        high_score_ = std::max(high_score_, db.GetHighScore("mario"));
         score_persisted_ = true;
         is_game_over_ = true;
     }
@@ -360,33 +377,46 @@ void MarioGame::ForceFinishTimeTally() {
 void MarioGame::UpdatePlayerPhysics(float dt) {
     TerminalDriver& driver = TerminalDriver::Instance();
 
-    // 1. 底层高频键态采样 (彻底消除 Windows 控制台按键自动重复带来的输入迟滞与卡顿)
-    bool key_right = driver.IsKeyDown(KeyCode::KeyD) || driver.IsKeyDown(KeyCode::Right);
-    bool key_left = driver.IsKeyDown(KeyCode::KeyA) || driver.IsKeyDown(KeyCode::Left);
-    bool key_jump = driver.IsKeyDown(KeyCode::Space) || driver.IsKeyDown(KeyCode::KeyW) || driver.IsKeyDown(KeyCode::Up);
-    bool key_sprint = driver.IsKeyDown(KeyCode::KeyZ) || driver.IsKeyDown(KeyCode::KeyC);
+    // 1. 底层高频键态采样 (支持自定义改键 + 箭头键)
+    if (driver.HasRealTimeKeyState()) {
+        const KeyBindings& kb = KeyBindings::Instance();
+        bool key_right = kb.IsActionHeld(ActionId::MoveRight);
+        bool key_left = kb.IsActionHeld(ActionId::MoveLeft);
+        bool key_jump = kb.IsActionHeld(ActionId::ActionPrimary) || kb.IsActionHeld(ActionId::MoveUp);
+        bool key_sprint = kb.IsActionHeld(ActionId::ActionSecondary) || kb.IsActionHeld(ActionId::ActionHold);
 
-    if (key_sprint) {
-        sprint_active_ = true;
-    }
+        // 疾跑键严格边沿触发切换（解决既能开启也能关闭且不受长按重复干扰）
+        if (key_sprint && !last_sprint_key_state_) {
+            sprint_active_ = !sprint_active_;
+        }
+        last_sprint_key_state_ = key_sprint;
 
-    if (key_right && !key_left) {
-        facing_right_ = true;
-        input_right_timer_ = 0.12f;
-        input_left_timer_ = 0.0f;
-    } else if (key_left && !key_right) {
-        facing_right_ = false;
-        input_left_timer_ = 0.12f;
-        input_right_timer_ = 0.0f;
-    }
+        if (key_right && !key_left) {
+            facing_right_ = true;
+            input_right_timer_ = 0.04f;
+            input_left_timer_ = 0.0f;
+            last_move_key_held_ = true;
+        } else if (key_left && !key_right) {
+            facing_right_ = false;
+            input_left_timer_ = 0.04f;
+            input_right_timer_ = 0.0f;
+            last_move_key_held_ = true;
+        } else if (last_move_key_held_) {
+            // 松开方向键立即收紧输入计时，消除多余粘滞滑行
+            input_left_timer_ = 0.0f;
+            input_right_timer_ = 0.0f;
+            last_move_key_held_ = false;
+        }
 
-    // 跳跃键实时边沿检测与释放截断
-    if (key_jump && !last_jump_key_state_) {
-        jump_buffer_timer_ = mario_physics::kJumpBufferTime;
-    } else if (!key_jump && last_jump_key_state_) {
-        SimulateJumpRelease();
+        // 跳跃键实时边沿检测与释放截断（检查 is_jump_held_，确保哪怕 1 帧极短轻按也能立即截断）
+        if (key_jump && !last_jump_key_state_) {
+            jump_buffer_timer_ = mario_physics::kJumpBufferTime;
+        }
+        if (!key_jump && is_jump_held_) {
+            SimulateJumpRelease();
+        }
+        last_jump_key_state_ = key_jump;
     }
-    last_jump_key_state_ = key_jump;
 
     // 2. 土狼时间 (Coyote Time) 与预跳跃缓冲 (Jump Buffering)
     if (is_grounded_) {
@@ -403,6 +433,14 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
             coyote_timer_ = 0.0f;
             jump_buffer_timer_ = 0.0f;
             is_jump_held_ = true;
+            RetroAudio::Instance().Play(SfxId::Jump);
+            if (driver.HasRealTimeKeyState()) {
+                const KeyBindings& kb = KeyBindings::Instance();
+                bool still_held = kb.IsActionHeld(ActionId::ActionPrimary) || kb.IsActionHeld(ActionId::MoveUp);
+                if (!still_held) {
+                    SimulateJumpRelease();
+                }
+            }
         }
     }
 
@@ -459,8 +497,11 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
         }
     }
 
-    // 5. 分离轴 AABB 动力学 - Y 轴重力与位移修正 (含顶头角部滑入优化)
-    vy_ += mario_physics::kGravity * dt;
+    // 5. 分离轴 AABB 动力学 - Y 轴重力与位移修正 (含双段可变跳跃重力 + 顶头角部滑入优化)
+    float active_gravity = (vy_ < 0.0f && !is_jump_held_)
+        ? mario_physics::kJumpReleaseGravity
+        : mario_physics::kGravity;
+    vy_ += active_gravity * dt;
     if (vy_ > mario_physics::kMaxFallSpeed) {
         vy_ = mario_physics::kMaxFallSpeed;
     }
@@ -477,6 +518,7 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
                 mario_box_.y = tile.Top() - mario_box_.h;
                 vy_ = 0.0f;
                 is_grounded_ = true;
+                is_jump_held_ = false;
             } else if (move_y < 0.0f) {
                 // 顶头碰撞：角部微小挂角滑入判定
                 float left_overlap = mario_box_.Right() - tile.Left();
@@ -509,6 +551,7 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
                 level_map_.SetTile(c, r, TileType::Air);
                 coins_collected_++;
                 score_ += 200;
+                RetroAudio::Instance().Play(SfxId::Coin);
                 AddFloatingText(static_cast<float>(c * mario_physics::kTileSize),
                                 static_cast<float>(r * mario_physics::kTileSize - 4),
                                 "+200", colors::CoinGold);
@@ -636,12 +679,13 @@ void MarioGame::CheckEntityCollisions() {
                 g.squish_timer = 0.35f;
 
                 // 踩怪反弹：若按住跳跃键则触发高反弹，否则触发标准反弹
-                bool jump_held = driver.IsKeyDown(KeyCode::Space) ||
-                                 driver.IsKeyDown(KeyCode::KeyW) ||
-                                 driver.IsKeyDown(KeyCode::Up) ||
+                const KeyBindings& kb = KeyBindings::Instance();
+                bool jump_held = kb.IsActionHeld(ActionId::ActionPrimary) ||
+                                 kb.IsActionHeld(ActionId::MoveUp) ||
                                  is_jump_held_;
                 vy_ = jump_held ? -120.0f : -85.0f;
                 score_ += 200;
+                RetroAudio::Instance().Play(SfxId::Stomp);
 
                 AddFloatingText(g.box.x, g.box.Top() - 4.0f, "+200", colors::White);
             } else {
@@ -719,9 +763,13 @@ void MarioGame::Update(float dt) {
             time_remaining_ = 0.0f;
             if (!score_persisted_) {
                 score_ += 1000; // 最终通关大奖
+                if (score_ > 0 && score_ > high_score_) {
+                    high_score_ = score_;
+                    is_new_record_ = true;
+                }
                 LocalDatabase& db = LocalDatabase::Instance();
                 db.SaveScore("mario", score_, coins_collected_);
-                high_score_ = db.GetHighScore("mario");
+                high_score_ = std::max(high_score_, db.GetHighScore("mario"));
                 score_persisted_ = true;
                 is_game_over_ = true;
             }
@@ -747,7 +795,7 @@ GameReport MarioGame::GetReport() const {
     report.current_score = score_;
     report.high_score = high_score_;
     report.coins_earned = coins_collected_;
-    report.is_new_record = (score_ > high_score_);
+    report.is_new_record = is_new_record_;
     return report;
 }
 
@@ -1036,51 +1084,72 @@ void MarioGame::DrawMario(TerminalCanvas& canvas, int render_offset_y) {
 }
 
 void MarioGame::DrawHUD(TerminalCanvas& canvas) {
-    // 原生清晰矢量文本 HUD 看板
+    const KeyBindings& kb = KeyBindings::Instance();
+    // 原生清晰矢量文本 HUD 看板（中英双语 + 动态快捷键提示）
     std::ostringstream ss_score;
     ss_score << std::setw(6) << std::setfill('0') << score_;
-    std::string hud_score = "MARIO  " + ss_score.str();
+    std::string hud_score = std::string(TrPick("MARIO  ", "马里奥 ")) + ss_score.str();
 
     std::string hud_coins = "$ x" + (coins_collected_ < 10 ? std::string("0") : "") + std::to_string(coins_collected_);
-    std::string hud_world = "WORLD 1-1";
-    std::string hud_time = "TIME " + std::to_string(std::max(0, static_cast<int>(time_remaining_)));
+    std::string hud_world = sprint_active_ ? TrPick("WORLD 1-1 [RUN]", "关卡 1-1 [疾跑]") : TrPick("WORLD 1-1", "关卡 1-1");
+    std::string hud_time = std::string(TrPick("TIME ", "时间 ")) + std::to_string(std::max(0, static_cast<int>(time_remaining_)));
 
     canvas.DrawText(3, 2, hud_score, colors::White);
-    canvas.DrawText(canvas_w_ * 0.30f, 2, hud_coins, colors::CoinGold);
-    canvas.DrawText(canvas_w_ * 0.54f, 2, hud_world, colors::White);
-    canvas.DrawText(canvas_w_ - 48, 2, hud_time, colors::AmberYellow);
+    int coin_x = std::max(20, static_cast<int>(canvas_w_ * 0.28f));
+    int world_x = std::max(coin_x + 10, static_cast<int>(canvas_w_ * 0.50f));
+    int time_x = std::max(world_x + DisplayWidthUtf8(hud_world) + 2,
+                          canvas_w_ - DisplayWidthUtf8(hud_time) - 3);
+    canvas.DrawText(coin_x, 2, hud_coins, colors::CoinGold);
+    if (world_x + DisplayWidthUtf8(hud_world) < time_x) {
+        canvas.DrawText(world_x, 2, hud_world, sprint_active_ ? colors::RetroGreen : colors::White);
+    }
+    canvas.DrawText(time_x, 2, hud_time, colors::AmberYellow);
+
+    // 第二行精简操控指引（彻底解决马里奥游戏内无按键提示的问题）
+    std::string tip = "[" + kb.GetKeyLabel(ActionId::MoveLeft) + "/" + kb.GetKeyLabel(ActionId::MoveRight) + "] " + TrPick("Run", "移动") +
+                      "  [" + kb.GetKeyLabel(ActionId::ActionPrimary) + "] " + TrPick("Jump", "跳跃") +
+                      "  [" + kb.GetKeyLabel(ActionId::ActionSecondary) + "] " + TrPick("Sprint", "疾跑") +
+                      "  [" + kb.GetKeyLabel(ActionId::OpenManual) + "] " + TrPick("Manual", "说明书");
+    canvas.DrawText(3, 4, TruncateUtf8Cols(tip, canvas_w_ - 6), Pixel{220, 240, 255});
 
     // 阵亡结算弹窗
     if (state_ == MarioState::Dead && is_game_over_) {
-        int box_w = 46;
+        int box_w = std::min(48, canvas_w_ - 4);
         int box_h = 10;
         int bx = (canvas_w_ - box_w) / 2;
         int by = (canvas_h_ - box_h) / 2;
         canvas.FillRect(bx, by, box_w, box_h, colors::DarkGray);
         canvas.DrawRect(bx, by, box_w, box_h, colors::ClassicRed);
-        canvas.DrawText(bx + 14, by + 2, "GAME OVER", colors::ClassicRed);
-        canvas.DrawText(bx + 6, by + 5, "PRESS [SPACE] TO RETRY", colors::White);
+        std::string g1 = Tr(TextId::GameOver);
+        std::string g2 = "[" + kb.GetKeyLabel(ActionId::ActionPrimary) + "/" + kb.GetKeyLabel(ActionId::Restart) + "] " +
+                         TrPick("RETRY", "重试") + "  [Q] " + TrPick("QUIT", "退出");
+        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(g1)) / 2), by + 2, g1, colors::ClassicRed);
+        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(g2)) / 2), by + 5, g2, colors::White);
     } else if (state_ == MarioState::LevelClear && is_game_over_) {
         // Task 5.3: 华丽街机通关大结算面板
-        int box_w = 52;
+        int box_w = std::min(52, canvas_w_ - 4);
         int box_h = 13;
         int bx = (canvas_w_ - box_w) / 2;
         int by = (canvas_h_ - box_h) / 2 - 2;
         canvas.FillRect(bx, by, box_w, box_h, Pixel{25, 25, 30});
         canvas.DrawRect(bx, by, box_w, box_h, colors::CoinGold);
 
-        canvas.DrawText(bx + 18, by + 2, "* STAGE CLEAR! *", colors::CoinGold);
+        std::string c1 = Tr(TextId::StageClear);
+        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(c1)) / 2), by + 2, c1, colors::CoinGold);
 
-        std::string final_score = "SCORE: " + std::to_string(score_);
-        std::string coins_text = "COINS: " + std::to_string(coins_collected_);
-        canvas.DrawText(bx + 10, by + 5, final_score, colors::White);
-        canvas.DrawText(bx + 30, by + 5, coins_text, colors::CoinGold);
+        std::string final_score = std::string(TrPick("SCORE: ", "得分: ")) + std::to_string(score_);
+        std::string coins_text = std::string(TrPick("COINS: ", "金币: ")) + std::to_string(coins_collected_);
+        canvas.DrawText(bx + 8, by + 5, final_score, colors::White);
+        canvas.DrawText(bx + box_w / 2 + 2, by + 5, coins_text, colors::CoinGold);
 
-        if (score_ > high_score_ || score_ == high_score_) {
-            canvas.DrawText(bx + 18, by + 7, "* NEW RECORD! *", colors::RetroGreen);
+        if (is_new_record_) {
+            std::string rec = Tr(TextId::NewRecord);
+            canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(rec)) / 2), by + 7, rec, colors::RetroGreen);
         }
 
-        canvas.DrawText(bx + 6, by + 10, "[SPACE] PLAY AGAIN   [Q] QUIT", colors::CyberCyan);
+        std::string c4 = "[" + kb.GetKeyLabel(ActionId::ActionPrimary) + "] " + TrPick("PLAY AGAIN", "再玩一局") +
+                         "   [Q] " + TrPick("QUIT", "退出");
+        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(c4)) / 2), by + 10, c4, colors::CyberCyan);
     }
 }
 

@@ -72,7 +72,10 @@ public:
     // 无头/自动化自测辅助接口
     void SimulateJump();
     void SimulateDuck();
+    void ForceClearObstacles() { obstacles_.clear(); spawn_cooldown_ = 999.0f; }
+    void ForceSpawnObstacle(ObstacleType type, float x);
     int GetScore() const { return score_; }
+    float GetDinoX() const { return dino_x_; }
     float GetDinoY() const { return dino_y_; }
     DinoState GetDinoState() const { return state_; }
 
@@ -119,6 +122,7 @@ private:
     int coins_ = 0;
     float score_accumulator_ = 0.0f;
     bool is_night_mode_ = false;
+    float star_twinkle_timer_ = 0.0f;
     float flash_score_timer_ = 0.0f; // 满百整百闪烁特效
     float speed_up_popup_timer_ = 0.0f; // 提速提示
 
