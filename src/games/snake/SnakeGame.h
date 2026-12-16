@@ -50,14 +50,29 @@ public:
     GameReport GetReport() const override;
     std::string GetGameId() const override { return "snake"; }
 
+    // v1.1.0 每日同种挑战与轨迹幽灵接口
+    void ConfigureChallenge(const ChallengeConfig& cfg) override;
+    void SetGhostReplay(const GhostReplay* ghost) override;
+    const GhostReplay* GetLastRecordedGhost() const override { return has_last_ghost_ ? &last_recorded_ghost_ : nullptr; }
+    bool HasExportableGhost() const override { return has_last_ghost_; }
+    bool ExportLastGhost(std::string& out_path) override;
+    void SetGhostVisible(bool visible) override { ghost_visible_ = visible; }
+    bool IsGhostVisible() const override { return ghost_visible_; }
+    std::string GetLastExportedPath() const override { return exported_ghost_path_; }
+
     // 无头/自动化自测辅助接口
     void SimulateDirection(SnakeDir dir);
     void ForceStep();
     int GetScore() const { return score_; }
     int GetSnakeLength() const { return static_cast<int>(snake_.size()); }
     GridPoint GetHeadPos() const { return snake_.empty() ? GridPoint{0,0} : snake_.front(); }
+    GridPoint GetFoodPos() const { return food_pos_; }
+    int GetGridW() const { return grid_w_; }
+    int GetGridH() const { return grid_h_; }
 
 private:
+    void ComputeGridLayout();
+    void FinishRun();
     void SpawnFood();
     void SpawnGoldenApple();
     void Step();
@@ -106,6 +121,20 @@ private:
     // 视觉与动画
     float pulse_timer_ = 0.0f;
     float tongue_timer_ = 0.0f;
+
+    // v1.1.0 每日同种挑战与轨迹幽灵状态
+    static constexpr int kDailyGridW = 36;
+    static constexpr int kDailyGridH = 18;
+    ChallengeConfig challenge_cfg_;
+    GhostRecorder ghost_recorder_;
+    GhostPlayer ghost_player_;
+    GhostReplay last_recorded_ghost_;
+    bool has_last_ghost_ = false;
+    bool ghost_visible_ = false;
+    float run_elapsed_sec_ = 0.0f;
+    uint32_t run_elapsed_ms_ = 0;
+    std::string exported_ghost_path_;
+    bool export_failed_ = false;
 
     std::mt19937 rng_;
 };

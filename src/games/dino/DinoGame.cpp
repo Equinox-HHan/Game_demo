@@ -228,12 +228,38 @@ void DinoGame::OnResize(int new_w, int new_h) {
     canvas_w_ = new_w;
     canvas_h_ = new_h;
     ground_y_ = static_cast<float>(canvas_h_ - 12);
-    dino_x_ = std::clamp(static_cast<float>(canvas_w_) * 0.10f, 8.0f, 16.0f);
+    dino_x_ = challenge_cfg_.IsDaily()
+        ? 12.0f
+        : std::clamp(static_cast<float>(canvas_w_) * 0.10f, 8.0f, 16.0f);
+}
+
+void DinoGame::ConfigureChallenge(const ChallengeConfig& cfg) {
+    challenge_cfg_ = cfg;
+    ghost_visible_ = cfg.ghost_enabled;
+}
+
+void DinoGame::SetGhostReplay(const GhostReplay* ghost) {
+    ghost_player_.Load(ghost);
+}
+
+bool DinoGame::ExportLastGhost(std::string& out_path) {
+    if (!has_last_ghost_) {
+        export_failed_ = true;
+        return false;
+    }
+    bool ok = ExportGhostToDefaultDir(last_recorded_ghost_, out_path);
+    export_failed_ = !ok;
+    if (ok) {
+        exported_ghost_path_ = out_path;
+    }
+    return ok;
 }
 
 void DinoGame::Reset() {
     ground_y_ = static_cast<float>(canvas_h_ - 12);
-    dino_x_ = std::clamp(static_cast<float>(canvas_w_) * 0.10f, 8.0f, 16.0f);
+    dino_x_ = challenge_cfg_.IsDaily()
+        ? 12.0f
+        : std::clamp(static_cast<float>(canvas_w_) * 0.10f, 8.0f, 16.0f);
     dino_y_ = 0.0f;
     dino_vy_ = 0.0f;
     state_ = DinoState::Running;
@@ -254,26 +280,46 @@ void DinoGame::Reset() {
     is_game_over_ = false;
     should_exit_ = false;
     is_new_record_ = false;
+    run_elapsed_sec_ = 0.0f;
+    run_elapsed_ms_ = 0;
+    exported_ghost_path_.clear();
+    export_failed_ = false;
+
+    if (challenge_cfg_.IsDaily()) {
+        uint32_t seed = challenge_cfg_.seed_value != 0
+            ? challenge_cfg_.seed_value
+            : DeriveChallengeSeed("dino", challenge_cfg_.seed_key);
+        rng_.seed(seed);
+    }
 
     obstacles_.clear();
     clouds_.clear();
     stars_.clear();
     particles_.clear();
 
-    // 初始化背景云朵
+    // 装饰云朵与星空使用独立随机源成员 bg_rng_，避免不同窗口尺寸消耗每日挑战障碍物 RNG
+    bg_rng_.seed(challenge_cfg_.IsDaily() ? 0xD1A02026u : static_cast<uint32_t>(rng_()));
     std::uniform_real_distribution<float> cloud_x_dist(0.0f, static_cast<float>(canvas_w_));
-    std::uniform_real_distribution<float> cloud_y_dist(8.0f, ground_y_ - 26.0f);
+    std::uniform_real_distribution<float> cloud_y_dist(8.0f, std::max(10.0f, ground_y_ - 26.0f));
     for (int i = 0; i < 5; ++i) {
-        clouds_.push_back({cloud_x_dist(rng_), cloud_y_dist(rng_), 6.0f + (i % 3) * 2.5f});
+        clouds_.push_back({cloud_x_dist(bg_rng_), cloud_y_dist(bg_rng_), 6.0f + (i % 3) * 2.5f});
     }
 
-    // 初始化星空 (黑夜模式用)
-    std::uniform_int_distribution<int> star_x_dist(4, canvas_w_ - 4);
-    std::uniform_int_distribution<int> star_y_dist(4, static_cast<int>(ground_y_ - 20));
+    std::uniform_int_distribution<int> star_x_dist(4, std::max(5, canvas_w_ - 4));
+    std::uniform_int_distribution<int> star_y_dist(4, std::max(5, static_cast<int>(ground_y_ - 20)));
     std::uniform_int_distribution<int> star_p_dist(0, 3);
     for (int i = 0; i < 18; ++i) {
-        stars_.push_back({star_x_dist(rng_), star_y_dist(rng_), star_p_dist(rng_)});
+        stars_.push_back({star_x_dist(bg_rng_), star_y_dist(bg_rng_), star_p_dist(bg_rng_)});
     }
+
+    std::string nick = LocalDatabase::Instance().IsOpen()
+        ? LocalDatabase::Instance().GetNickname()
+        : "RetroGeek";
+    ghost_recorder_.Begin("dino",
+                          challenge_cfg_.IsDaily() ? challenge_cfg_.seed_key : "free",
+                          challenge_cfg_.seed_value,
+                          nick);
+    ghost_recorder_.RecordSample(0, dino_x_, dino_y_, 0, static_cast<uint8_t>(state_), 0, true);
 }
 
 void DinoGame::HandleInput(KeyCode key) {
@@ -287,9 +333,24 @@ void DinoGame::HandleInput(KeyCode key) {
     }
 
     if (is_game_over_) {
+        if (kb.Matches(key, ActionId::ExportGhost) && has_last_ghost_) {
+            std::string path;
+            if (ExportLastGhost(path)) {
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else {
+                RetroAudio::Instance().Play(SfxId::BrickBump);
+            }
+            return;
+        }
         if (kb.Matches(key, ActionId::Restart) || kb.Matches(key, ActionId::ActionPrimary) || key == KeyCode::Enter) {
             Reset();
         }
+        return;
+    }
+
+    if (kb.Matches(key, ActionId::ToggleGhost)) {
+        ghost_visible_ = !ghost_visible_;
+        RetroAudio::Instance().Play(SfxId::MenuMove);
         return;
     }
 
@@ -373,6 +434,8 @@ void DinoGame::Update(float dt) {
     if (is_game_over_ || should_exit_) return;
 
     dt = std::min(dt, 0.05f);
+    run_elapsed_sec_ += dt;
+    run_elapsed_ms_ = static_cast<uint32_t>(run_elapsed_sec_ * 1000.0f);
 
     // 1. 实时键态检测：仅检测持续下蹲/空中急坠（取消长短跳，保持固定干脆起跳曲线）
     TerminalDriver& driver = TerminalDriver::Instance();
@@ -494,13 +557,13 @@ void DinoGame::Update(float dt) {
     // 速度平滑提升 (初始 54，最高 106，贴合 Chrome Dino 加速曲线)
     current_speed_ = kDinoBaseSpeed + std::min(static_cast<float>(score_) * 0.040f, kDinoMaxSpeedBonus);
 
-    // 5. 云朵更新
+    // 5. 云朵更新 (使用独立 bg_rng_，绝不污染每日模式障碍物 rng_)
     for (auto& cloud : clouds_) {
         cloud.x -= cloud.speed * dt;
         if (cloud.x < -20.0f) {
             cloud.x = static_cast<float>(canvas_w_) + 10.0f;
-            std::uniform_real_distribution<float> y_dist(6.0f, ground_y_ - 26.0f);
-            cloud.y = y_dist(rng_);
+            std::uniform_real_distribution<float> y_dist(6.0f, std::max(10.0f, ground_y_ - 26.0f));
+            cloud.y = y_dist(bg_rng_);
         }
     }
 
@@ -531,16 +594,26 @@ void DinoGame::Update(float dt) {
 
     // 7. 高精度多盒复合碰撞检测
     CheckCollisions();
+
+    // 8. 15Hz 轨迹采样录制
+    if (!is_game_over_) {
+        ghost_recorder_.RecordSample(run_elapsed_ms_,
+                                     dino_x_,
+                                     dino_y_,
+                                     score_,
+                                     static_cast<uint8_t>(state_),
+                                     static_cast<uint8_t>(leg_frame_));
+    }
 }
 
 void DinoGame::SpawnObstacle() {
-    // 参照 Chrome Dino 的安全间距策略：随视口宽度与当前速度动态拉宽，确保落地后留有充裕反应空间
-    // 即使在最高速 106 px/s 下，单跳水平跨度约 60 px，min_gap > 100 px，绝不出现无解连障
-    float min_gap = std::max(50.0f, static_cast<float>(canvas_w_) * 0.45f) + current_speed_ * 0.45f;
+    // 每日模式下锁定统一参考宽度 120px，确保不同尺寸终端的障碍物类型与节拍 100% 公平一致
+    const float ref_w = challenge_cfg_.IsDaily() ? 120.0f : static_cast<float>(canvas_w_);
+    float min_gap = std::max(50.0f, ref_w * 0.45f) + current_speed_ * 0.45f;
     if (!obstacles_.empty()) {
         const Obstacle& last = obstacles_.back();
         float trailing_edge = last.x + last.width;
-        if (static_cast<float>(canvas_w_) - trailing_edge < min_gap) {
+        if (ref_w - trailing_edge < min_gap) {
             return;
         }
     }
@@ -549,7 +622,7 @@ void DinoGame::SpawnObstacle() {
     int roll = type_dist(rng_);
 
     Obstacle obs;
-    obs.x = static_cast<float>(canvas_w_) + 4.0f;
+    obs.x = ref_w + 4.0f;
 
     if (score_ > 200 && roll > 72) {
         // 生成空中翼龙 (12 x 8)
@@ -641,6 +714,20 @@ void DinoGame::CheckCollisions() {
             }
 
             LocalDatabase::Instance().SaveScore("dino", score_, coins_);
+
+            last_recorded_ghost_ = ghost_recorder_.Finish(
+                run_elapsed_ms_, dino_x_, dino_y_, score_,
+                static_cast<uint8_t>(DinoState::Dead), 0, false);
+            has_last_ghost_ = last_recorded_ghost_.IsValid();
+            PersistCompletedGhostRun(challenge_cfg_, last_recorded_ghost_);
+            if (!challenge_cfg_.is_external_ghost && has_last_ghost_) {
+                if (!ghost_player_.HasReplay() ||
+                    IsBetterGhostRun("dino",
+                                     last_recorded_ghost_.final_score, last_recorded_ghost_.duration_ms, false,
+                                     ghost_player_.GetReplay().final_score, ghost_player_.GetReplay().duration_ms, false)) {
+                    ghost_player_.Load(&last_recorded_ghost_);
+                }
+            }
             break;
         }
     }
@@ -676,6 +763,11 @@ void DinoGame::Render(TerminalCanvas& canvas) {
         DrawObstacle(canvas, obs, obs_col);
     }
 
+    // 5.5 绘制半透明幽灵恐龙残影（先画幽灵再画本体，不遮挡碰撞视线）
+    if (ghost_visible_ && ghost_player_.HasReplay()) {
+        DrawGhostDino(canvas);
+    }
+
     // 6. 绘制小恐龙
     int draw_dx = static_cast<int>(dino_x_);
     int draw_dy = static_cast<int>(ground_y_ - dino_y_ - ((state_ == DinoState::Ducking) ? kDinoDuckH : kDinoRunH));
@@ -686,10 +778,11 @@ void DinoGame::Render(TerminalCanvas& canvas) {
 
     // 8. 游戏结束弹窗
     if (is_game_over_) {
-        int popup_w = std::min(48, canvas_w_ - 6);
-        int popup_h = 16;
+        bool show_path = !exported_ghost_path_.empty() || export_failed_;
+        int popup_w = std::min(show_path ? 70 : 52, canvas_w_ - 4);
+        int popup_h = show_path ? 24 : 18;
         int popup_x = (canvas_w_ - popup_w) / 2;
-        int popup_y = (canvas_h_ - popup_h) / 2;
+        int popup_y = ((canvas_h_ - popup_h) / 2) & ~1;
 
         canvas.FillRect(popup_x, popup_y, popup_w, popup_h, Pixel{25, 20, 30});
         canvas.DrawRect(popup_x, popup_y, popup_w, popup_h, colors::ClassicRed);
@@ -707,8 +800,54 @@ void DinoGame::Render(TerminalCanvas& canvas) {
 
         const KeyBindings& kb = KeyBindings::Instance();
         std::string t3 = "[" + kb.GetKeyLabel(ActionId::Restart) + "] " + TrPick("RESTART", "重开") +
+                         " | [" + kb.GetKeyLabel(ActionId::ExportGhost) + "] " + TrPick("EXPORT .rghost", "导出幽灵") +
                          " | [Q] " + TrPick("QUIT", "退出");
-        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t3)) / 2), (tr + 6) * 2, t3, colors::AmberYellow);
+        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t3)) / 2), (tr + 6) * 2,
+                        TruncateUtf8Cols(t3, popup_w - 4), colors::AmberYellow);
+
+        if (!exported_ghost_path_.empty()) {
+            std::string saved_hdr = TrPick("SAVED! Locate file at:", "幽灵已导出！请在此路径查找:");
+            canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(saved_hdr)) / 2), (tr + 8) * 2,
+                            TruncateUtf8Cols(saved_hdr, popup_w - 4), colors::RetroGreen);
+            auto path_lines = WrapUtf8ByCols(exported_ghost_path_, std::max(16, popup_w - 4), 2);
+            for (size_t li = 0; li < path_lines.size(); ++li) {
+                canvas.DrawText(popup_x + 2, (tr + 9 + static_cast<int>(li)) * 2, path_lines[li], colors::CyberCyan);
+            }
+        } else if (export_failed_) {
+            std::string err_msg = Tr(TextId::GhostExportFailed);
+            canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(err_msg)) / 2), (tr + 8) * 2,
+                            TruncateUtf8Cols(err_msg, popup_w - 4), colors::ClassicRed);
+        }
+    }
+}
+
+void DinoGame::DrawGhostDino(TerminalCanvas& canvas) {
+    GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
+    bool g_duck = (gs.state == static_cast<uint8_t>(DinoState::Ducking));
+    int draw_x = static_cast<int>(dino_x_);
+    int draw_y = static_cast<int>(ground_y_ - gs.y - (g_duck ? kDinoDuckH : kDinoRunH));
+    Pixel tint = challenge_cfg_.is_external_ghost ? Pixel{80, 235, 255} : Pixel{255, 215, 95};
+
+    if (g_duck) {
+        const char** sprite = ((gs.flags % 2) == 0) ? DINO_SPRITE_DUCK1 : DINO_SPRITE_DUCK2;
+        for (int r = 0; r < kDinoDuckH; ++r) {
+            for (int c = 0; c < kDinoDuckW; ++c) {
+                if (sprite[r][c] != '.') {
+                    canvas.BlendPixel(draw_x + c, draw_y + r, tint, 46);
+                }
+            }
+        }
+    } else {
+        const char** sprite = (gs.y > 0.5f)
+            ? DINO_SPRITE_JUMP
+            : (((gs.flags % 2) == 0) ? DINO_SPRITE_RUN1 : DINO_SPRITE_RUN2);
+        for (int r = 0; r < kDinoRunH; ++r) {
+            for (int c = 0; c < kDinoRunW; ++c) {
+                if (sprite[r][c] != '.') {
+                    canvas.BlendPixel(draw_x + c, draw_y + r, tint, 46);
+                }
+            }
+        }
     }
 }
 
@@ -882,16 +1021,27 @@ void DinoGame::DrawHUD(TerminalCanvas& canvas) {
     canvas.DrawRect(0, 0, canvas_w_, canvas_h_, is_night_mode_ ? Pixel{30, 45, 60} : colors::DarkGray);
 
     // 标题与动态操作指南
-    canvas.DrawText(2, 2, TrPick("RETRO DINO // CHROME RUNNER", "复古小恐龙 // 无尽沙漠跑酷"), colors::CyberCyan);
+    std::string title = challenge_cfg_.IsDaily()
+        ? (std::string(TrPick("DAILY DINO // SEED ", "每日小恐龙 // 种子 ")) + challenge_cfg_.seed_key)
+        : std::string(TrPick("RETRO DINO // CHROME RUNNER", "复古小恐龙 // 无尽沙漠跑酷"));
+    canvas.DrawText(2, 2, TruncateUtf8Cols(title, std::max(20, canvas_w_ - 28)),
+                    challenge_cfg_.IsDaily() ? colors::CoinGold : colors::CyberCyan);
     std::string ctrl = "[" + kb.GetKeyLabel(ActionId::ActionPrimary) + "] " + TrPick("JUMP", "跳跃") +
                        " | [" + kb.GetKeyLabel(ActionId::MoveDown) + "] " + TrPick("DUCK", "下蹲") +
-                       " | [" + kb.GetKeyLabel(ActionId::OpenManual) + "] " + TrPick("HELP", "说明书") +
-                       " | [Q] " + TrPick("EXIT", "退出");
+                       " | [" + kb.GetKeyLabel(ActionId::ToggleGhost) + "] " + TrPick("GHOST", "幽灵") +
+                       " | [" + kb.GetKeyLabel(ActionId::OpenManual) + "] " + TrPick("HELP", "说明书");
     canvas.DrawText(2, 4, TruncateUtf8Cols(ctrl, std::max(20, canvas_w_ - 28)), colors::LightGray);
 
-    // 提速闪烁提示
+    // 提速闪烁提示 或 实时幽灵配速条
     if (speed_up_popup_timer_ > 0.0f) {
         canvas.DrawText(2, 6, TrPick(">> SPEED BOOST! +1 COIN <<", ">> 速度提升！金币 +1 <<"), colors::CoinGold);
+    } else if (ghost_visible_ && ghost_player_.HasReplay()) {
+        GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
+        int diff = score_ - gs.score;
+        std::string sign = (diff >= 0) ? "+" : "";
+        std::string pace = "VS [" + TruncateUtf8Cols(ghost_player_.GetReplay().player_name, 12) + "]: " +
+                           sign + std::to_string(diff);
+        canvas.DrawText(2, 6, pace, diff >= 0 ? colors::RetroGreen : colors::AmberYellow);
     }
 
     // 右侧得分面板

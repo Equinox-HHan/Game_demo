@@ -4,6 +4,7 @@
 #include "engine/I18n.h"
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
+#include "engine/GhostReplay.h"
 #include "ui/SettingsOverlay.h"
 #include "ui/ManualOverlay.h"
 #include "ui/BossScreen.h"
@@ -25,6 +26,7 @@
 #include <string>
 #include <algorithm>
 #include <memory>
+#include <filesystem>
 
 using namespace retro;
 
@@ -303,8 +305,8 @@ void RunOverlaysSelfTest() {
         std::cerr << "[FAIL] SettingsOverlay CRT scanlines toggle failed!" << std::endl;
         std::exit(1);
     }
-    // 选中 ActionPrimary 行 (index = 4 + 4 = 8) 并改绑为 KeyJ
-    settings.SelectRow(4 + static_cast<int>(ActionId::ActionPrimary));
+    // 选中 ActionPrimary 行 并改绑为 KeyJ
+    settings.SelectRow(SettingsOverlay::kPrefRowCount + static_cast<int>(ActionId::ActionPrimary));
     settings.HandleInput(KeyCode::Enter, canvas);
     if (!settings.IsCapturingKey()) {
         std::cerr << "[FAIL] SettingsOverlay did not enter key capture mode!" << std::endl;
@@ -1132,12 +1134,63 @@ void LoadUserPreferences(LocalDatabase& db, TerminalCanvas& canvas) {
 }
 
 // 内部可复用的 60 FPS 游戏会话循环 (供单游戏直达与 ASCII 大厅无缝共享)
+// v1.1.0: 统一为小游戏配置每日挑战种子与幽灵回放（在 Init 之前调用）
+void ConfigureGameChallengeAndGhost(IGame& game,
+                                    const ChallengeConfig* challenge_cfg,
+                                    const GhostReplay* external_ghost,
+                                    LocalDatabase& db) {
+    ChallengeConfig effective = challenge_cfg ? *challenge_cfg : ChallengeConfig{};
+    GhostReplay loaded_ghost;
+    const GhostReplay* ghost_ptr = nullptr;
+
+    if (external_ghost && external_ghost->IsValid()) {
+        if (effective.seed_key.empty() && !external_ghost->seed_key.empty() && external_ghost->seed_key != "free") {
+            effective.mode = RunMode::Daily;
+            effective.seed_key = external_ghost->seed_key;
+            effective.seed_value = external_ghost->seed_value != 0
+                ? external_ghost->seed_value
+                : DeriveChallengeSeed(game.GetGameId(), external_ghost->seed_key);
+        }
+        effective.ghost_enabled = true;
+        effective.is_external_ghost = true;
+        ghost_ptr = external_ghost;
+    } else if (effective.IsDaily()) {
+        if (effective.seed_key.empty()) {
+            effective.seed_key = GetTodaySeedKey();
+        }
+        if (effective.seed_value == 0) {
+            effective.seed_value = DeriveChallengeSeed(game.GetGameId(), effective.seed_key);
+        }
+        effective.ghost_enabled = true;
+        effective.is_external_ghost = false;
+        if (db.IsOpen() && db.LoadGhostReplay("daily:" + effective.seed_key, game.GetGameId(), loaded_ghost)) {
+            ghost_ptr = &loaded_ghost;
+        }
+    } else {
+        bool free_ghost_on = db.IsOpen() && db.IsFreeModeGhostEnabled();
+        effective.ghost_enabled = free_ghost_on;
+        effective.is_external_ghost = false;
+        if (free_ghost_on && db.LoadGhostReplay("pb", game.GetGameId(), loaded_ghost)) {
+            ghost_ptr = &loaded_ghost;
+        }
+    }
+
+    game.ConfigureChallenge(effective);
+    game.SetGhostReplay(ghost_ptr);
+}
+
+// 共享终端与画布会话的小游戏主循环 (供独立 CLI 与 ASCII 大厅共用)
 void RunGameSession(std::unique_ptr<IGame> game,
                     TerminalDriver& driver,
                     TerminalCanvas& canvas,
                     int custom_w = 0,
-                    int custom_h = 0) {
+                    int custom_h = 0,
+                    const ChallengeConfig* challenge_cfg = nullptr,
+                    const GhostReplay* external_ghost = nullptr,
+                    std::string* out_exported_path = nullptr) {
     if (!game) return;
+
+    ConfigureGameChallengeAndGhost(*game, challenge_cfg, external_ghost, LocalDatabase::Instance());
 
     driver.ClearScreen();
     canvas.ForceRedraw();
@@ -1156,7 +1209,7 @@ void RunGameSession(std::unique_ptr<IGame> game,
         auto frame_start = std::chrono::steady_clock::now();
         std::chrono::duration<float> delta = frame_start - last_frame_time;
         last_frame_time = frame_start;
-        float dt = delta.count();
+        float dt = std::min(delta.count(), 0.05f);
 
         // 1. 动态自适应：每 10 帧检测一次终端尺寸
         frame_counter++;
@@ -1270,10 +1323,18 @@ void RunGameSession(std::unique_ptr<IGame> game,
             std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
         }
     }
+
+    if (out_exported_path) {
+        *out_exported_path = game->GetLastExportedPath();
+    }
 }
 
 // 统一小游戏 60 FPS 独立宿主驱动器
-void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0) {
+void RunGameHost(std::unique_ptr<IGame> game,
+                 int custom_w = 0,
+                 int custom_h = 0,
+                 const ChallengeConfig* challenge_cfg = nullptr,
+                 const GhostReplay* external_ghost = nullptr) {
     if (!game) return;
     std::string game_id = game->GetGameId();
 
@@ -1298,7 +1359,9 @@ void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0
     TerminalCanvas canvas(canvas_w, canvas_h);
     LoadUserPreferences(db, canvas);
 
-    RunGameSession(std::move(game), driver, canvas, custom_w, custom_h);
+    std::string last_exported_path;
+    RunGameSession(std::move(game), driver, canvas, custom_w, custom_h,
+                   challenge_cfg, external_ghost, &last_exported_path);
 
     RetroAudio::Instance().Shutdown();
     cloud.WaitForIdle(300);
@@ -1307,7 +1370,11 @@ void RunGameHost(std::unique_ptr<IGame> game, int custom_w = 0, int custom_h = 0
     driver.Restore();
     std::cout << "\n[Retro Arcade] Exited " << game_id
               << " cleanly. Screen restored. [Cloud: " << cloud.GetStateLabel()
-              << ", Pending: " << db.GetPendingSyncCount() << "]\n" << std::endl;
+              << ", Pending: " << db.GetPendingSyncCount() << "]\n";
+    if (!last_exported_path.empty()) {
+        std::cout << "[Retro Arcade] Exported Ghost (.rghost): " << last_exported_path << "\n";
+    }
+    std::cout << std::endl;
 }
 
 // Day 7: 极客复古交互式 ASCII 艺术大厅宿主循环
@@ -1348,12 +1415,13 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
     auto last_frame_time = std::chrono::steady_clock::now();
     int frame_counter = 0;
     bool running = true;
+    std::string last_lobby_exported_path;
 
     while (running) {
         auto frame_start = std::chrono::steady_clock::now();
         std::chrono::duration<float> delta = frame_start - last_frame_time;
         last_frame_time = frame_start;
-        float dt = delta.count();
+        float dt = std::min(delta.count(), 0.05f);
 
         // 动态自适应终端尺寸
         frame_counter++;
@@ -1432,7 +1500,19 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
                 default: break;
             }
             if (selected_game) {
-                RunGameSession(std::move(selected_game), driver, canvas, custom_w, custom_h);
+                ChallengeConfig lobby_cfg;
+                if (lobby.IsDailyMode()) {
+                    lobby_cfg.mode = RunMode::Daily;
+                    lobby_cfg.seed_key = lobby.GetTodaySeed();
+                    lobby_cfg.seed_value = DeriveChallengeSeed(selected_game->GetGameId(), lobby_cfg.seed_key);
+                    lobby_cfg.ghost_enabled = true;
+                }
+                std::string exported_path;
+                RunGameSession(std::move(selected_game), driver, canvas, custom_w, custom_h,
+                               &lobby_cfg, nullptr, &exported_path);
+                if (!exported_path.empty()) {
+                    last_lobby_exported_path = exported_path;
+                }
                 // 从游戏返回大厅：同步最新调色盘、战绩与尺寸，零闪烁平滑接管
                 lobby.SetPalette(canvas.GetPalette(), false);
                 lobby.OnResize(canvas.GetWidth(), canvas.GetHeight());
@@ -1476,7 +1556,11 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
               << PaletteDisplayName(lobby.GetPalette())
               << ", Lang: " << I18n::Instance().GetPreferenceAsciiName()
               << ", Cloud: " << cloud.GetStateLabel()
-              << ", Pending: " << db.GetPendingSyncCount() << "]\n" << std::endl;
+              << ", Pending: " << db.GetPendingSyncCount() << "]\n";
+    if (!last_lobby_exported_path.empty()) {
+        std::cout << "[Retro Arcade] Last Exported Ghost (.rghost): " << last_lobby_exported_path << "\n";
+    }
+    std::cout << std::endl;
 }
 
 // Day 1 弹球 Foundation Demo
@@ -2088,6 +2172,8 @@ int RunConfigCommand(int argc, char* argv[]) {
         std::cout << "  Nickname       : " << db.GetNickname() << "\n";
         std::cout << "  Language       : " << I18n::Instance().GetPreferenceAsciiName() << "\n";
         std::cout << "  Color Theme    : " << PaletteDisplayName(theme) << " (" << PaletteToString(theme) << ")\n";
+        std::cout << "  Free PB Ghost  : " << (db.IsFreeModeGhostEnabled() ? "ON" : "OFF") << "\n";
+        std::cout << "  Ghost Dir      : " << db.GetGhostExportDirectory() << "\n";
         std::cout << "  Cloud Endpoint : " << (ep.empty() ? "(not configured)" : ep) << "\n";
         std::cout << "  Cloud API Key  : " << (key.empty() ? "(none)" : "***configured***") << "\n";
         std::cout << "  Pending Sync   : " << db.GetPendingSyncCount() << " record(s)\n";
@@ -2107,10 +2193,585 @@ int RunConfigCommand(int argc, char* argv[]) {
     return 0;
 }
 
+// v1.1.0: 工厂与 CLI 工具函数
+std::unique_ptr<IGame> CreateGameById(const std::string& id) {
+    if (id == "dino") return std::make_unique<DinoGame>();
+    if (id == "snake") return std::make_unique<SnakeGame>();
+    if (id == "tetris") return std::make_unique<TetrisGame>();
+    if (id == "mario") return std::make_unique<MarioGame>();
+    return nullptr;
+}
+
+int RunGhostCommand(int argc, char* argv[]) {
+    if (argc < 4 || std::string(argv[2]) != "info") {
+        std::cout << "Usage:\n"
+                  << "  retro ghost info <path-to-file.rghost>\n";
+        return 1;
+    }
+
+    std::string path = argv[3];
+    GhostReplay replay;
+    std::string err;
+    if (!GhostReplay::LoadFromFile(path, replay, &err)) {
+        std::cerr << "[Ghost] Invalid .rghost file: " << err << "\n";
+        return 1;
+    }
+
+    uintmax_t file_size = 0;
+    try {
+        file_size = std::filesystem::file_size(path);
+    } catch (...) {}
+
+    std::cout << "\n=======================================================\n";
+    std::cout << "  RETRO ARCADE GHOST REPLAY (.rghost v" << static_cast<int>(replay.format_version) << ")\n";
+    std::cout << "=======================================================\n";
+    std::cout << "  File        : " << path << " (" << file_size << " bytes)\n";
+    std::cout << "  Game        : " << replay.game_id << "\n";
+    std::cout << "  Seed Key    : " << replay.seed_key << " (hash=" << replay.seed_value << ")\n";
+    std::cout << "  Player      : " << replay.player_name << "\n";
+    std::cout << "  Final Score : " << replay.final_score << "\n";
+    std::cout << "  Duration    : " << FormatDurationMs(replay.duration_ms) << " (" << replay.duration_ms << " ms)\n";
+    if (replay.game_id == "mario") {
+        std::cout << "  Stage Clear : " << (replay.cleared ? "YES" : "NO") << "\n";
+    }
+    std::cout << "  Samples     : " << replay.samples.size() << " (~15Hz trajectory)\n";
+    std::cout << "  Integrity   : CRC32 OK\n";
+    std::cout << "=======================================================\n\n";
+    return 0;
+}
+
+int RunDirectGameCli(const std::string& game_id,
+                     bool force_daily,
+                     int argc,
+                     char* argv[],
+                     int arg_start,
+                     int custom_w,
+                     int custom_h) {
+    auto game = CreateGameById(game_id);
+    if (!game) {
+        std::cerr << "[Retro Arcade] Unknown game: " << game_id
+                  << " (supported: dino, snake, tetris, mario)\n";
+        return 1;
+    }
+
+    std::string custom_seed;
+    std::string ghost_path;
+    for (int i = arg_start; i < argc; ++i) {
+        std::string opt = argv[i];
+        if (opt == "--seed" && i + 1 < argc) {
+            std::string val = argv[++i];
+            if (val.empty() || val.rfind("--", 0) == 0) {
+                std::cerr << "[Retro Arcade] Invalid --seed value.\n";
+                return 1;
+            }
+            custom_seed = val;
+        } else if (opt == "--ghost" && i + 1 < argc) {
+            std::string val = argv[++i];
+            if (val.empty() || val.rfind("--", 0) == 0) {
+                std::cerr << "[Retro Arcade] Invalid --ghost path.\n";
+                return 1;
+            }
+            ghost_path = val;
+        } else {
+            std::cerr << "[Retro Arcade] Unknown or incomplete option: " << opt << "\n";
+            return 1;
+        }
+    }
+
+    GhostReplay ext_ghost;
+    const GhostReplay* ext_ptr = nullptr;
+    if (!ghost_path.empty()) {
+        std::string err;
+        if (!GhostReplay::LoadFromFile(ghost_path, ext_ghost, &err)) {
+            std::cerr << "[Retro Arcade] Failed to load ghost '" << ghost_path << "': " << err << "\n";
+            return 1;
+        }
+        if (ext_ghost.game_id != game_id) {
+            std::cerr << "[Retro Arcade] Ghost game mismatch: file is for '" << ext_ghost.game_id
+                      << "', but you launched '" << game_id << "'.\n";
+            return 1;
+        }
+        ext_ptr = &ext_ghost;
+    }
+
+    // 种子优先级: 显式 --seed > 好友 .rghost 内嵌非 free 种子 > daily 模式当日日期
+    ChallengeConfig cfg;
+    if (!custom_seed.empty()) {
+        cfg.mode = RunMode::Daily;
+        cfg.seed_key = custom_seed;
+        cfg.seed_value = DeriveChallengeSeed(game_id, cfg.seed_key);
+        cfg.ghost_enabled = true;
+    } else if (ext_ptr && !ext_ptr->seed_key.empty() && ext_ptr->seed_key != "free") {
+        cfg.mode = RunMode::Daily;
+        cfg.seed_key = ext_ptr->seed_key;
+        cfg.seed_value = ext_ptr->seed_value != 0
+            ? ext_ptr->seed_value
+            : DeriveChallengeSeed(game_id, ext_ptr->seed_key);
+        cfg.ghost_enabled = true;
+    } else if (force_daily) {
+        cfg.mode = RunMode::Daily;
+        cfg.seed_key = GetTodaySeedKey();
+        cfg.seed_value = DeriveChallengeSeed(game_id, cfg.seed_key);
+        cfg.ghost_enabled = true;
+    }
+
+    RunGameHost(std::move(game), custom_w, custom_h, &cfg, ext_ptr);
+    return 0;
+}
+
+// v1.1.0 自动化自测套件 1: GhostReplay 种子派生、15Hz 录制、插值与 CRC32 校验
+void RunGhostCoreSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.1.0] Running GhostReplay Core & RGH1 Codec Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    uint32_t s1 = DeriveChallengeSeed("tetris", "2026-12-16");
+    uint32_t s2 = DeriveChallengeSeed("tetris", "2026-12-16");
+    uint32_t s3 = DeriveChallengeSeed("dino", "2026-12-16");
+    if (s1 == 0 || s1 != s2 || s1 == s3) {
+        std::cerr << "[FAIL] DeriveChallengeSeed determinism or uniqueness check failed!" << std::endl;
+        std::exit(1);
+    }
+
+    GhostRecorder rec;
+    rec.Begin("mario", "2026-12-16", s1, "Alice");
+    for (int f = 0; f <= 180; ++f) {
+        uint32_t t_ms = static_cast<uint32_t>((f * 1000) / 60);
+        float x = 24.0f + static_cast<float>(f) * 1.5f;
+        float y = 65.0f - static_cast<float>(f % 10);
+        rec.RecordSample(t_ms, x, y, f * 10, static_cast<uint8_t>(f % 3), 1);
+    }
+    GhostReplay finished = rec.Finish(3000, 294.0f, 65.0f, 1800, 0, 1, true);
+    if (!finished.IsValid() || finished.samples.size() < 40 || finished.samples.size() > 55) {
+        std::cerr << "[FAIL] Unexpected 15Hz sample count: " << finished.samples.size() << std::endl;
+        std::exit(1);
+    }
+
+    // 序列化与反序列化验证
+    std::vector<uint8_t> blob = finished.Serialize();
+    GhostReplay parsed;
+    std::string err;
+    if (!GhostReplay::Deserialize(blob, parsed, &err)) {
+        std::cerr << "[FAIL] GhostReplay Deserialize failed: " << err << std::endl;
+        std::exit(1);
+    }
+    if (parsed.game_id != "mario" || parsed.seed_key != "2026-12-16" ||
+        parsed.player_name != "Alice" || parsed.final_score != 1800 ||
+        !parsed.cleared || parsed.samples.size() != finished.samples.size()) {
+        std::cerr << "[FAIL] GhostReplay round-trip metadata mismatch!" << std::endl;
+        std::exit(1);
+    }
+
+    // 插值精度验证
+    GhostPlayer player;
+    player.Load(&parsed);
+    GhostSample mid = player.SampleAt(1500);
+    if (std::abs(mid.x - 159.0f) > 2.5f || std::abs(mid.score - 900) > 25) {
+        std::cerr << "[FAIL] GhostPlayer interpolation drift: x=" << mid.x << " score=" << mid.score << std::endl;
+        std::exit(1);
+    }
+
+    // CRC32 单比特篡改与截断拒收验证
+    std::vector<uint8_t> tampered = blob;
+    tampered[tampered.size() / 2] ^= 0x01u;
+    GhostReplay bad;
+    if (GhostReplay::Deserialize(tampered, bad, &err)) {
+        std::cerr << "[FAIL] Tampered .rghost unexpectedly passed CRC32!" << std::endl;
+        std::exit(1);
+    }
+    if (GhostReplay::Deserialize(blob.data(), blob.size() - 5, bad, &err)) {
+        std::cerr << "[FAIL] Truncated .rghost unexpectedly passed validation!" << std::endl;
+        std::exit(1);
+    }
+
+    // 文件落盘回读验证
+    std::string tmp_file = "test_ghost_core.rghost";
+    std::remove(tmp_file.c_str());
+    if (!finished.SaveToFile(tmp_file, &err) || !GhostReplay::LoadFromFile(tmp_file, parsed, &err)) {
+        std::cerr << "[FAIL] GhostReplay SaveToFile/LoadFromFile failed: " << err << std::endl;
+        std::exit(1);
+    }
+    std::remove(tmp_file.c_str());
+
+    // 安全清洗验证: 构造含 ANSI 转义序列与极端分数的合法 CRC32 幽灵包，确保脱敏且插值无溢出
+    GhostReplay crafted = finished;
+    crafted.seed_key = "\x1b]0;evil\x07seed";
+    crafted.player_name = "\x1b[31m极客玩家姓名超长测试ABCDEF";
+    crafted.samples.front().score = INT32_MIN + 10;
+    crafted.samples.back().score = INT32_MAX - 10;
+    GhostReplay cleaned;
+    if (!GhostReplay::Deserialize(crafted.Serialize(), cleaned, &err)) {
+        std::cerr << "[FAIL] Crafted safe-deserialization failed: " << err << std::endl;
+        std::exit(1);
+    }
+    if (cleaned.seed_key.find('\x1b') != std::string::npos ||
+        cleaned.player_name.find('\x1b') != std::string::npos) {
+        std::cerr << "[FAIL] Control escape bytes leaked past Deserialize sanitization!" << std::endl;
+        std::exit(1);
+    }
+    GhostPlayer extreme_player;
+    extreme_player.Load(&cleaned);
+    GhostSample emid = extreme_player.SampleAt(1500);
+    (void)emid;
+
+    // UTF-8 按列安全折行验证（绝不劈开中文多字节字符）
+    auto wrapped = WrapUtf8ByCols("C:\\Users\\极客玩家\\AppData\\Local\\RetroArcade\\ghosts\\mario_2026.rghost", 30, 2);
+    if (wrapped.size() != 2 || DisplayWidthUtf8(wrapped[0]) > 30 || DisplayWidthUtf8(wrapped[1]) > 30) {
+        std::cerr << "[FAIL] WrapUtf8ByCols violated display column bounds!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Seed hash, 15Hz recorder (" << finished.samples.size()
+              << " samples), interpolation, RGH1 round-trip, CRC32 & ANSI/UTF-8 guards verified" << std::endl;
+}
+
+// v1.1.0 自动化自测套件 2: LocalDatabase 每日记录、PB 比较与幽灵 BLOB 持久化
+void RunGhostStorageSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.1.0] Running Ghost Storage & PB Rules Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_ghost_storage.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_ghost_storage.db")) {
+        std::cerr << "[FAIL] Failed to open test_ghost_storage.db!" << std::endl;
+        std::exit(1);
+    }
+
+    if (db.IsFreeModeGhostEnabled()) {
+        std::cerr << "[FAIL] Free-Mode PB Ghost should default to OFF!" << std::endl;
+        std::exit(1);
+    }
+    db.SetFreeModeGhostEnabled(true);
+    if (!db.IsFreeModeGhostEnabled()) {
+        std::cerr << "[FAIL] SetFreeModeGhostEnabled(true) failed!" << std::endl;
+        std::exit(1);
+    }
+
+    // Mario PB 规则: 38s 通关 (12000分) 优于 45s 通关 (15000分), 且任意通关优于未通关
+    bool is_best = false;
+    db.SaveDailyRecord("2026-12-16", "mario", 15000, 45000, true, &is_best);
+    if (!is_best) {
+        std::cerr << "[FAIL] First Mario daily record should be new best!" << std::endl;
+        std::exit(1);
+    }
+    db.SaveDailyRecord("2026-12-16", "mario", 12000, 38000, true, &is_best);
+    if (!is_best) {
+        std::cerr << "[FAIL] Faster Mario clear (38s) should beat 45s clear!" << std::endl;
+        std::exit(1);
+    }
+    db.SaveDailyRecord("2026-12-16", "mario", 20000, 30000, false, &is_best);
+    if (is_best) {
+        std::cerr << "[FAIL] Uncleared Mario run should not beat cleared PB!" << std::endl;
+        std::exit(1);
+    }
+    DailyRecord mrec = db.GetDailyRecord("2026-12-16", "mario");
+    if (!mrec.has_record || !mrec.cleared || mrec.best_time_ms != 38000 || mrec.play_count != 3) {
+        std::cerr << "[FAIL] Mario DailyRecord state mismatch!" << std::endl;
+        std::exit(1);
+    }
+
+    // Ghost BLOB 存储与优胜覆盖
+    GhostRecorder r1;
+    r1.Begin("tetris", "2026-12-16", 12345, "P1");
+    r1.RecordSample(0, 0, 0, 0, 0, 1, true);
+    GhostReplay g1 = r1.Finish(2000, 4, 10, 1200, 4, 1, false);
+    bool replaced = false;
+    db.SaveGhostReplayIfBest("daily:2026-12-16", g1, &replaced);
+    if (!replaced) {
+        std::cerr << "[FAIL] First ghost save should replace!" << std::endl;
+        std::exit(1);
+    }
+    GhostReplay g_worse = g1;
+    g_worse.final_score = 800;
+    db.SaveGhostReplayIfBest("daily:2026-12-16", g_worse, &replaced);
+    if (replaced) {
+        std::cerr << "[FAIL] Worse ghost score should not overwrite PB ghost!" << std::endl;
+        std::exit(1);
+    }
+    GhostReplay loaded;
+    if (!db.LoadGhostReplay("daily:2026-12-16", "tetris", loaded) || loaded.final_score != 1200) {
+        std::cerr << "[FAIL] LoadGhostReplay returned wrong data!" << std::endl;
+        std::exit(1);
+    }
+
+    db.Close();
+    std::remove("test_ghost_storage.db");
+    std::cout << "[PASS] Additive daily_records & ghost_replays tables, Mario/score PB rules & config verified" << std::endl;
+}
+
+// v1.1.0 自动化自测套件 3: 四款游戏跨视口每日确定性与幽灵渲染/导出闭环
+void RunDailyDeterminismAndGhostGamesSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.1.0] Running Daily Determinism & Ghost Race Games Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_daily_games.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    db.Open("test_daily_games.db");
+
+    // 1. Tetris 跨视口 (120x80 vs 80x50) 7-Bag 同种一致性
+    ChallengeConfig tcfg{RunMode::Daily, "2026-12-16", DeriveChallengeSeed("tetris", "2026-12-16"), true, false};
+    TetrisGame t1, t2;
+    t1.ConfigureChallenge(tcfg);
+    t2.ConfigureChallenge(tcfg);
+    t1.Init(120, 80);
+    t2.Init(80, 50);
+    if (t1.GetCurrentPieceType() != t2.GetCurrentPieceType() || t1.GetNextQueue() != t2.GetNextQueue()) {
+        std::cerr << "[FAIL] Tetris Daily 7-Bag mismatch across viewports!" << std::endl;
+        std::exit(1);
+    }
+
+    // 2. Snake 跨视口 (120x80 vs 80x50) 锁定 36x18 竞技网格与苹果坐标一致性
+    ChallengeConfig scfg{RunMode::Daily, "2026-12-16", DeriveChallengeSeed("snake", "2026-12-16"), true, false};
+    SnakeGame s1, s2;
+    s1.ConfigureChallenge(scfg);
+    s2.ConfigureChallenge(scfg);
+    s1.Init(120, 80);
+    s2.Init(80, 50);
+    if (s1.GetGridW() != 36 || s1.GetGridH() != 18 ||
+        s2.GetGridW() != 36 || s2.GetGridH() != 18 ||
+        !(s1.GetFoodPos() == s2.GetFoodPos())) {
+        std::cerr << "[FAIL] Snake Daily grid lock or food seed mismatch across viewports!" << std::endl;
+        std::exit(1);
+    }
+
+    // 2.5 Tetris & Snake 幽灵配速 HUD 在 120x80 与 80x50 下均可见验证
+    auto canvasContainsText = [](const TerminalCanvas& c, const std::string& needle) -> bool {
+        for (int r = 0; r < c.GetTerminalRows(); ++r) {
+            std::string row_str;
+            for (int col = 0; col < c.GetTerminalCols(); ++col) {
+                TextGlyph g = c.GetTextGlyph(col, r);
+                if (g.HasText() && !g.is_continuation) {
+                    row_str += g.utf8;
+                } else if (!g.is_continuation) {
+                    row_str += ' ';
+                }
+            }
+            if (row_str.find(needle) != std::string::npos) return true;
+        }
+        return false;
+    };
+
+    GhostRecorder pace_rec;
+    pace_rec.Begin("tetris", "2026-12-16", tcfg.seed_value, "Alice");
+    pace_rec.RecordSample(0, 0, 0, 0, 0, 1, true);
+    GhostReplay t_ghost = pace_rec.Finish(3000, 4, 10, 600, 2, 1, false);
+    t1.SetGhostReplay(&t_ghost);
+    t2.SetGhostReplay(&t_ghost);
+    TerminalCanvas c120(120, 80);
+    TerminalCanvas c80(80, 50);
+    t1.Render(c120);
+    t2.Render(c80);
+    if (!canvasContainsText(c120, "VS [Alice]") || !canvasContainsText(c80, "VS [Alice]")) {
+        std::cerr << "[FAIL] Tetris Ghost Pace HUD not visible on 120x80 or 80x50!" << std::endl;
+        std::exit(1);
+    }
+
+    GhostRecorder s_pace_rec;
+    s_pace_rec.Begin("snake", "2026-12-16", scfg.seed_value, "Bob");
+    s_pace_rec.RecordSample(0, 10, 10, 0, 4, 0, true);
+    GhostReplay s_ghost = s_pace_rec.Finish(3000, 15, 10, 300, 7, 0, false);
+    s1.SetGhostReplay(&s_ghost);
+    s1.Render(c120);
+    if (!canvasContainsText(c120, "VS [Bob]")) {
+        std::cerr << "[FAIL] Snake Ghost Pace HUD not visible!" << std::endl;
+        std::exit(1);
+    }
+
+    // 3. Dino 跨视口 (120x80 vs 80x50) 长时 400 帧（覆盖云朵回绕）障碍物一致性 + 固定 dino_x_ + 幽灵导出
+    ChallengeConfig dcfg{RunMode::Daily, "2026-12-16", DeriveChallengeSeed("dino", "2026-12-16"), true, false};
+    DinoGame d1, d2;
+    d1.ConfigureChallenge(dcfg);
+    d2.ConfigureChallenge(dcfg);
+    d1.Init(120, 80);
+    d2.Init(80, 50);
+    if (std::abs(d1.GetDinoX() - 12.0f) > 0.01f || std::abs(d2.GetDinoX() - 12.0f) > 0.01f) {
+        std::cerr << "[FAIL] Dino Daily mode did not lock dino_x_ to 12.0f!" << std::endl;
+        std::exit(1);
+    }
+    for (int f = 0; f < 400; ++f) {
+        // 自动起跳越障，确保跑到 400 帧覆盖多次云朵回绕
+        if (!d1.GetObstacles().empty() && d1.GetObstacles()[0].x < d1.GetDinoX() + 18.0f && d1.GetDinoY() <= 0.1f) {
+            d1.SimulateJump();
+            d2.SimulateJump();
+        }
+        d1.Update(1.0f / 60.0f);
+        d2.Update(1.0f / 60.0f);
+    }
+    if (d1.IsGameOver() != d2.IsGameOver() ||
+        d1.GetObstacles().size() != d2.GetObstacles().size() ||
+        (!d1.GetObstacles().empty() && d1.GetObstacles()[0].type != d2.GetObstacles()[0].type)) {
+        std::cerr << "[FAIL] Dino 400-frame Daily determinism diverged across viewports!" << std::endl;
+        std::exit(1);
+    }
+
+    // 触发 Dino 碰撞并测试导出 .rghost（应落在当前测试目录 ghosts/ 而非用户真实 AppData）
+    d1.Reset();
+    d1.ForceClearObstacles();
+    d1.ForceSpawnObstacle(ObstacleType::CactusSingle, d1.GetDinoX() + 3.0f);
+    d1.Update(0.016f);
+    if (!d1.IsGameOver() || !d1.HasExportableGhost()) {
+        std::cerr << "[FAIL] Dino GameOver did not produce exportable ghost!" << std::endl;
+        std::exit(1);
+    }
+    std::string dino_ghost_path;
+    if (!d1.ExportLastGhost(dino_ghost_path)) {
+        std::cerr << "[FAIL] Dino ExportLastGhost failed!" << std::endl;
+        std::exit(1);
+    }
+    GhostReplay loaded_dino;
+    if (!GhostReplay::LoadFromFile(dino_ghost_path, loaded_dino) || loaded_dino.game_id != "dino") {
+        std::cerr << "[FAIL] Exported Dino .rghost failed to reload!" << std::endl;
+        std::exit(1);
+    }
+    std::remove(dino_ghost_path.c_str());
+
+    // 4. Mario 幽灵残影渲染、ToggleGhost (V) 切换、通关即时封存与阵亡即时封存验证
+    ChallengeConfig mcfg{RunMode::Daily, "2026-12-16", DeriveChallengeSeed("mario", "2026-12-16"), true, true};
+    GhostRecorder mrec;
+    mrec.Begin("mario", "2026-12-16", mcfg.seed_value, "Friend");
+    mrec.RecordSample(0, 24.0f, 65.0f, 0, 0, 1, true);
+    GhostReplay friend_mario = mrec.Finish(1000, 80.0f, 65.0f, 500, 1, 1, false);
+
+    MarioGame mario;
+    ConfigureGameChallengeAndGhost(mario, nullptr, &friend_mario, db);
+    mario.Init(120, 80);
+    TerminalCanvas canvas(120, 80);
+    mario.Update(0.1f);
+    mario.Render(canvas);
+    if (!mario.IsGhostVisible()) {
+        std::cerr << "[FAIL] Mario ghost should be visible when external ghost is loaded!" << std::endl;
+        std::exit(1);
+    }
+    mario.HandleInput(KeyBindings::Instance().GetKey(ActionId::ToggleGhost));
+    if (mario.IsGhostVisible()) {
+        std::cerr << "[FAIL] ToggleGhost hotkey did not hide Mario ghost!" << std::endl;
+        std::exit(1);
+    }
+    mario.ForceTriggerFlagpoleHit();
+    mario.ForceFinishTimeTally();
+    if (!mario.HasExportableGhost() || !mario.GetLastRecordedGhost()->cleared) {
+        std::cerr << "[FAIL] Mario ForceFinishTimeTally did not finalize cleared ghost!" << std::endl;
+        std::exit(1);
+    }
+
+    // 验证 Mario 阵亡瞬间立即封存幽灵（无需等 2 秒坠落，且坐标未坠出屏幕）
+    mario.Reset();
+    mario.Update(0.05f);
+    mario.ForceAddGoomba(mario.GetMarioX() + 1.0f, mario.GetMarioY() + 1.0f, -18.0f);
+    mario.Update(0.016f);
+    if (mario.GetMarioState() != MarioState::Dead || !mario.HasExportableGhost() ||
+        mario.GetLastRecordedGhost()->samples.back().y > 85.0f) {
+        std::cerr << "[FAIL] Mario death did not immediately finalize accurate ghost!" << std::endl;
+        std::exit(1);
+    }
+
+    db.Close();
+    std::remove("test_daily_games.db");
+    try {
+        std::filesystem::path test_ghost_dir = std::filesystem::current_path() / "ghosts";
+        if (std::filesystem::exists(test_ghost_dir) && std::filesystem::is_empty(test_ghost_dir)) {
+            std::filesystem::remove(test_ghost_dir);
+        }
+    } catch (...) {}
+    std::cout << "[PASS] Cross-viewport 400-frame Daily determinism, Tetris/Snake pace HUD, Mario clear/death ghost & .rghost export verified" << std::endl;
+}
+
+// v1.1.0 自动化自测套件 4: 作用域改键防冲突、SettingsOverlay 幽灵开关与 Lobby 每日模式
+void RunDailyLobbyAndSettingsSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.1.0] Running Scoped Keybinds, Free-Ghost Setting & Daily Lobby Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    std::remove("test_daily_lobby.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    db.Open("test_daily_lobby.db");
+
+    KeyBindings& kb = KeyBindings::Instance();
+    kb.ResetToDefaults(true);
+
+    // 验证 MoveRight(D) 与 ToggleDailyMode(D) 跨作用域共存不冲突
+    if (kb.GetKey(ActionId::MoveRight) != KeyCode::KeyD ||
+        kb.GetKey(ActionId::ToggleDailyMode) != KeyCode::KeyD ||
+        kb.GetKey(ActionId::ToggleGhost) != KeyCode::KeyV ||
+        kb.GetKey(ActionId::ExportGhost) != KeyCode::KeyX) {
+        std::cerr << "[FAIL] Default v1.1.0 hotkeys mismatch!" << std::endl;
+        std::exit(1);
+    }
+    // 改绑 ToggleDailyMode -> KeyF 不应影响 MoveRight
+    RebindResult r = kb.Rebind(ActionId::ToggleDailyMode, KeyCode::KeyF, true);
+    if (r.status != RebindStatus::Updated || kb.GetKey(ActionId::MoveRight) != KeyCode::KeyD) {
+        std::cerr << "[FAIL] Scoped rebind of ToggleDailyMode unexpectedly affected MoveRight!" << std::endl;
+        std::exit(1);
+    }
+    // 改绑 ExportGhost -> KeyV 应与同作用域 ToggleGhost 互换
+    RebindResult r2 = kb.Rebind(ActionId::ExportGhost, KeyCode::KeyV, true);
+    if (r2.status != RebindStatus::Swapped || r2.swapped_with != ActionId::ToggleGhost ||
+        kb.GetKey(ActionId::ToggleGhost) != KeyCode::KeyX) {
+        std::cerr << "[FAIL] Same-scope conflict swap between ExportGhost and ToggleGhost failed!" << std::endl;
+        std::exit(1);
+    }
+    kb.ResetToDefaults(true);
+
+    // 全局键改绑到 KeyD 必须同时迁移 MoveRight 与 ToggleDailyMode，绝不留阴影冲突
+    RebindResult r3 = kb.Rebind(ActionId::ToggleTheme, KeyCode::KeyD, true);
+    if (r3.status != RebindStatus::Swapped ||
+        kb.GetKey(ActionId::ToggleTheme) != KeyCode::KeyD ||
+        kb.GetKey(ActionId::MoveRight) != KeyCode::KeyT ||
+        kb.GetKey(ActionId::ToggleDailyMode) != KeyCode::KeyT) {
+        std::cerr << "[FAIL] Global key rebind onto KeyD left conflicting scope shadowed!" << std::endl;
+        std::exit(1);
+    }
+    // Lobby 动作改绑到大厅固定键 KeyL 应被拒收
+    RebindResult r4 = kb.Rebind(ActionId::ToggleDailyMode, KeyCode::KeyL, true);
+    if (r4.status != RebindStatus::ReservedKey) {
+        std::cerr << "[FAIL] ToggleDailyMode should reject fixed Lobby key L!" << std::endl;
+        std::exit(1);
+    }
+    kb.ResetToDefaults(true);
+
+    // 验证 SettingsOverlay 第 4 行 (Free-Mode PB Ghost) 切换与落盘
+    TerminalCanvas canvas(100, 56);
+    SettingsOverlay settings;
+    settings.Open();
+    settings.SelectRow(4);
+    settings.HandleInput(KeyCode::Enter, canvas);
+    if (!db.IsFreeModeGhostEnabled()) {
+        std::cerr << "[FAIL] SettingsOverlay Free-Mode PB Ghost toggle failed!" << std::endl;
+        std::exit(1);
+    }
+    settings.Render(canvas);
+    settings.Close();
+
+    // 验证 AsciiLobby 按 ToggleDailyMode (D) 切换每日模式并双语渲染
+    AsciiLobby lobby;
+    lobby.Init(120, 60);
+    if (lobby.IsDailyMode()) {
+        std::cerr << "[FAIL] AsciiLobby should start in Free mode by default!" << std::endl;
+        std::exit(1);
+    }
+    lobby.HandleInput(KeyCode::KeyD);
+    if (!lobby.IsDailyMode()) {
+        std::cerr << "[FAIL] AsciiLobby ToggleDailyMode did not enable Daily mode!" << std::endl;
+        std::exit(1);
+    }
+    I18n::Instance().SetPreference(LangPreference::Zh, false);
+    lobby.Render(canvas);
+    I18n::Instance().SetPreference(LangPreference::En, false);
+    lobby.Render(canvas);
+
+    db.Close();
+    std::remove("test_daily_lobby.db");
+    std::cout << "[PASS] Scoped KeyBindings (D/V/X), Free-Mode PB Ghost setting & Daily Lobby bilingual render verified" << std::endl;
+}
+
 // CLI 帮助手册
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.0.2\n";
+    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.1.0\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Interactive Lobby & Direct Game Dispatch:\n";
     std::cout << "    retro                 Launch Interactive ASCII Art Lobby\n";
@@ -2119,19 +2780,26 @@ void ShowRetroGuide() {
     std::cout << "    retro tetris          Launch Classic Retro Tetris\n";
     std::cout << "    retro mario           Launch Retro Pixel Mario Platformer\n";
     std::cout << "    retro demo            Launch Day 1 Bouncy Ball Engine Demo\n\n";
+    std::cout << "  Daily Seed Challenge & Ghost Racing (v1.1.0):\n";
+    std::cout << "    retro daily <game> [--seed <word>] [--ghost <file.rghost>]\n";
+    std::cout << "    retro <game> --ghost <file.rghost>   Auto-match ghost's seed & race\n";
+    std::cout << "    retro ghost info <file.rghost>       Inspect .rghost metadata & CRC32\n\n";
     std::cout << "  Cloud Leaderboard & Configuration:\n";
     std::cout << "    retro rank [game]     Show local records & cloud global Top 10\n";
     std::cout << "    retro sync            Force sync offline scores to Cloudflare D1\n";
     std::cout << "    retro config          Configure cloud URL, nickname, theme & lang\n";
     std::cout << "    retro help            Display this command reference\n\n";
     std::cout << "  Automated Verification:\n";
-    std::cout << "    retro --test-all      Run full offline automated suite (v1.0.2 + All)\n";
+    std::cout << "    retro --test-all      Run full offline automated suite (v1.1.0 + All)\n";
     std::cout << "    retro --test-games    Run headless automated tests for all 4 games\n";
     std::cout << "    retro --test-lobby    Run Day 7 ASCII lobby & 4-theme palette tests\n";
     std::cout << "    retro --test-db       Run SQLite3 automated integration tests\n";
     std::cout << "    retro --test-cloud    Run Day 6 cloud sync & offline tests\n";
     std::cout << "    retro --test-render   Run 60 FPS delta rendering benchmark\n\n";
-    std::cout << "  Global In-Game / Lobby Hotkeys (Customizable via [O]):\n";
+    std::cout << "  Global & Ghost Hotkeys (All Customizable via [O]):\n";
+    std::cout << "    [D]       Lobby: Toggle Free Play / Daily Seed Challenge\n";
+    std::cout << "    [V]       In-Game: Show / Hide Trajectory Ghost Overlay\n";
+    std::cout << "    [X]       Settlement: Export .rghost (shows full saved file path)\n";
     std::cout << "    [O / F1]  Open Settings & Custom Keybindings Overlay\n";
     std::cout << "    [H / ?]   Open Dynamic Bilingual Controls Manual\n";
     std::cout << "    [G / F2]  Quick Switch Language (EN / ZH, default: OS locale)\n";
@@ -2157,18 +2825,16 @@ int main(int argc, char* argv[]) {
     if (command == "lobby") {
         RunAsciiLobby(custom_w, custom_h);
         return 0;
-    } else if (command == "dino") {
-        RunGameHost(std::make_unique<DinoGame>(), custom_w, custom_h);
-        return 0;
-    } else if (command == "snake") {
-        RunGameHost(std::make_unique<SnakeGame>(), custom_w, custom_h);
-        return 0;
-    } else if (command == "tetris") {
-        RunGameHost(std::make_unique<TetrisGame>(), custom_w, custom_h);
-        return 0;
-    } else if (command == "mario") {
-        RunGameHost(std::make_unique<MarioGame>(), custom_w, custom_h);
-        return 0;
+    } else if (command == "daily") {
+        if (argc < 3) {
+            std::cerr << "Usage: retro daily <dino|snake|tetris|mario> [--seed <word>] [--ghost <file.rghost>]\n";
+            return 1;
+        }
+        return RunDirectGameCli(argv[2], true, argc, argv, 3, custom_w, custom_h);
+    } else if (command == "ghost") {
+        return RunGhostCommand(argc, argv);
+    } else if (command == "dino" || command == "snake" || command == "tetris" || command == "mario") {
+        return RunDirectGameCli(command, false, argc, argv, 2, custom_w, custom_h);
     } else if (command == "demo") {
         RunInteractiveDemo(custom_w, custom_h, true);
         return 0;
@@ -2185,11 +2851,15 @@ int main(int argc, char* argv[]) {
         RunAudioSelfTest();
         RunKeyBindingsSelfTest();
         RunOverlaysSelfTest();
+        RunGhostCoreSelfTest();
+        RunGhostStorageSelfTest();
+        RunDailyDeterminismAndGhostGamesSelfTest();
+        RunDailyLobbyAndSettingsSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();
         RunCloudSelfTest("");
-        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.0.2 SELF-TEST SUITE PASSED 100%!\n";
+        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.1.0 SELF-TEST SUITE PASSED 100%!\n";
         return 0;
     } else if (command == "--test-games") {
         RunGamesSelfTest();

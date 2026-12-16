@@ -48,10 +48,39 @@ void TetrisGame::CalculateLayout() {
     if (board_oy_ < 4) board_oy_ = 4;
 }
 
+void TetrisGame::ConfigureChallenge(const ChallengeConfig& cfg) {
+    challenge_cfg_ = cfg;
+    ghost_visible_ = cfg.ghost_enabled;
+}
+
+void TetrisGame::SetGhostReplay(const GhostReplay* ghost) {
+    ghost_player_.Load(ghost);
+}
+
+bool TetrisGame::ExportLastGhost(std::string& out_path) {
+    if (!has_last_ghost_) {
+        export_failed_ = true;
+        return false;
+    }
+    bool ok = ExportGhostToDefaultDir(last_recorded_ghost_, out_path);
+    export_failed_ = !ok;
+    if (ok) {
+        exported_ghost_path_ = out_path;
+    }
+    return ok;
+}
+
 void TetrisGame::Reset() {
     grid_.assign(kBoardHeight, std::vector<TetrominoType>(kBoardWidth, TetrominoType::None));
     bag_.clear();
     next_queue_.clear();
+
+    if (challenge_cfg_.IsDaily()) {
+        uint32_t seed = challenge_cfg_.seed_value != 0
+            ? challenge_cfg_.seed_value
+            : DeriveChallengeSeed("tetris", challenge_cfg_.seed_key);
+        rng_.seed(seed);
+    }
 
     InitBag();
     while (next_queue_.size() < 3) {
@@ -85,6 +114,19 @@ void TetrisGame::Reset() {
     is_paused_ = false;
     should_exit_ = false;
     is_new_record_ = false;
+    run_elapsed_sec_ = 0.0f;
+    run_elapsed_ms_ = 0;
+    exported_ghost_path_.clear();
+    export_failed_ = false;
+
+    std::string nick = LocalDatabase::Instance().IsOpen()
+        ? LocalDatabase::Instance().GetNickname()
+        : "RetroGeek";
+    ghost_recorder_.Begin("tetris",
+                          challenge_cfg_.IsDaily() ? challenge_cfg_.seed_key : "free",
+                          challenge_cfg_.seed_value,
+                          nick);
+    ghost_recorder_.RecordSample(0, 0.0f, 0.0f, 0, 0, 1, true);
 
     SpawnPiece();
 }
@@ -145,6 +187,7 @@ void TetrisGame::SpawnPiece(TetrominoType type, bool reset_hold) {
 
     // 出生点碰撞检测 (Game Over 判定)
     if (!IsValidPosition(piece_x_, piece_y_, piece_rot_)) {
+        if (is_game_over_) return;
         is_game_over_ = true;
         RetroAudio::Instance().Play(SfxId::GameOver);
         LocalDatabase& db = LocalDatabase::Instance();
@@ -153,6 +196,24 @@ void TetrisGame::SpawnPiece(TetrominoType type, bool reset_hold) {
             is_new_record_ = true;
         }
         db.SaveScore("tetris", score_, coins_);
+
+        last_recorded_ghost_ = ghost_recorder_.Finish(
+            run_elapsed_ms_,
+            static_cast<float>(piece_x_), static_cast<float>(piece_y_),
+            score_,
+            static_cast<uint8_t>(std::min(lines_cleared_, 255)),
+            static_cast<uint8_t>(std::min(level_, 255)),
+            false);
+        has_last_ghost_ = last_recorded_ghost_.IsValid();
+        PersistCompletedGhostRun(challenge_cfg_, last_recorded_ghost_);
+        if (!challenge_cfg_.is_external_ghost && has_last_ghost_) {
+            if (!ghost_player_.HasReplay() ||
+                IsBetterGhostRun("tetris",
+                                 last_recorded_ghost_.final_score, last_recorded_ghost_.duration_ms, false,
+                                 ghost_player_.GetReplay().final_score, ghost_player_.GetReplay().duration_ms, false)) {
+                ghost_player_.Load(&last_recorded_ghost_);
+            }
+        }
     }
 }
 
@@ -365,9 +426,24 @@ void TetrisGame::HandleInput(KeyCode key) {
     }
 
     if (is_game_over_) {
+        if (kb.Matches(key, ActionId::ExportGhost) && has_last_ghost_) {
+            std::string path;
+            if (ExportLastGhost(path)) {
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else {
+                RetroAudio::Instance().Play(SfxId::BrickBump);
+            }
+            return;
+        }
         if (kb.Matches(key, ActionId::Restart) || key == KeyCode::Enter) {
             Reset();
         }
+        return;
+    }
+
+    if (kb.Matches(key, ActionId::ToggleGhost)) {
+        ghost_visible_ = !ghost_visible_;
+        RetroAudio::Instance().Play(SfxId::MenuMove);
         return;
     }
 
@@ -414,6 +490,16 @@ void TetrisGame::HandleInput(KeyCode key) {
 
 void TetrisGame::Update(float dt) {
     if (is_game_over_ || is_paused_) return;
+
+    dt = std::min(dt, 0.05f);
+    run_elapsed_sec_ += dt;
+    run_elapsed_ms_ = static_cast<uint32_t>(run_elapsed_sec_ * 1000.0f);
+    ghost_recorder_.RecordSample(run_elapsed_ms_,
+                                 static_cast<float>(piece_x_),
+                                 static_cast<float>(piece_y_),
+                                 score_,
+                                 static_cast<uint8_t>(std::min(lines_cleared_, 255)),
+                                 static_cast<uint8_t>(std::min(level_, 255)));
 
     if (tetris_splash_timer_ > 0.0f) {
         tetris_splash_timer_ -= dt;
@@ -627,8 +713,23 @@ void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
         canvas.DrawText(right_x, stats_y + 26, std::string(TrPick("COINS: ", "金币: ")) + std::to_string(coins_), colors::CoinGold);
     }
 
-    // 3. 顶部街机霓虹标题
-    canvas.DrawText(board_ox_ - 2, board_oy_ - 3, TrPick("RETRO TETRIS", "街机俄罗斯方块"), colors::RetroGreen);
+    // 3. 顶部街机霓虹标题（每日模式下显示当日种子）与常驻幽灵配速条（兼容 80x50 与 120x80）
+    std::string hdr = challenge_cfg_.IsDaily()
+        ? (std::string(TrPick("DAILY TETRIS // ", "每日方块 // ")) + challenge_cfg_.seed_key)
+        : std::string(TrPick("RETRO TETRIS", "街机俄罗斯方块"));
+    canvas.DrawText(board_ox_ - 2, std::max(2, board_oy_ - 3), TruncateUtf8Cols(hdr, std::max(16, canvas_w_ - board_ox_)),
+                    challenge_cfg_.IsDaily() ? colors::CoinGold : colors::RetroGreen);
+
+    if (ghost_visible_ && ghost_player_.HasReplay()) {
+        GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
+        int diff = score_ - gs.score;
+        std::string sign = (diff >= 0) ? "+" : "";
+        std::string pace = "VS [" + TruncateUtf8Cols(ghost_player_.GetReplay().player_name, 10) + "]: " +
+                           sign + std::to_string(diff);
+        int pace_x = std::max(2, canvas_w_ - DisplayWidthUtf8(pace) - 2);
+        canvas.DrawText(pace_x, 2, TruncateUtf8Cols(pace, std::max(12, canvas_w_ - pace_x - 1)),
+                        diff >= 0 ? colors::RetroGreen : colors::AmberYellow);
+    }
 
     // 4. TETRIS 4-Line Clear 爆裂特效
     if (tetris_splash_timer_ > 0.0f) {
@@ -657,10 +758,11 @@ void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
 
     // 6. Game Over 结算弹窗
     if (is_game_over_) {
-        int gw = 34;
-        int gh = 14;
-        int gx = board_ox_ + (board_pixel_w - gw) / 2;
-        int gy = board_oy_ + (board_pixel_h - gh) / 2;
+        bool show_path = !exported_ghost_path_.empty() || export_failed_;
+        int gw = std::min(show_path ? 68 : 44, canvas_w_ - 4);
+        int gh = show_path ? 24 : 16;
+        int gx = (canvas_w_ - gw) / 2;
+        int gy = ((canvas_h_ - gh) / 2) & ~1;
         canvas.FillRect(gx, gy, gw, gh, colors::GbDarkest);
         canvas.DrawRect(gx, gy, gw, gh, colors::ClassicRed);
 
@@ -669,8 +771,25 @@ void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
         canvas.DrawText(gx + 3, gy + 5, std::string(TrPick("SCORE: ", "最终得分: ")) + std::to_string(score_), colors::White);
         canvas.DrawText(gx + 3, gy + 8, is_new_record_ ? std::string(Tr(TextId::NewRecord)) : (std::string(TrPick("BEST:  ", "历史最高: ")) + std::to_string(high_score_)),
                         is_new_record_ ? colors::CoinGold : colors::AmberYellow);
-        std::string g4 = "[" + kb.GetKeyLabel(ActionId::Restart) + "] " + TrPick("REPLAY", "重开") + "  [Q] " + TrPick("QUIT", "退出");
-        canvas.DrawText(gx + std::max(1, (gw - DisplayWidthUtf8(g4)) / 2), gy + 11, g4, colors::CyberCyan);
+        std::string g4 = "[" + kb.GetKeyLabel(ActionId::Restart) + "] " + TrPick("REPLAY", "重开") +
+                         " | [" + kb.GetKeyLabel(ActionId::ExportGhost) + "] " + TrPick("EXPORT .rghost", "导出幽灵") +
+                         " | [Q] " + TrPick("QUIT", "退出");
+        canvas.DrawText(gx + std::max(1, (gw - DisplayWidthUtf8(g4)) / 2), gy + 11,
+                        TruncateUtf8Cols(g4, gw - 4), colors::CyberCyan);
+
+        if (!exported_ghost_path_.empty()) {
+            std::string saved_hdr = TrPick("SAVED! Locate file at:", "幽灵已导出！请在此路径查找:");
+            canvas.DrawText(gx + std::max(1, (gw - DisplayWidthUtf8(saved_hdr)) / 2), gy + 14,
+                            TruncateUtf8Cols(saved_hdr, gw - 4), colors::RetroGreen);
+            auto path_lines = WrapUtf8ByCols(exported_ghost_path_, std::max(16, gw - 4), 2);
+            for (size_t li = 0; li < path_lines.size(); ++li) {
+                canvas.DrawText(gx + 2, gy + 16 + static_cast<int>(li) * 2, path_lines[li], colors::CyberCyan);
+            }
+        } else if (export_failed_) {
+            std::string err_msg = Tr(TextId::GhostExportFailed);
+            canvas.DrawText(gx + std::max(1, (gw - DisplayWidthUtf8(err_msg)) / 2), gy + 14,
+                            TruncateUtf8Cols(err_msg, gw - 4), colors::ClassicRed);
+        }
     }
 }
 

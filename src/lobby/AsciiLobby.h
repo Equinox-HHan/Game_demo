@@ -29,6 +29,11 @@ struct CartridgeInfo {
     int play_count = 0;
     int total_coins = 0;
     bool synced = false;
+    int daily_high_score = 0;
+    uint32_t daily_best_time_ms = 0;
+    bool daily_cleared = false;
+    bool has_daily_record = false;
+    bool has_daily_ghost = false;
 };
 
 struct LobbyStar {
@@ -57,6 +62,9 @@ public:
     // 自动化无头自测辅助查询接口
     int GetSelectedIndex() const { return selected_index_; }
     bool IsLeaderboardOpen() const { return show_leaderboard_; }
+    bool IsDailyMode() const { return daily_mode_; }
+    void SetDailyMode(bool enabled);
+    std::string GetTodaySeed() const { return today_seed_key_; }
     std::string GetSelectedGameId() const;
 
 private:
@@ -82,6 +90,8 @@ private:
     PaletteTheme palette_ = PaletteTheme::NES;
     LobbyAction pending_action_ = LobbyAction::None;
     bool show_leaderboard_ = false;
+    bool daily_mode_ = false;
+    std::string today_seed_key_;
 
     std::string player_name_ = "RetroGeek";
     std::string device_short_ = "retro-local";

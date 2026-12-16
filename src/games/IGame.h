@@ -2,6 +2,7 @@
 
 #include "engine/TerminalDriver.h"
 #include "engine/TerminalCanvas.h"
+#include "engine/GhostReplay.h"
 #include <string>
 
 namespace retro {
@@ -49,6 +50,19 @@ public:
 
     // 获取游戏唯一标识符 ("dino", "snake", "tetris", "mario")
     virtual std::string GetGameId() const = 0;
+
+    // v1.1.0: 每日同种挑战与轨迹幽灵可选生命周期钩子（默认空实现，完全向后兼容）
+    virtual void ConfigureChallenge(const ChallengeConfig& cfg) { (void)cfg; }
+    virtual void SetGhostReplay(const GhostReplay* ghost) { (void)ghost; }
+    virtual const GhostReplay* GetLastRecordedGhost() const { return nullptr; }
+    virtual bool HasExportableGhost() const { return false; }
+    virtual bool ExportLastGhost(std::string& out_path) {
+        (void)out_path;
+        return false;
+    }
+    virtual void SetGhostVisible(bool visible) { (void)visible; }
+    virtual bool IsGhostVisible() const { return false; }
+    virtual std::string GetLastExportedPath() const { return ""; }
 };
 
 } // namespace retro
