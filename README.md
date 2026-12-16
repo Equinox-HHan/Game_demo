@@ -1,8 +1,8 @@
-# 🎮 Terminal Retro Arcade v1.0.2 (极客复古终端街机平台)
+# 🎮 Terminal Retro Arcade v1.1.0 (极客复古终端街机平台)
 
 > **纯终端原生 60 FPS 真彩渲染 · 经典四合一复古矩阵 · 本地优先零运维持久化 · 一行命令秒级开玩**
 
-[![Release](https://img.shields.io/badge/Release-v1.0.2-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.1.0-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-cyan?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Database](https://img.shields.io/badge/Database-SQLite%20(Local--First)%20%2B%20Cloudflare%20D1%20(Optional)-orange?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
@@ -30,6 +30,11 @@
 - **交互式 ASCII 艺术大厅 & 4 大复古调色盘热切**：
   - 无参数运行 `retro` 进入全屏动态卡带大厅（实时精灵预览、个人战绩面板、内置本地名人堂覆盖层）；
   - 随时按 `T` 键即时切换 **NES TrueColor / Matrix 绿 / GameBoy DMG / 琥珀 CRT** 四套全局色彩滤镜，自动落盘持久化。
+- **v1.1.0 每日同种挑战 & 轨迹幽灵竞速（零服务器朋友互卷）**：
+  - 📅 **公平每日同种挑战（`retro daily <game>` / 大厅按 `D` 切换）**：基于当日日期 `YYYY-MM-DD` 或自定义约战词（`--seed <word>`）生成确定性 FNV-1a 种子——跨终端尺寸完全公平（Tetris 同序 7-Bag、Dino 同节拍障碍、Snake 锁定 `36×18` 竞技盘、Mario 经典 1-1 速通计时）；
+  - 👻 **零漂移 15Hz 轨迹幽灵竞速**：Mario & Dino 支持 60 FPS 插值半透明残影同屏赛跑（青色好友/金色 PB 残影），Tetris & Snake 在 HUD 实时展示当前时间点分数配速差（`VS [Name]: +340`）；自由模式默认关闭幽灵，可在 `[O]` 设置中随时开启「自由模式 PB 幽灵」；
+  - 📦 **一键导出 `.rghost` 零服务器约战（结算按 `X`）**：内置带 CRC32 完整性校验的 `RGH1` 紧凑二进制格式，默认导出至 `%LOCALAPPDATA%\RetroArcade\ghosts\`（Linux/macOS 为 `~/.local/share/retro/ghosts/`）并**在结算界面与退出终端醒目展示完整文件路径**；朋友运行 `retro <game> --ghost <file.rghost>` 即可自动继承同款种子同屏竞速，支持 `retro ghost info <file.rghost>` 检验战报；
+  - ⌨️ **新增热键全可自定义**：大厅每日切换（默认 `D`，作用域隔离不与右移冲突）、游戏内幽灵显隐（默认 `V`）、结算导出幽灵（默认 `X`）全部纳入 `[O]` 设置改键与 `[H]` 动态说明书。
 - **v1.0.2 全新极客体验升级**：
   - 🌐 **默认跟随系统的中英文切换（UTF-8 CJK 双列宽安全渲染）**：首次启动自动识别系统语言，支持按 `G`/`F2` 或在设置面板随时无错位热切中英文，并支持 `retro config set-lang <auto|zh|en>`；
   - ⚙️ **统一设置界面与自定义改键（按 `O`/`F1`）**：支持全键盘自定义游戏与系统按键（冲突自动互换、内置保留键防锁死、一键恢复默认），同时集中控制语言、复古主题、8-bit 音效开关与 CRT 扫描线滤镜；
@@ -89,6 +94,10 @@ retro dino            # 直达 Google 小恐龙
 retro snake           # 直达经典贪吃蛇
 retro tetris          # 直达俄罗斯方块
 retro mario           # 直达像素马里奥
+retro daily dino      # 进入今日同种挑战（自动加载今日 PB 幽灵）
+retro daily snake --seed lunch        # 自定义约战词与朋友公平同种开跑
+retro mario --ghost ./alice.rghost    # 自动匹配好友 .rghost 种子并同屏追残影
+retro ghost info ./alice.rghost       # 校验并查看 .rghost 战报详情与 CRC32
 retro demo            # 运行渲染引擎弹球演示
 retro rank [game]     # 查看个人本地战绩（绑定云端后同步展示全球 Top 10）
 retro sync            # 手动将离线队列中的本地成绩强制补交至云端
@@ -107,7 +116,8 @@ retro help            # 查看完整命令帮助
 | :--- | :--- |
 | `W` / `S` 或 `↑` / `↓`、`1`~`4` | 切换 / 快捷选中卡带 |
 | `Enter` / `Space` | 启动当前选中的游戏 |
-| `O` / `F1` | 打开系统设置与自定义改键界面（含 CRT 扫描线、音效、语言、主题） |
+| `D`（可在设置修改） | 切换 **自由模式 / 每日同种挑战（DAILY）** |
+| `O` / `F1` | 打开系统设置与自定义改键界面（含自由模式 PB 幽灵、CRT 扫描线、音效、语言、主题） |
 | `H` / `?` | 打开动态双语按键操作说明书 |
 | `G` / `F2` | 即时切换中 / 英文界面（默认跟随系统语言） |
 | `T` | 实时轮播 4 套全局复古调色盘并自动保存 |
@@ -120,7 +130,7 @@ retro help            # 查看完整命令帮助
 ### 游戏内按键
 | 游戏 | 核心操控（均可在 `[O]` 设置中自定义） | 其他按键 |
 | :--- | :--- | :--- |
-| **全局通用** | `O`/`F1` 设置改键，`H`/`?` 按键说明书（自动暂停），`G`/`F2` 中英热切，`T` 调色盘，`M` 静音，`Tab` 老板键 | `Q` / `Esc` 退出当前游戏返回大厅 |
+| **全局通用** | `O`/`F1` 设置改键，`H`/`?` 按键说明书（自动暂停），`V` 显隐幽灵，`X` 结算导出 `.rghost`，`G`/`F2` 中英热切，`T` 调色盘，`M` 静音，`Tab` 老板键 | `Q` / `Esc` 退出当前游戏返回大厅 |
 | **Dino 小恐龙** | `Space` / `W` / `↑` 跳跃（轻按小跳/长按高跳），`S` / `↓` 下蹲或空中急坠 | 死亡后 `R` / `Space` / `Enter` 重开 |
 | **Snake 贪吃蛇** | `W` `A` `S` `D` 或方向键转向 | `P` / `Space` 暂停/继续，`R` 重开 |
 | **Tetris 俄罗斯方块** | `A` / `D` 或 `←` / `→` 平移（支持 DAS/ARR 连移），`W` / `↑` 顺转，`Z` 逆转，`S` / `↓` 软降，`Space` 硬降 | `C` 暂存 Hold，`P` 暂停，`R` / `Enter` 重开 |
