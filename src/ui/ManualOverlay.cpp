@@ -127,6 +127,9 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
             std::string(zh ? "  启动选中游戏   : " : "  Launch Game      : ") + "[ENTER] / " + keyTag(ActionId::ActionPrimary),
             colors::RetroGreen});
         lines.push_back({
+            std::string(zh ? "  每日同种挑战   : " : "  Daily Challenge  : ") + keyTag(ActionId::ToggleDailyMode),
+            colors::CoinGold});
+        lines.push_back({
             std::string(zh ? "  名人堂 / 云同步: " : "  Rank / Cloud Sync: ") + "[L] / [Y]",
             colors::CyberCyan});
     }
@@ -147,6 +150,9 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
     lines.push_back({
         std::string(zh ? "  摸鱼老板键伪装 : " : "  Boss Key Stealth : ") + keyTag(ActionId::BossKey),
         colors::AmberYellow});
+    lines.push_back({
+        std::string(zh ? "  幽灵显隐 / 导出: " : "  Ghost Show/Export: ") + keyTag(ActionId::ToggleGhost) + " / " + keyTag(ActionId::ExportGhost),
+        colors::CyberCyan});
     lines.push_back({
         std::string(zh ? "  打开/关闭说明书: " : "  Toggle Manual    : ") + keyTag(ActionId::OpenManual) + " / [?]",
         colors::LightGray});

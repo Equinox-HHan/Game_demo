@@ -8,9 +8,10 @@
 
 namespace retro {
 
-// UTF-8 显示列宽计算（ASCII=1 列，CJK/全角字符=2 列）与按列安全截断工具
+// UTF-8 显示列宽计算（ASCII=1 列，CJK/全角字符=2 列）、按列安全截断与多行折行工具
 int DisplayWidthUtf8(const std::string& text);
 std::string TruncateUtf8Cols(const std::string& text, int max_cols);
+std::vector<std::string> WrapUtf8ByCols(const std::string& text, int max_cols, int max_lines = 2);
 
 // 原生文本图元：支持 ASCII 窄字符与 UTF-8 CJK 双列宽字符，保证字迹 100% 清晰且差量刷新不错位
 struct TextGlyph {
@@ -55,6 +56,7 @@ public:
 
     void Clear(Pixel color = colors::Black);
     void SetPixel(int x, int y, Pixel color);
+    void BlendPixel(int x, int y, Pixel tint, uint8_t alpha_pct = 45);
     Pixel GetPixel(int x, int y) const;
 
     // 基本绘图图元

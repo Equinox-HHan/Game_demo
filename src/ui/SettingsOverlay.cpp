@@ -7,10 +7,6 @@
 
 namespace retro {
 
-namespace {
-constexpr int kPrefRowCount = 4; // 0: Lang, 1: Theme, 2: Audio, 3: CRT Scanlines
-}
-
 int SettingsOverlay::GetTotalRows() const {
     return kPrefRowCount + static_cast<int>(ActionId::Count) + 1; // +1 for Reset Defaults
 }
@@ -18,6 +14,7 @@ int SettingsOverlay::GetTotalRows() const {
 void SettingsOverlay::Open() {
     open_ = true;
     capturing_key_ = false;
+    free_mode_ghost_ = LocalDatabase::Instance().IsFreeModeGhostEnabled();
     status_msg_.clear();
     status_timer_ = 0.0f;
 }
@@ -85,6 +82,19 @@ void SettingsOverlay::ActivateCurrentRow(TerminalCanvas& canvas, int dir) {
         audio.Play(SfxId::MenuSelect);
         SetStatus(next_crt ? Tr(TextId::LobbyToastScanlinesOn) : Tr(TextId::LobbyToastScanlinesOff),
                   next_crt ? colors::RetroGreen : colors::LightGray);
+        return;
+    }
+
+    if (selected_row_ == 4) {
+        // 自由模式 PB 幽灵开关 (默认 OFF；DAILY 模式始终开启)
+        LocalDatabase& db = LocalDatabase::Instance();
+        free_mode_ghost_ = !free_mode_ghost_;
+        if (db.IsOpen()) {
+            db.SetFreeModeGhostEnabled(free_mode_ghost_);
+        }
+        audio.Play(SfxId::MenuSelect);
+        SetStatus(free_mode_ghost_ ? Tr(TextId::LobbyToastFreeGhostOn) : Tr(TextId::LobbyToastFreeGhostOff),
+                  free_mode_ghost_ ? colors::CyberCyan : colors::LightGray);
         return;
     }
 
@@ -257,6 +267,10 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
             left_label = Tr(TextId::SettingsScanlines);
             right_val = std::string("< ") + (canvas.IsScanlinesEnabled() ? Tr(TextId::On) : Tr(TextId::Off)) + " >";
             val_col = canvas.IsScanlinesEnabled() ? colors::RetroGreen : colors::Gray;
+        } else if (idx == 4) {
+            left_label = Tr(TextId::SettingsFreeModeGhost);
+            right_val = std::string("< ") + (free_mode_ghost_ ? Tr(TextId::On) : Tr(TextId::Off)) + " >";
+            val_col = free_mode_ghost_ ? colors::CyberCyan : colors::Gray;
         } else if (idx == total - 1) {
             left_label = std::string("[ ") + Tr(TextId::SettingsResetDefaults) + " ]";
             right_val = "";

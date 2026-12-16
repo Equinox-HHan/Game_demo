@@ -1,34 +1,43 @@
 #include "engine/KeyBindings.h"
 #include "engine/I18n.h"
 #include "db/LocalDatabase.h"
+#include <vector>
 
 namespace retro {
 
 namespace {
 
+constexpr uint8_t kScopeGameplay = 1;
+constexpr uint8_t kScopeLobby = 2;
+constexpr uint8_t kScopeGlobal = kScopeGameplay | kScopeLobby;
+
 struct ActionMeta {
     const char* db_key;
     KeyCode default_key;
+    uint8_t scope;
     const char* name_en;
     const char* name_zh;
 };
 
 constexpr ActionMeta kActionMeta[static_cast<size_t>(ActionId::Count)] = {
-    {"bind.move_up",          KeyCode::KeyW,  "Up / Jump / Rotate CW",       "上移 / 跳跃 / 顺时针旋转"},
-    {"bind.move_down",        KeyCode::KeyS,  "Down / Duck / Soft Drop",     "下移 / 下蹲 / 软降"},
-    {"bind.move_left",        KeyCode::KeyA,  "Move Left",                   "向左移动"},
-    {"bind.move_right",       KeyCode::KeyD,  "Move Right",                  "向右移动"},
-    {"bind.action_primary",   KeyCode::Space, "Jump / Hard Drop",            "跳跃 / 硬降"},
-    {"bind.action_secondary", KeyCode::KeyZ,  "Rotate CCW / Sprint",         "逆时针旋转 / 疾跑"},
-    {"bind.action_hold",      KeyCode::KeyC,  "Hold Piece / Alt Sprint",     "方块暂存 / 备用疾跑"},
-    {"bind.pause",            KeyCode::KeyP,  "Pause / Resume",              "暂停 / 继续"},
-    {"bind.restart",          KeyCode::KeyR,  "Restart Game",                "重新开局"},
-    {"bind.toggle_theme",     KeyCode::KeyT,  "Cycle Color Theme",           "切换复古色彩主题"},
-    {"bind.toggle_mute",      KeyCode::KeyM,  "Toggle 8-Bit Audio",          "开关 8-bit 音效"},
-    {"bind.toggle_lang",      KeyCode::KeyG,  "Quick Switch EN/ZH",          "快捷切换中英文"},
-    {"bind.open_manual",      KeyCode::KeyH,  "Controls Manual",             "打开按键操作说明书"},
-    {"bind.open_settings",    KeyCode::KeyO,  "Settings & Keybinds",         "打开设置与改键界面"},
-    {"bind.boss_key",         KeyCode::Tab,   "Boss Key (Stealth)",          "全局摸鱼老板键"}
+    {"bind.move_up",          KeyCode::KeyW,  kScopeGlobal,   "Up / Jump / Rotate CW",       "上移 / 跳跃 / 顺时针旋转"},
+    {"bind.move_down",        KeyCode::KeyS,  kScopeGlobal,   "Down / Duck / Soft Drop",     "下移 / 下蹲 / 软降"},
+    {"bind.move_left",        KeyCode::KeyA,  kScopeGameplay, "Move Left",                   "向左移动"},
+    {"bind.move_right",       KeyCode::KeyD,  kScopeGameplay, "Move Right",                  "向右移动"},
+    {"bind.action_primary",   KeyCode::Space, kScopeGlobal,   "Jump / Hard Drop / Play",     "跳跃 / 硬降 / 启动"},
+    {"bind.action_secondary", KeyCode::KeyZ,  kScopeGameplay, "Rotate CCW / Sprint",         "逆时针旋转 / 疾跑"},
+    {"bind.action_hold",      KeyCode::KeyC,  kScopeGameplay, "Hold Piece / Alt Sprint",     "方块暂存 / 备用疾跑"},
+    {"bind.pause",            KeyCode::KeyP,  kScopeGameplay, "Pause / Resume",              "暂停 / 继续"},
+    {"bind.restart",          KeyCode::KeyR,  kScopeGameplay, "Restart Game",                "重新开局"},
+    {"bind.toggle_theme",     KeyCode::KeyT,  kScopeGlobal,   "Cycle Color Theme",           "切换复古色彩主题"},
+    {"bind.toggle_mute",      KeyCode::KeyM,  kScopeGlobal,   "Toggle 8-Bit Audio",          "开关 8-bit 音效"},
+    {"bind.toggle_lang",      KeyCode::KeyG,  kScopeGlobal,   "Quick Switch EN/ZH",          "快捷切换中英文"},
+    {"bind.open_manual",      KeyCode::KeyH,  kScopeGlobal,   "Controls Manual",             "打开按键操作说明书"},
+    {"bind.open_settings",    KeyCode::KeyO,  kScopeGlobal,   "Settings & Keybinds",         "打开设置与改键界面"},
+    {"bind.boss_key",         KeyCode::Tab,   kScopeGlobal,   "Boss Key (Stealth)",          "全局摸鱼老板键"},
+    {"bind.toggle_daily",     KeyCode::KeyD,  kScopeLobby,    "Lobby: Daily Mode",           "大厅: 切换每日挑战"},
+    {"bind.toggle_ghost",     KeyCode::KeyV,  kScopeGameplay, "Show / Hide Ghost",           "显示 / 隐藏幽灵残影"},
+    {"bind.export_ghost",     KeyCode::KeyX,  kScopeGameplay, "Export Ghost (.rghost)",      "导出幽灵战报 (.rghost)"}
 };
 
 } // namespace
@@ -162,31 +171,59 @@ RebindResult KeyBindings::Rebind(ActionId action, KeyCode new_key, bool persist)
         return res;
     }
 
+    const uint8_t target_scope = kActionMeta[idx].scope;
+    // 大厅作用域（含全局键）不可占用大厅固定快捷键 1-4 / L / Y
+    if ((target_scope & kScopeLobby) != 0 &&
+        (new_key == KeyCode::Key1 || new_key == KeyCode::Key2 ||
+         new_key == KeyCode::Key3 || new_key == KeyCode::Key4 ||
+         new_key == KeyCode::KeyL || new_key == KeyCode::KeyY)) {
+        res.status = RebindStatus::ReservedKey;
+        return res;
+    }
+
     if (bindings_[idx] == new_key) {
         res.status = RebindStatus::Unchanged;
         return res;
     }
 
-    // 检查是否与其他动作冲突；若冲突则执行确定性互换，杜绝重复绑定
+    // 收集所有重叠作用域的冲突动作（例如全局键改绑到 D 时需同时解决 MoveRight 与 ToggleDailyMode）
+    KeyCode old_key = bindings_[idx];
+    std::vector<size_t> conflicts;
     for (size_t i = 0; i < static_cast<size_t>(ActionId::Count); ++i) {
-        if (i != idx && bindings_[i] == new_key) {
-            KeyCode old_key = bindings_[idx];
-            bindings_[idx] = new_key;
-            bindings_[i] = old_key;
-            res.status = RebindStatus::Swapped;
-            res.swapped_with = static_cast<ActionId>(i);
-            if (persist && LocalDatabase::Instance().IsOpen()) {
-                LocalDatabase::Instance().SetConfig(kActionMeta[idx].db_key, KeyCodeToToken(bindings_[idx]));
-                LocalDatabase::Instance().SetConfig(kActionMeta[i].db_key, KeyCodeToToken(bindings_[i]));
+        if (i != idx &&
+            (kActionMeta[i].scope & target_scope) != 0 &&
+            bindings_[i] == new_key) {
+            conflicts.push_back(i);
+        }
+    }
+
+    // 检查将冲突动作迁回 old_key 是否会与其各自作用域内的其他动作再次撞键
+    for (size_t c : conflicts) {
+        for (size_t j = 0; j < static_cast<size_t>(ActionId::Count); ++j) {
+            if (j == idx || j == c) continue;
+            if ((kActionMeta[j].scope & kActionMeta[c].scope) != 0 && bindings_[j] == old_key) {
+                res.status = RebindStatus::ReservedKey;
+                return res;
             }
-            return res;
         }
     }
 
     bindings_[idx] = new_key;
-    res.status = RebindStatus::Updated;
+    if (!conflicts.empty()) {
+        for (size_t c : conflicts) {
+            bindings_[c] = old_key;
+        }
+        res.status = RebindStatus::Swapped;
+        res.swapped_with = static_cast<ActionId>(conflicts.front());
+    } else {
+        res.status = RebindStatus::Updated;
+    }
+
     if (persist && LocalDatabase::Instance().IsOpen()) {
         LocalDatabase::Instance().SetConfig(kActionMeta[idx].db_key, KeyCodeToToken(bindings_[idx]));
+        for (size_t c : conflicts) {
+            LocalDatabase::Instance().SetConfig(kActionMeta[c].db_key, KeyCodeToToken(bindings_[c]));
+        }
     }
     return res;
 }
