@@ -1,8 +1,8 @@
-# 🎮 Terminal Retro Arcade v1.0.1 (极客复古终端街机平台)
+# 🎮 Terminal Retro Arcade v1.0.2 (极客复古终端街机平台)
 
 > **纯终端原生 60 FPS 真彩渲染 · 经典四合一复古矩阵 · 本地优先零运维持久化 · 一行命令秒级开玩**
 
-[![Release](https://img.shields.io/badge/Release-v1.0.1-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.0.2-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-cyan?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Database](https://img.shields.io/badge/Database-SQLite%20(Local--First)%20%2B%20Cloudflare%20D1%20(Optional)-orange?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
@@ -198,7 +198,7 @@ cmake --build build --config Release
 ```text
 Game_demo/
 ├── README.md                   # 项目说明与使用指南
-├── ANTIGRAVITY.md              # 架构设计蓝图与七日迭代排期
+├── GEMINI.md                   # 架构设计蓝图、版本分支规范与迭代排期
 ├── CMakeLists.txt              # 跨平台 CMake 构建配置
 ├── build.bat                   # Windows 静态编译一键脚本
 ├── play.ps1                    # Windows 一键安装与启动脚本
