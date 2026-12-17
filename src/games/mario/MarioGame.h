@@ -78,6 +78,16 @@ public:
     GameReport GetReport() const override;
     std::string GetGameId() const override { return "mario"; }
 
+    // v1.1.0 每日同种挑战与轨迹幽灵接口
+    void ConfigureChallenge(const ChallengeConfig& cfg) override;
+    void SetGhostReplay(const GhostReplay* ghost) override;
+    const GhostReplay* GetLastRecordedGhost() const override { return has_last_ghost_ ? &last_recorded_ghost_ : nullptr; }
+    bool HasExportableGhost() const override { return has_last_ghost_; }
+    bool ExportLastGhost(std::string& out_path) override;
+    void SetGhostVisible(bool visible) override { ghost_visible_ = visible; }
+    bool IsGhostVisible() const override { return ghost_visible_; }
+    std::string GetLastExportedPath() const override { return exported_ghost_path_; }
+
     // Day 4 & Day 5 自动化/无头逻辑自测专用接口
     float GetMarioX() const { return mario_box_.x; }
     float GetMarioY() const { return mario_box_.y; }
@@ -120,12 +130,15 @@ private:
     void OnHeadHitTile(const RectF& tile_box);
     void TriggerDeath();
     void TriggerFlagpoleHit();
+    void FinalizeGhostAndDaily(bool cleared, float final_x, float final_y);
+    void FinalizeStageClear();
     void AddFloatingText(float x, float y, const std::string& text, Pixel color);
 
     // 绘制子模块
     void DrawBackground(TerminalCanvas& canvas, int render_offset_y);
     void DrawLevelTiles(TerminalCanvas& canvas, int render_offset_y);
     void DrawGoombas(TerminalCanvas& canvas, int render_offset_y);
+    void DrawGhostMario(TerminalCanvas& canvas, int render_offset_y);
     void DrawMario(TerminalCanvas& canvas, int render_offset_y);
     void DrawEffects(TerminalCanvas& canvas, int render_offset_y);
     void DrawHUD(TerminalCanvas& canvas);
@@ -178,6 +191,18 @@ private:
     std::vector<BouncingBlock> bouncing_blocks_;
     std::vector<BouncingCoin> bouncing_coins_;
     std::vector<FloatingText> floating_texts_;
+
+    // v1.1.0 每日同种挑战与 1-1 速通幽灵状态
+    ChallengeConfig challenge_cfg_;
+    GhostRecorder ghost_recorder_;
+    GhostPlayer ghost_player_;
+    GhostReplay last_recorded_ghost_;
+    bool has_last_ghost_ = false;
+    bool ghost_visible_ = false;
+    float run_elapsed_sec_ = 0.0f;
+    uint32_t run_elapsed_ms_ = 0;
+    std::string exported_ghost_path_;
+    bool export_failed_ = false;
 };
 
 } // namespace retro

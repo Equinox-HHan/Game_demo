@@ -67,6 +67,7 @@ enum class TextId {
     SettingsTheme,
     SettingsAudio,
     SettingsScanlines,
+    SettingsFreeModeGhost,
     SettingsResetDefaults,
     SettingsPressNewKey,
     SettingsReservedKey,
@@ -74,6 +75,16 @@ enum class TextId {
     SettingsKeyUpdated,
     SettingsDefaultsRestored,
     SettingsFooterHint,
+
+    // v1.1.0 每日同种挑战与幽灵竞速
+    LobbyModeFree,
+    LobbyModeDaily,
+    LobbyToastDailyOn,
+    LobbyToastDailyOff,
+    LobbyToastFreeGhostOn,
+    LobbyToastFreeGhostOff,
+    GhostExportSaved,
+    GhostExportFailed,
 
     // 按键说明书
     ManualTitle,

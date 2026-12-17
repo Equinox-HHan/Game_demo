@@ -118,6 +118,47 @@ std::string TruncateUtf8Cols(const std::string& text, int max_cols) {
     return out;
 }
 
+std::vector<std::string> WrapUtf8ByCols(const std::string& text, int max_cols, int max_lines) {
+    std::vector<std::string> lines;
+    if (max_cols <= 0 || max_lines <= 0 || text.empty()) return lines;
+
+    size_t i = 0;
+    while (i < text.size() && static_cast<int>(lines.size()) < max_lines) {
+        const bool is_last_line = (static_cast<int>(lines.size()) + 1 == max_lines);
+        if (is_last_line) {
+            std::string rest = text.substr(i);
+            lines.push_back(TruncateUtf8Cols(rest, max_cols));
+            break;
+        }
+
+        std::string cur;
+        int cur_cols = 0;
+        while (i < text.size()) {
+            uint32_t cp = 0;
+            size_t len = DecodeUtf8Codepoint(text, i, cp);
+            if (len == 0) break;
+            if (cp == '\n' || cp == '\r') {
+                i += len;
+                break;
+            }
+            int w = IsWideCodepoint(cp) ? 2 : 1;
+            if (cur_cols + w > max_cols) {
+                if (cur.empty()) {
+                    // Single wide glyph wider than max_cols: advance safely to avoid infinite loop
+                    cur.append(text, i, len);
+                    i += len;
+                }
+                break;
+            }
+            cur.append(text, i, len);
+            cur_cols += w;
+            i += len;
+        }
+        lines.push_back(std::move(cur));
+    }
+    return lines;
+}
+
 void TerminalCanvas::RequestGlobalShake(int intensity_px, float duration_sec) {
     if (intensity_px <= 0 || duration_sec <= 0.0f) return;
     int ms = static_cast<int>(duration_sec * 1000.0f);
@@ -174,6 +215,17 @@ void TerminalCanvas::Clear(Pixel color) {
 void TerminalCanvas::SetPixel(int x, int y, Pixel color) {
     if (x < 0 || x >= width_ || y < 0 || y >= height_) return;
     back_buffer_[y * width_ + x] = color;
+}
+
+void TerminalCanvas::BlendPixel(int x, int y, Pixel tint, uint8_t alpha_pct) {
+    if (x < 0 || x >= width_ || y < 0 || y >= height_) return;
+    if (alpha_pct > 100) alpha_pct = 100;
+    const int a = static_cast<int>(alpha_pct);
+    const int inv = 100 - a;
+    Pixel& dst = back_buffer_[y * width_ + x];
+    dst.r = static_cast<uint8_t>((static_cast<int>(dst.r) * inv + static_cast<int>(tint.r) * a) / 100);
+    dst.g = static_cast<uint8_t>((static_cast<int>(dst.g) * inv + static_cast<int>(tint.g) * a) / 100);
+    dst.b = static_cast<uint8_t>((static_cast<int>(dst.b) * inv + static_cast<int>(tint.b) * a) / 100);
 }
 
 Pixel TerminalCanvas::GetPixel(int x, int y) const {

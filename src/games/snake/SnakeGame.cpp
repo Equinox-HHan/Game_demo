@@ -13,17 +13,49 @@ SnakeGame::SnakeGame()
     : rng_(static_cast<unsigned int>(std::chrono::system_clock::now().time_since_epoch().count())) {
 }
 
+void SnakeGame::ConfigureChallenge(const ChallengeConfig& cfg) {
+    challenge_cfg_ = cfg;
+    ghost_visible_ = cfg.ghost_enabled;
+}
+
+void SnakeGame::SetGhostReplay(const GhostReplay* ghost) {
+    ghost_player_.Load(ghost);
+}
+
+bool SnakeGame::ExportLastGhost(std::string& out_path) {
+    if (!has_last_ghost_) {
+        export_failed_ = true;
+        return false;
+    }
+    bool ok = ExportGhostToDefaultDir(last_recorded_ghost_, out_path);
+    export_failed_ = !ok;
+    if (ok) {
+        exported_ghost_path_ = out_path;
+    }
+    return ok;
+}
+
+void SnakeGame::ComputeGridLayout() {
+    cell_size_ = 2;
+    int max_w = std::max(20, (canvas_w_ - 8) / cell_size_);
+    int max_h = std::max(14, (canvas_h_ - 12) / cell_size_);
+    if (challenge_cfg_.IsDaily()) {
+        // 每日挑战锁定统一标准竞技网格 36x18，保证 80x25 紧凑终端与宽屏终端 100% 公平同种
+        grid_w_ = std::min(kDailyGridW, max_w);
+        grid_h_ = std::min(kDailyGridH, max_h);
+    } else {
+        grid_w_ = max_w;
+        grid_h_ = max_h;
+    }
+    board_ox_ = (canvas_w_ - grid_w_ * cell_size_) / 2;
+    board_oy_ = 8;
+}
+
 void SnakeGame::Init(int canvas_w, int canvas_h) {
     canvas_w_ = canvas_w;
     canvas_h_ = canvas_h;
 
-    // 高精细度 2x2 像素颗粒度：减小像素尺寸，网格面积翻倍，大幅提升细腻感
-    cell_size_ = 2;
-    grid_w_ = std::max(20, (canvas_w_ - 8) / cell_size_);
-    grid_h_ = std::max(14, (canvas_h_ - 12) / cell_size_);
-
-    board_ox_ = (canvas_w_ - grid_w_ * cell_size_) / 2;
-    board_oy_ = 8;
+    ComputeGridLayout();
 
     high_score_ = LocalDatabase::Instance().GetHighScore("snake");
 
@@ -34,12 +66,7 @@ void SnakeGame::OnResize(int new_w, int new_h) {
     canvas_w_ = new_w;
     canvas_h_ = new_h;
 
-    cell_size_ = 2;
-    grid_w_ = std::max(20, (canvas_w_ - 8) / cell_size_);
-    grid_h_ = std::max(14, (canvas_h_ - 12) / cell_size_);
-
-    board_ox_ = (canvas_w_ - grid_w_ * cell_size_) / 2;
-    board_oy_ = 8;
+    ComputeGridLayout();
 
     for (auto& pt : snake_) {
         pt.x = std::clamp(pt.x, 0, grid_w_ - 1);
@@ -47,11 +74,23 @@ void SnakeGame::OnResize(int new_w, int new_h) {
     }
     food_pos_.x = std::clamp(food_pos_.x, 0, grid_w_ - 1);
     food_pos_.y = std::clamp(food_pos_.y, 0, grid_h_ - 1);
+    if (golden_apple_.active) {
+        golden_apple_.pos.x = std::clamp(golden_apple_.pos.x, 0, grid_w_ - 1);
+        golden_apple_.pos.y = std::clamp(golden_apple_.pos.y, 0, grid_h_ - 1);
+    }
 }
 
 void SnakeGame::Reset() {
+    ComputeGridLayout();
     snake_.clear();
     input_queue_.clear();
+
+    if (challenge_cfg_.IsDaily()) {
+        uint32_t seed = challenge_cfg_.seed_value != 0
+            ? challenge_cfg_.seed_value
+            : DeriveChallengeSeed("snake", challenge_cfg_.seed_key);
+        rng_.seed(seed);
+    }
 
     int start_x = grid_w_ / 3;
     int start_y = grid_h_ / 2;
@@ -76,11 +115,26 @@ void SnakeGame::Reset() {
     is_new_record_ = false;
     pulse_timer_ = 0.0f;
     tongue_timer_ = 0.0f;
+    run_elapsed_sec_ = 0.0f;
+    run_elapsed_ms_ = 0;
+    exported_ghost_path_.clear();
+    export_failed_ = false;
 
     golden_apple_.active = false;
     golden_apple_.timer = 0.0f;
 
     SpawnFood();
+
+    std::string nick = LocalDatabase::Instance().IsOpen()
+        ? LocalDatabase::Instance().GetNickname()
+        : "RetroGeek";
+    ghost_recorder_.Begin("snake",
+                          challenge_cfg_.IsDaily() ? challenge_cfg_.seed_key : "free",
+                          challenge_cfg_.seed_value,
+                          nick);
+    GridPoint head = GetHeadPos();
+    ghost_recorder_.RecordSample(0, static_cast<float>(head.x), static_cast<float>(head.y),
+                                 0, static_cast<uint8_t>(snake_.size()), 0, true);
 }
 
 bool SnakeGame::IsOpposite(SnakeDir a, SnakeDir b) const {
@@ -101,9 +155,24 @@ void SnakeGame::HandleInput(KeyCode key) {
     }
 
     if (is_game_over_) {
+        if (kb.Matches(key, ActionId::ExportGhost) && has_last_ghost_) {
+            std::string path;
+            if (ExportLastGhost(path)) {
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else {
+                RetroAudio::Instance().Play(SfxId::BrickBump);
+            }
+            return;
+        }
         if (kb.Matches(key, ActionId::Restart) || kb.Matches(key, ActionId::ActionPrimary) || key == KeyCode::Enter) {
             Reset();
         }
+        return;
+    }
+
+    if (kb.Matches(key, ActionId::ToggleGhost)) {
+        ghost_visible_ = !ghost_visible_;
+        RetroAudio::Instance().Play(SfxId::MenuMove);
         return;
     }
 
@@ -176,14 +245,58 @@ void SnakeGame::Update(float dt) {
     }
 
     // 步进计时器
+    dt = std::min(dt, 0.05f);
+    run_elapsed_sec_ += dt;
+    run_elapsed_ms_ = static_cast<uint32_t>(run_elapsed_sec_ * 1000.0f);
+
     step_timer_ += dt;
     if (step_timer_ >= step_interval_) {
         step_timer_ -= step_interval_;
         Step();
     }
+
+    if (!is_game_over_) {
+        GridPoint head = GetHeadPos();
+        ghost_recorder_.RecordSample(run_elapsed_ms_,
+                                     static_cast<float>(head.x),
+                                     static_cast<float>(head.y),
+                                     score_,
+                                     static_cast<uint8_t>(std::min<size_t>(snake_.size(), 255)),
+                                     0);
+    }
+}
+
+void SnakeGame::FinishRun() {
+    if (is_game_over_) return;
+    is_game_over_ = true;
+    RetroAudio::Instance().Play(SfxId::GameOver);
+    if (score_ > high_score_) {
+        high_score_ = score_;
+        is_new_record_ = true;
+    }
+    LocalDatabase::Instance().SaveScore("snake", score_, coins_);
+
+    GridPoint head = GetHeadPos();
+    last_recorded_ghost_ = ghost_recorder_.Finish(
+        run_elapsed_ms_,
+        static_cast<float>(head.x), static_cast<float>(head.y),
+        score_,
+        static_cast<uint8_t>(std::min<size_t>(snake_.size(), 255)),
+        0, false);
+    has_last_ghost_ = last_recorded_ghost_.IsValid();
+    PersistCompletedGhostRun(challenge_cfg_, last_recorded_ghost_);
+    if (!challenge_cfg_.is_external_ghost && has_last_ghost_) {
+        if (!ghost_player_.HasReplay() ||
+            IsBetterGhostRun("snake",
+                             last_recorded_ghost_.final_score, last_recorded_ghost_.duration_ms, false,
+                             ghost_player_.GetReplay().final_score, ghost_player_.GetReplay().duration_ms, false)) {
+            ghost_player_.Load(&last_recorded_ghost_);
+        }
+    }
 }
 
 void SnakeGame::Step() {
+    if (is_game_over_) return;
     // 弹出缓冲队列中的下一个方向
     if (!input_queue_.empty()) {
         current_dir_ = input_queue_.front();
@@ -202,26 +315,14 @@ void SnakeGame::Step() {
 
     // 1. 墙壁碰撞检测
     if (next_head.x < 0 || next_head.x >= grid_w_ || next_head.y < 0 || next_head.y >= grid_h_) {
-        is_game_over_ = true;
-        RetroAudio::Instance().Play(SfxId::GameOver);
-        if (score_ > high_score_) {
-            high_score_ = score_;
-            is_new_record_ = true;
-        }
-        LocalDatabase::Instance().SaveScore("snake", score_, coins_);
+        FinishRun();
         return;
     }
 
     // 2. 自身咬尾碰撞检测
     for (size_t i = 0; i < snake_.size() - 1; ++i) {
         if (next_head == snake_[i]) {
-            is_game_over_ = true;
-            RetroAudio::Instance().Play(SfxId::GameOver);
-            if (score_ > high_score_) {
-                high_score_ = score_;
-                is_new_record_ = true;
-            }
-            LocalDatabase::Instance().SaveScore("snake", score_, coins_);
+            FinishRun();
             return;
         }
     }
@@ -371,10 +472,11 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
 
     // 9. 游戏结束弹窗
     if (is_game_over_) {
-        int popup_w = std::min(48, canvas_w_ - 6);
-        int popup_h = 16;
+        bool show_path = !exported_ghost_path_.empty() || export_failed_;
+        int popup_w = std::min(show_path ? 70 : 52, canvas_w_ - 4);
+        int popup_h = show_path ? 24 : 18;
         int popup_x = (canvas_w_ - popup_w) / 2;
-        int popup_y = (canvas_h_ - popup_h) / 2;
+        int popup_y = ((canvas_h_ - popup_h) / 2) & ~1;
 
         canvas.FillRect(popup_x, popup_y, popup_w, popup_h, Pixel{25, 20, 30});
         canvas.DrawRect(popup_x, popup_y, popup_w, popup_h, colors::ClassicRed);
@@ -392,8 +494,24 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
 
         const KeyBindings& kb = KeyBindings::Instance();
         std::string t3 = "[" + kb.GetKeyLabel(ActionId::Restart) + "] " + TrPick("RESTART", "重开") +
+                         " | [" + kb.GetKeyLabel(ActionId::ExportGhost) + "] " + TrPick("EXPORT .rghost", "导出幽灵") +
                          " | [Q] " + TrPick("QUIT", "退出");
-        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t3)) / 2), (tr + 6) * 2, t3, colors::AmberYellow);
+        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t3)) / 2), (tr + 6) * 2,
+                        TruncateUtf8Cols(t3, popup_w - 4), colors::AmberYellow);
+
+        if (!exported_ghost_path_.empty()) {
+            std::string saved_hdr = TrPick("SAVED! Locate file at:", "幽灵已导出！请在此路径查找:");
+            canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(saved_hdr)) / 2), (tr + 8) * 2,
+                            TruncateUtf8Cols(saved_hdr, popup_w - 4), colors::RetroGreen);
+            auto path_lines = WrapUtf8ByCols(exported_ghost_path_, std::max(16, popup_w - 4), 2);
+            for (size_t li = 0; li < path_lines.size(); ++li) {
+                canvas.DrawText(popup_x + 2, (tr + 9 + static_cast<int>(li)) * 2, path_lines[li], colors::CyberCyan);
+            }
+        } else if (export_failed_) {
+            std::string err_msg = Tr(TextId::GhostExportFailed);
+            canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(err_msg)) / 2), (tr + 8) * 2,
+                            TruncateUtf8Cols(err_msg, popup_w - 4), colors::ClassicRed);
+        }
     }
 }
 
@@ -500,15 +618,18 @@ void SnakeGame::DrawFood(TerminalCanvas& canvas, int gx, int gy, Pixel color, bo
 
 void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
     const KeyBindings& kb = KeyBindings::Instance();
-    canvas.DrawText(2, 2, TrPick("RETRO SNAKE // 1997 CLASSIC", "经典贪吃蛇 // 1997 复古版"), colors::RetroGreen);
+    std::string title = challenge_cfg_.IsDaily()
+        ? (std::string(TrPick("DAILY SNAKE // SEED ", "每日贪吃蛇 // 种子 ")) + challenge_cfg_.seed_key)
+        : std::string(TrPick("RETRO SNAKE // 1997 CLASSIC", "经典贪吃蛇 // 1997 复古版"));
+    canvas.DrawText(2, 2, TruncateUtf8Cols(title, std::max(20, canvas_w_ - 30)),
+                    challenge_cfg_.IsDaily() ? colors::CoinGold : colors::RetroGreen);
     std::string ctrl = "[" + kb.GetKeyLabel(ActionId::MoveUp) + kb.GetKeyLabel(ActionId::MoveLeft) +
                        kb.GetKeyLabel(ActionId::MoveDown) + kb.GetKeyLabel(ActionId::MoveRight) + "] " + TrPick("MOVE", "移动") +
-                       " | [" + kb.GetKeyLabel(ActionId::Pause) + "] " + TrPick("PAUSE", "暂停") +
-                       " | [" + kb.GetKeyLabel(ActionId::OpenManual) + "] " + TrPick("HELP", "说明书") +
-                       " | [Q] " + TrPick("EXIT", "退出");
-    canvas.DrawText(2, 4, TruncateUtf8Cols(ctrl, std::max(20, canvas_w_ - 28)), colors::LightGray);
+                       " | [" + kb.GetKeyLabel(ActionId::ToggleGhost) + "] " + TrPick("GHOST", "幽灵") +
+                       " | [" + kb.GetKeyLabel(ActionId::OpenManual) + "] " + TrPick("HELP", "说明书");
+    canvas.DrawText(2, 4, TruncateUtf8Cols(ctrl, std::max(20, canvas_w_ - 30)), colors::LightGray);
 
-    // 金苹果限时倒计时条 (HUD 视觉化)
+    // 金苹果限时倒计时条 或 实时幽灵配速条
     if (golden_apple_.active) {
         float ratio = std::clamp(golden_apple_.timer / golden_apple_.max_timer, 0.0f, 1.0f);
         int total_bars = 6;
@@ -519,6 +640,13 @@ void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
         }
         bar += "] " + std::to_string(static_cast<int>(golden_apple_.timer + 0.9f)) + "s";
         canvas.DrawText(2, 6, std::string(TrPick("GOLD ", "金苹果 ")) + bar, colors::CoinGold);
+    } else if (ghost_visible_ && ghost_player_.HasReplay()) {
+        GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
+        int diff = score_ - gs.score;
+        std::string sign = (diff >= 0) ? "+" : "";
+        std::string pace = "VS [" + TruncateUtf8Cols(ghost_player_.GetReplay().player_name, 12) + "]: " +
+                           sign + std::to_string(diff);
+        canvas.DrawText(2, 6, pace, diff >= 0 ? colors::RetroGreen : colors::AmberYellow);
     }
 
     // 右侧积分看板

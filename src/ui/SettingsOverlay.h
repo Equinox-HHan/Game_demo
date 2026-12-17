@@ -9,6 +9,8 @@ namespace retro {
 
 class SettingsOverlay {
 public:
+    static constexpr int kPrefRowCount = 5; // 0: Lang, 1: Theme, 2: Audio, 3: CRT, 4: Free-Mode PB Ghost
+
     SettingsOverlay() = default;
 
     void Open();
@@ -32,6 +34,7 @@ private:
 
     bool open_ = false;
     bool capturing_key_ = false;
+    bool free_mode_ghost_ = false;
     int selected_row_ = 0;
     int scroll_offset_ = 0;
 

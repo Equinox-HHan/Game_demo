@@ -69,6 +69,16 @@ public:
     GameReport GetReport() const override;
     std::string GetGameId() const override { return "dino"; }
 
+    // v1.1.0 每日同种挑战与轨迹幽灵接口
+    void ConfigureChallenge(const ChallengeConfig& cfg) override;
+    void SetGhostReplay(const GhostReplay* ghost) override;
+    const GhostReplay* GetLastRecordedGhost() const override { return has_last_ghost_ ? &last_recorded_ghost_ : nullptr; }
+    bool HasExportableGhost() const override { return has_last_ghost_; }
+    bool ExportLastGhost(std::string& out_path) override;
+    void SetGhostVisible(bool visible) override { ghost_visible_ = visible; }
+    bool IsGhostVisible() const override { return ghost_visible_; }
+    std::string GetLastExportedPath() const override { return exported_ghost_path_; }
+
     // 无头/自动化自测辅助接口
     void SimulateJump();
     void SimulateDuck();
@@ -78,11 +88,13 @@ public:
     float GetDinoX() const { return dino_x_; }
     float GetDinoY() const { return dino_y_; }
     DinoState GetDinoState() const { return state_; }
+    const std::vector<Obstacle>& GetObstacles() const { return obstacles_; }
 
 private:
     void SpawnObstacle();
     void CheckCollisions();
     void DrawDino(TerminalCanvas& canvas, int draw_x, int draw_y, Pixel color);
+    void DrawGhostDino(TerminalCanvas& canvas);
     void DrawObstacle(TerminalCanvas& canvas, const Obstacle& obs, Pixel color);
     void DrawGround(TerminalCanvas& canvas, Pixel color);
     void DrawClouds(TerminalCanvas& canvas, Pixel color);
@@ -131,7 +143,20 @@ private:
     bool should_exit_ = false;
     bool is_new_record_ = false;
 
+    // v1.1.0 每日同种挑战与轨迹幽灵状态
+    ChallengeConfig challenge_cfg_;
+    GhostRecorder ghost_recorder_;
+    GhostPlayer ghost_player_;
+    GhostReplay last_recorded_ghost_;
+    bool has_last_ghost_ = false;
+    bool ghost_visible_ = false;
+    float run_elapsed_sec_ = 0.0f;
+    uint32_t run_elapsed_ms_ = 0;
+    std::string exported_ghost_path_;
+    bool export_failed_ = false;
+
     std::mt19937 rng_;
+    std::mt19937 bg_rng_;
 };
 
 } // namespace retro

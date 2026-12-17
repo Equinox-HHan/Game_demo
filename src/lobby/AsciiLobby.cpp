@@ -1,6 +1,7 @@
 #include "lobby/AsciiLobby.h"
 #include "db/CloudSyncWorker.h"
 #include "db/LocalDatabase.h"
+#include "engine/GhostReplay.h"
 #include "engine/I18n.h"
 #include "engine/KeyBindings.h"
 #include "engine/RetroAudio.h"
@@ -156,6 +157,7 @@ void AsciiLobby::Init(int canvas_w, int canvas_h) {
     canvas_h_ = std::max(24, canvas_h);
     pending_action_ = LobbyAction::None;
     show_leaderboard_ = false;
+    today_seed_key_ = GetTodaySeedKey();
 
     if (LocalDatabase::Instance().IsOpen()) {
         std::string saved = LocalDatabase::Instance().GetConfig("palette", "nes");
@@ -163,6 +165,12 @@ void AsciiLobby::Init(int canvas_w, int canvas_h) {
     }
 
     InitStars();
+    RefreshStats();
+}
+
+void AsciiLobby::SetDailyMode(bool enabled) {
+    daily_mode_ = enabled;
+    today_seed_key_ = GetTodaySeedKey();
     RefreshStats();
 }
 
@@ -201,6 +209,7 @@ void AsciiLobby::RefreshStats() {
     device_short_ = dev.size() > 14 ? dev.substr(0, 14) : dev;
     pending_sync_count_ = db.GetPendingSyncCount();
 
+    today_seed_key_ = GetTodaySeedKey();
     total_coins_all_ = 0;
     total_plays_all_ = 0;
 
@@ -210,6 +219,13 @@ void AsciiLobby::RefreshStats() {
         cart.play_count = s.play_count;
         cart.total_coins = s.total_coins;
         cart.synced = (s.play_count > 0) && db.IsGameSynced(cart.id);
+
+        DailyRecord drec = db.GetDailyRecord(today_seed_key_, cart.id);
+        cart.has_daily_record = drec.has_record;
+        cart.daily_high_score = drec.high_score;
+        cart.daily_best_time_ms = drec.best_time_ms;
+        cart.daily_cleared = drec.cleared;
+        cart.has_daily_ghost = db.HasGhostReplay("daily:" + today_seed_key_, cart.id);
 
         total_coins_all_ += s.total_coins;
         total_plays_all_ += s.play_count;
@@ -296,6 +312,26 @@ void AsciiLobby::HandleInput(KeyCode key) {
                   muted ? colors::AmberYellow : colors::RetroGreen, 2.2f);
         return;
     }
+    if (kb.Matches(key, ActionId::ToggleDailyMode)) {
+        daily_mode_ = !daily_mode_;
+        today_seed_key_ = GetTodaySeedKey();
+        RefreshStats();
+        RetroAudio::Instance().Play(SfxId::PowerToast);
+        if (daily_mode_) {
+            ShowToast(std::string(Tr(TextId::LobbyToastDailyOn)) + today_seed_key_, colors::CoinGold, 2.6f);
+        } else {
+            ShowToast(Tr(TextId::LobbyToastDailyOff), colors::CyberCyan, 2.2f);
+        }
+        return;
+    }
+
+    if (kb.Matches(key, ActionId::ActionPrimary) || key == KeyCode::Enter) {
+        if (selected_index_ >= 0 && selected_index_ < count) {
+            RetroAudio::Instance().Play(SfxId::MenuSelect);
+            pending_action_ = cartridges_[selected_index_].action;
+        }
+        return;
+    }
 
     switch (key) {
         case KeyCode::Key1:
@@ -313,13 +349,6 @@ void AsciiLobby::HandleInput(KeyCode key) {
         case KeyCode::Key4:
             selected_index_ = 3;
             RetroAudio::Instance().Play(SfxId::MenuMove);
-            break;
-        case KeyCode::Enter:
-        case KeyCode::Space:
-            if (selected_index_ >= 0 && selected_index_ < count) {
-                RetroAudio::Instance().Play(SfxId::MenuSelect);
-                pending_action_ = cartridges_[selected_index_].action;
-            }
             break;
         case KeyCode::KeyL:
             RefreshStats();
@@ -448,13 +477,20 @@ void AsciiLobby::DrawHeader(TerminalCanvas& canvas) {
         for (int i = 0; i < 5; ++i) {
             canvas.DrawTextRow(start_col, 3 + i, kWideBanner[i], row_colors[i]);
         }
-        std::string sub = Tr(TextId::LobbySubtitle);
+        std::string sub = daily_mode_
+            ? (std::string(zh ? "* 每日同种挑战 [" : "* DAILY CHALLENGE [") + today_seed_key_ +
+               (zh ? "] - 公平同种 + 轨迹幽灵竞速 *" : "] - SAME SEED + GHOST RACE *"))
+            : std::string(Tr(TextId::LobbySubtitle));
         int sub_col = std::max(3, (canvas_w_ - DisplayWidthUtf8(sub)) / 2);
-        canvas.DrawTextRow(sub_col, 8, TruncateUtf8Cols(sub, canvas_w_ - 6), colors::LightGray);
+        canvas.DrawTextRow(sub_col, 8, TruncateUtf8Cols(sub, canvas_w_ - 6),
+                           daily_mode_ ? colors::CoinGold : colors::LightGray);
     } else {
-        std::string compact = zh ? "=== 终端复古街机平台 (四合一) ===" : "=== TERMINAL RETRO ARCADE (4-IN-1) ===";
+        std::string compact = daily_mode_
+            ? (std::string(zh ? "=== 每日同种挑战 [" : "=== DAILY CHALLENGE [") + today_seed_key_ + "] ===")
+            : std::string(zh ? "=== 终端复古街机平台 (四合一) ===" : "=== TERMINAL RETRO ARCADE (4-IN-1) ===");
         int col = std::max(3, (canvas_w_ - DisplayWidthUtf8(compact)) / 2);
-        canvas.DrawTextRow(col, 3, TruncateUtf8Cols(compact, canvas_w_ - 6), colors::RetroGreen);
+        canvas.DrawTextRow(col, 3, TruncateUtf8Cols(compact, canvas_w_ - 6),
+                           daily_mode_ ? colors::CoinGold : colors::RetroGreen);
     }
 }
 
@@ -612,18 +648,39 @@ void AsciiLobby::DrawPreviewPanel(TerminalCanvas& canvas, int ox, int oy, int w,
         canvas.DrawTextRow(ox + 2, info_row + 1, TruncateUtf8Cols(LocalizedCartSubtitle(cart.id), inner_w), colors::LightGray);
     }
     if (info_row + 3 <= max_row) {
-        std::string stats_line = (zh ? "最高分: " : "BEST: ") + std::to_string(cart.high_score) +
-                                 (zh ? "   局数: " : "   PLAYS: ") + std::to_string(cart.play_count) +
-                                 (zh ? "   金币: " : "   COINS: ") + std::to_string(cart.total_coins);
-        canvas.DrawTextRow(ox + 2, info_row + 3, TruncateUtf8Cols(stats_line, inner_w), colors::CoinGold);
+        if (daily_mode_) {
+            std::string dline;
+            if (cart.has_daily_record) {
+                dline = (zh ? "今日最佳: " : "DAILY PB: ") + std::to_string(cart.daily_high_score);
+                if (cart.id == "mario" && cart.daily_cleared) {
+                    dline += (zh ? "  通关 " : "  CLR ") + FormatDurationMs(cart.daily_best_time_ms);
+                }
+            } else {
+                dline = zh ? "今日挑战: 尚无记录，首局冲榜！" : "DAILY PB: NO RUN YET TODAY";
+            }
+            canvas.DrawTextRow(ox + 2, info_row + 3, TruncateUtf8Cols(dline, inner_w), colors::CoinGold);
+        } else {
+            std::string stats_line = (zh ? "最高分: " : "BEST: ") + std::to_string(cart.high_score) +
+                                     (zh ? "   局数: " : "   PLAYS: ") + std::to_string(cart.play_count) +
+                                     (zh ? "   金币: " : "   COINS: ") + std::to_string(cart.total_coins);
+            canvas.DrawTextRow(ox + 2, info_row + 3, TruncateUtf8Cols(stats_line, inner_w), colors::CoinGold);
+        }
     }
     if (info_row + 4 <= max_row) {
-        std::string sync_status = (cart.play_count == 0)
-            ? (zh ? "云同步: 暂无游玩记录" : "SYNC: NO RECORD YET")
-            : (cart.synced ? (zh ? "云同步: 已同步至云端" : "SYNC: CLOUD SYNCED")
-                           : (zh ? "云同步: 待同步(本地缓存)" : "SYNC: PENDING LOCAL OUTBOX"));
-        Pixel sync_col = cart.synced ? colors::RetroGreen : colors::AmberYellow;
-        canvas.DrawTextRow(ox + 2, info_row + 4, TruncateUtf8Cols(sync_status, inner_w), sync_col);
+        if (daily_mode_) {
+            std::string gstatus = cart.has_daily_ghost
+                ? (zh ? "幽灵状态: [今日 PB 幽灵已就绪] 进局自动竞速" : "GHOST: [DAILY PB READY] AUTO-RACE ON")
+                : (zh ? "幽灵状态: 本局自动录制，结束后可按导出键分享" : "GHOST: RECORDING RUN (EXPORT .rghost AFTER)");
+            canvas.DrawTextRow(ox + 2, info_row + 4, TruncateUtf8Cols(gstatus, inner_w),
+                               cart.has_daily_ghost ? colors::RetroGreen : colors::CyberCyan);
+        } else {
+            std::string sync_status = (cart.play_count == 0)
+                ? (zh ? "云同步: 暂无游玩记录" : "SYNC: NO RECORD YET")
+                : (cart.synced ? (zh ? "云同步: 已同步至云端" : "SYNC: CLOUD SYNCED")
+                               : (zh ? "云同步: 待同步(本地缓存)" : "SYNC: PENDING LOCAL OUTBOX"));
+            Pixel sync_col = cart.synced ? colors::RetroGreen : colors::AmberYellow;
+            canvas.DrawTextRow(ox + 2, info_row + 4, TruncateUtf8Cols(sync_status, inner_w), sync_col);
+        }
     }
     if (info_row + 6 <= max_row) {
         std::string kline = std::string(zh ? "按键: " : "KEYS: ") + DynamicCartControls(cart.id);
@@ -652,12 +709,12 @@ void AsciiLobby::DrawFooter(TerminalCanvas& canvas) {
         std::string help =
             "[" + kb.GetKeyLabel(ActionId::MoveUp) + "/" + kb.GetKeyLabel(ActionId::MoveDown) + "]" + (zh ? "选 " : "Sel ") +
             "[ENTER]" + (zh ? "开玩 " : "Play ") +
+            "[" + kb.GetKeyLabel(ActionId::ToggleDailyMode) + "]" + (zh ? "每日 " : "Daily ") +
             "[" + kb.GetKeyLabel(ActionId::OpenSettings) + "]" + (zh ? "设置 " : "Set ") +
             "[" + kb.GetKeyLabel(ActionId::OpenManual) + "]" + (zh ? "说明书 " : "Help ") +
             "[" + kb.GetKeyLabel(ActionId::ToggleLang) + "]" + (zh ? "中/EN " : "EN/中 ") +
             "[" + kb.GetKeyLabel(ActionId::ToggleTheme) + "]" + (zh ? "主题 " : "Theme ") +
-            "[" + kb.GetKeyLabel(ActionId::ToggleMute) + "]" + (zh ? "静音 " : "SFX ") +
-            "[L]" + (zh ? "榜单 " : "Rank ") +
+            "[L]" + (zh ? "榜 " : "Rank ") +
             "[" + kb.GetKeyLabel(ActionId::BossKey) + "]" + (zh ? "老板键 " : "Boss ") +
             "[Q]" + (zh ? "退" : "Quit");
         int col = std::max(3, (canvas_w_ - DisplayWidthUtf8(help)) / 2);

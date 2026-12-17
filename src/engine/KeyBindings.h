@@ -26,6 +26,11 @@ enum class ActionId {
     OpenSettings,     // 打开/关闭系统设置与改键界面（默认 O）
     BossKey,          // 全局摸鱼老板键（默认 Tab）
 
+    // v1.1.0 每日同种挑战与幽灵竞速快捷键
+    ToggleDailyMode,  // 大厅切换自由/每日挑战模式（默认 D，仅大厅作用域）
+    ToggleGhost,      // 游戏内显示/隐藏幽灵残影（默认 V）
+    ExportGhost,      // 结算画面导出 .rghost 文件（默认 X）
+
     Count
 };
 

@@ -73,6 +73,7 @@ constexpr BilingualEntry kTextTable[static_cast<size_t>(TextId::Count)] = {
     {"Color Theme", "色彩主题"},
     {"8-Bit Sound SFX", "8-bit 复古音效"},
     {"CRT Scanlines", "CRT 扫描线效果"},
+    {"Free-Mode PB Ghost", "自由模式 PB 幽灵"},
     {"Reset Key Bindings to Defaults", "一键恢复默认按键"},
     {"PRESS NEW KEY... (ESC TO CANCEL)", "请按下新按键... (按 ESC 取消)"},
     {"RESERVED KEY (ESC/ENTER/ARROWS CANNOT BE REBOUND)", "系统保留键 (ESC/回车/方向箭头不可占用)"},
@@ -80,6 +81,16 @@ constexpr BilingualEntry kTextTable[static_cast<size_t>(TextId::Count)] = {
     {"BOUND -> ", "按键已更新 -> "},
     {"ALL KEY BINDINGS RESTORED TO DEFAULTS", "全部按键已恢复默认设置"},
     {"[UP/DOWN] Move  [LEFT/RIGHT/ENTER] Change  [ESC] Close", "[上下] 选择  [左右/回车] 修改  [ESC] 保存关闭"},
+
+    // v1.1.0 每日同种挑战与幽灵竞速
+    {"FREE PLAY", "自由模式"},
+    {"DAILY CHALLENGE", "每日同种挑战"},
+    {"DAILY CHALLENGE MODE ENABLED -> ", "已切换至每日同种挑战 -> "},
+    {"SWITCHED TO FREE PLAY MODE", "已切回自由畅玩模式"},
+    {"FREE-MODE PB GHOST: ON", "自由模式 PB 幽灵: 已开启"},
+    {"FREE-MODE PB GHOST: OFF", "自由模式 PB 幽灵: 已关闭"},
+    {"GHOST SAVED: ", "幽灵已导出至: "},
+    {"GHOST EXPORT FAILED", "幽灵导出失败"},
 
     // 按键说明书
     {"=== CONTROLS & KEY MANUAL ===", "=== 按键操作说明书 ==="},
