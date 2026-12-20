@@ -628,8 +628,8 @@ void TerminalCanvas::Present() {
                     }
 
                     output_buffer_ += cur_text.utf8;
-                    if (cur_text.width == 2) {
-                        // 宽字符输出后强制下一次重定位光标，彻底消除 VSCode xterm.js / ConPTY 宽字符列宽漂移
+                    if (cur_text.width == 2 || static_cast<unsigned char>(cur_text.utf8[0]) >= 0x80) {
+                        // 宽字符及非 ASCII 符号（含 East Asian Ambiguous 字符如 α）输出后强制重定位光标，消除列宽漂移
                         cursor_col = -1;
                     } else {
                         cursor_col += 1;

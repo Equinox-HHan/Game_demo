@@ -60,17 +60,27 @@ public:
     bool IsGhostVisible() const override { return ghost_visible_; }
     std::string GetLastExportedPath() const override { return exported_ghost_path_; }
 
+    // v1.2.0 速度挡位与增速系数 α 接口
+    void SetGameplayOverride(const GameplayOverride& ov) override;
+    void RefreshGameplayConfig() override;
+
     // 无头/自动化自测辅助接口
     void SimulateDirection(SnakeDir dir);
     void ForceStep();
+    void ForceSetFoodPos(GridPoint pt) { food_pos_ = pt; }
     int GetScore() const { return score_; }
     int GetSnakeLength() const { return static_cast<int>(snake_.size()); }
     GridPoint GetHeadPos() const { return snake_.empty() ? GridPoint{0,0} : snake_.front(); }
     GridPoint GetFoodPos() const { return food_pos_; }
     int GetGridW() const { return grid_w_; }
     int GetGridH() const { return grid_h_; }
+    float GetStepInterval() const { return step_interval_; }
+    SpeedTier GetActiveSpeedTier() const { return active_speed_tier_; }
+    float GetActiveAccelAlpha() const { return active_accel_alpha_; }
 
 private:
+    void ResolveEffectiveTuning();
+    void RecomputeStepInterval();
     void ComputeGridLayout();
     void FinishRun();
     void SpawnFood();
@@ -105,9 +115,13 @@ private:
     GoldenApple golden_apple_;
     int foods_eaten_count_ = 0;
 
-    // 节拍时钟
+    // 节拍时钟与 v1.2.0 速度调优参数
     float step_timer_ = 0.0f;
-    float step_interval_ = 0.095f; // 初始步频 95ms
+    float step_interval_ = 0.095f; // 初始步频 (默认 Medium: 95ms)
+    GameplayOverride gameplay_override_;
+    SpeedTier active_speed_tier_ = SpeedTier::Medium;
+    float active_accel_alpha_ = 1.0f;
+    SnakeSpeedParams speed_params_;
 
     // 计分与统计
     int score_ = 0;

@@ -165,19 +165,24 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
     // 3. 进阶小技巧
     lines.push_back({Tr(TextId::ManualSectionTips), colors::CoinGold});
     if (context_id_ == "dino") {
-        lines.push_back({zh ? "  * 单一固定高度跳跃，干脆利落且可稳定越过所有仙人掌。" : "  * Fixed snappy jump arc clears every cactus reliably.", colors::RetroGreen});
+        lines.push_back({zh ? "  * 玩家友好核心判定盒，略微擦边不冤死，越障容错更从容。" : "  * Player-favorable core hitbox forgives edge grazes.", colors::RetroGreen});
         lines.push_back({zh ? "  * 空中按下蹲可急速落地，遇低飞翼龙请按住下蹲贴地滑过。" : "  * Press Duck mid-air to fast-fall; hold Duck under low birds.", colors::LightGray});
+        lines.push_back({zh ? "  * 在设置 [O] 可独立调起始速度挡位、增速系数 α 与小/中/大固定场地。" : "  * Adjust Speed Tier, Accel a & Fixed S/M/L Arena in [O] Settings.", colors::CyberCyan});
+        lines.push_back({zh ? "  * 自由模式缩放终端不影响逻辑场地；每日挑战锁定中速/1.0x/中图。" : "  * Resizing window won't alter arena; Daily locks Med / 1.0x / M.", colors::AmberYellow});
     } else if (context_id_ == "snake") {
         lines.push_back({zh ? "  * 支持双级连按输入缓冲，高速下可提前连续拐弯。" : "  * 2-step input queue lets you buffer rapid corner turns.", colors::RetroGreen});
         lines.push_back({zh ? "  * 每吃 4 颗红苹果刷出限时金苹果，吃掉 +350 分与金币。" : "  * Every 4 apples spawns a timed Golden Apple (+350 & coin).", colors::LightGray});
+        lines.push_back({zh ? "  * 在设置 [O] 可独立调四挡起始步频与增速系数 α (0.0x=匀速)。" : "  * Tune Speed Tier & Accel a (0.0x=flat) in [O] Settings (Daily locked).", colors::CyberCyan});
     } else if (context_id_ == "tetris") {
         lines.push_back({zh ? "  * 内置 SRS 踢墙与 0.5s 触底锁死延迟，贴墙可微调。" : "  * SRS wall-kicks + 0.5s lock delay let you tuck pieces in.", colors::RetroGreen});
         lines.push_back({zh ? "  * 一次消 4 行触发 TETRIS 爆奖与额外金币奖励。" : "  * Clear 4 lines at once for TETRIS bonus & extra coins.", colors::LightGray});
+        lines.push_back({zh ? "  * 在设置 [O] 可独立调四挡起始下落速度与升级增速系数 α。" : "  * Tune Gravity Speed Tier & Accel a in [O] Settings (Daily locked).", colors::CyberCyan});
     } else if (context_id_ == "mario") {
-        lines.push_back({zh ? "  * 踩中板栗仔瞬间按住跳跃键可触发超高反弹！" : "  * Hold Jump while stomping a Goomba for a high rebound!", colors::RetroGreen});
+        lines.push_back({zh ? "  * 轻点跳跃短跳、按住跳跃高跳；踩怪瞬间按住跳跃触发高反弹！" : "  * Tap for short hop, hold for high jump; hold on stomp for high bounce!", colors::RetroGreen});
+        lines.push_back({zh ? "  * 镜头支持弹性有限回退，可适当后退助跑或补吃漏掉的金币。" : "  * Elastic camera lets you backtrack proportionally to your forward progress.", colors::CyberCyan});
         lines.push_back({zh ? "  * 开启疾跑 [RUN] 后冲刺助跑可轻松飞越深渊与高管。" : "  * Toggle Sprint [RUN] to leap effortlessly over wide pits.", colors::LightGray});
     } else {
-        lines.push_back({zh ? "  * 所有按键均可在设置界面自定义，冲突时自动互换。" : "  * Customize any key in Settings; conflicts swap safely.", colors::RetroGreen});
+        lines.push_back({zh ? "  * 按 [O] 可独立配置速度挡位、增速系数 α、小恐龙场地与自定义按键。" : "  * Press [O] for per-game Speed Tiers, Accel a, Dino Map & Keybinds.", colors::RetroGreen});
         lines.push_back({zh ? "  * 按老板键可瞬间暂停游戏并伪装成 CMake 编译日志。" : "  * Hit Boss Key anytime to pause & disguise as CMake logs.", colors::LightGray});
     }
 

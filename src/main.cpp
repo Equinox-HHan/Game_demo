@@ -5,6 +5,7 @@
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
 #include "engine/GhostReplay.h"
+#include "engine/GameplayConfig.h"
 #include "ui/SettingsOverlay.h"
 #include "ui/ManualOverlay.h"
 #include "ui/BossScreen.h"
@@ -25,10 +26,21 @@
 #include <vector>
 #include <string>
 #include <algorithm>
+#include <cctype>
 #include <memory>
 #include <filesystem>
 
 using namespace retro;
+
+namespace {
+
+void CleanupSqliteTestFiles(const std::string& db_path) {
+    std::remove(db_path.c_str());
+    std::remove((db_path + "-wal").c_str());
+    std::remove((db_path + "-shm").c_str());
+}
+
+} // namespace
 
 // v1.0.2 Task 1: UTF-8 双列宽画布、震屏与 CRT 扫描线自动化自测
 void RunCanvasUtf8SelfTest() {
@@ -377,7 +389,7 @@ void RunDatabaseSelfTest() {
     std::cout << "========================================" << std::endl;
 
     // 清理旧的测试数据库，保证测试幂等可重复执行
-    std::remove("test_arcade.db");
+    CleanupSqliteTestFiles("test_arcade.db");
 
     LocalDatabase& db = LocalDatabase::Instance();
     bool opened = db.Open("test_arcade.db");
@@ -435,6 +447,7 @@ void RunDatabaseSelfTest() {
     std::cout << "[PASS] Local inventory config verified (palette: " << palette << ")" << std::endl;
 
     db.Close();
+    CleanupSqliteTestFiles("test_arcade.db");
     std::cout << "----------------------------------------" << std::endl;
     std::cout << "[SUCCESS] ALL Day 1 Database Tests Passed!" << std::endl;
     std::cout << "========================================" << std::endl;
@@ -507,8 +520,13 @@ void RunGamesSelfTest() {
     std::cout << "[Day 5] Running IGame Suite Self-Test..." << std::endl;
     std::cout << "========================================" << std::endl;
 
+    CleanupSqliteTestFiles("test_arcade.db");
     LocalDatabase& db = LocalDatabase::Instance();
-    db.Open("test_arcade.db");
+    db.Close();
+    if (!db.Open("test_arcade.db")) {
+        std::cerr << "[FAIL] Failed to open test_arcade.db for games self-test!" << std::endl;
+        std::exit(1);
+    }
 
     // 1. Google Dino Runner 无头逻辑自测
     std::cout << "[TEST] 1. DinoGame Dynamics & Collision..." << std::endl;
@@ -837,7 +855,7 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Mario grounded terrain placement verified (Y=" << mario.GetMarioY() << ")" << std::endl;
 
-        // 4.3 起跳冲量与可变跳跃曲线 (Task 4.2: 50% 垂直初速度截断)
+        // 4.3 起跳冲量与可变跳跃曲线 (v1.2.0: 柔和截断系数与充裕长跳顶点)
         mario.SimulateJump();
         float vy_full = mario.GetMarioVy();
         if (vy_full >= 0.0f || mario.IsGrounded()) {
@@ -846,12 +864,12 @@ void RunGamesSelfTest() {
         }
         mario.SimulateJumpRelease(); // 动态截断
         float vy_cutoff = mario.GetMarioVy();
-        if (std::abs(vy_cutoff - vy_full * 0.5f) > 0.01f) {
-            std::cerr << "[FAIL] Mario jump cutoff factor 50% failed! vy_cutoff=" << vy_cutoff 
-                      << ", expected=" << vy_full * 0.5f << std::endl;
+        if (std::abs(vy_cutoff - vy_full * mario_physics::kJumpCutoffFactor) > 0.01f) {
+            std::cerr << "[FAIL] Mario jump cutoff factor failed! vy_cutoff=" << vy_cutoff
+                      << ", expected=" << vy_full * mario_physics::kJumpCutoffFactor << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Mario variable jump cutoff (50% damping) verified (vy=" << vy_cutoff << ")" << std::endl;
+        std::cout << "  [PASS] Mario variable jump cutoff verified (vy=" << vy_cutoff << ")" << std::endl;
 
         // 模拟重力下落与落地回弹（并对比短跳与长跳实测顶点高度差）
         float base_y = 65.0f;
@@ -872,8 +890,8 @@ void RunGamesSelfTest() {
             long_min_y = std::min(long_min_y, mario.GetMarioY());
         }
         float long_peak = base_y - long_min_y;
-        if (long_peak - short_peak < 15.0f) {
-            std::cerr << "[FAIL] Mario short vs long jump height delta too small! short=" << short_peak
+        if (long_peak < 34.0f || long_peak - short_peak < 20.0f) {
+            std::cerr << "[FAIL] Mario short vs long jump height delta invalid! short=" << short_peak
                       << ", long=" << long_peak << std::endl;
             std::exit(1);
         }
@@ -894,24 +912,45 @@ void RunGamesSelfTest() {
         }
         std::cout << "  [PASS] Mario horizontal wall collision & clamping verified (X=" << mario.GetMarioX() << ")" << std::endl;
 
-        // 4.5 摄像机单向向右平滑推进与禁止逆行 (Task 4.3)
+        // 4.5 弹性有限回头双向摄像机与正相关回退预算验证 (v1.2.0)
         float init_cam = mario.GetCameraX();
         mario.ForceSetPosition(260.0f, 65.0f);
-        mario.Update(0.016f);
-        float new_cam = mario.GetCameraX();
-        if (new_cam <= init_cam) {
-            std::cerr << "[FAIL] Camera did not scroll right following Mario! cam=" << new_cam << std::endl;
+        for (int i = 0; i < 20; ++i) mario.Update(0.016f);
+        float pushed_cam = mario.GetCameraX();
+        float budget_at_260 = mario.GetBacktrackBudget();
+        float min_cam_at_260 = mario.GetMinCameraX();
+        if (pushed_cam <= init_cam || min_cam_at_260 >= pushed_cam - 10.0f) {
+            std::cerr << "[FAIL] Camera did not scroll right or failed to open elastic backtrack budget! cam="
+                      << pushed_cam << ", min_cam=" << min_cam_at_260 << std::endl;
             std::exit(1);
         }
-        // 测试逆行截断：向左移动至摄像机左边缘外，马里奥应被硬性阻挡在 camera_x
-        mario.ForceSetPosition(new_cam - 10.0f, 65.0f);
-        mario.Update(0.016f);
-        if (mario.GetMarioX() < new_cam) {
-            std::cerr << "[FAIL] Mario breached camera left boundary! MarioX=" << mario.GetMarioX() 
-                      << ", CameraX=" << new_cam << std::endl;
+        // 允许在弹性预算内向左适当回头，镜头应随之平滑回拉
+        mario.ForceSetPosition(pushed_cam - 12.0f, 65.0f);
+        for (int i = 0; i < 25; ++i) mario.Update(0.016f);
+        if (mario.GetCameraX() >= pushed_cam - 5.0f) {
+            std::cerr << "[FAIL] Elastic camera did not pull back when Mario backtracked! cam="
+                      << mario.GetCameraX() << ", pushed_cam=" << pushed_cam << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Mario single-direction camera push & left-boundary clamp verified (CamX=" << new_cam << ")" << std::endl;
+        // 超过动态回退极限 min_camera_x 时应被阻挡止步
+        mario.ForceSetPosition(min_cam_at_260 - 15.0f, 65.0f);
+        mario.Update(0.016f);
+        if (mario.GetMarioX() < min_cam_at_260 - 0.01f) {
+            std::cerr << "[FAIL] Mario breached elastic backtrack limit! MarioX=" << mario.GetMarioX()
+                      << ", MinCamX=" << min_cam_at_260 << std::endl;
+            std::exit(1);
+        }
+        // 继续向前推进至 x=400，回退预算必须随向前移动距离正相关增长
+        mario.ForceSetPosition(400.0f, 65.0f);
+        mario.Update(0.016f);
+        float budget_at_400 = mario.GetBacktrackBudget();
+        if (budget_at_400 <= budget_at_260) {
+            std::cerr << "[FAIL] Backtrack budget did not grow with forward progress! b260="
+                      << budget_at_260 << ", b400=" << budget_at_400 << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario elastic limited-backtrack camera verified (budget@260="
+                  << budget_at_260 << "px -> budget@400=" << budget_at_400 << "px)" << std::endl;
 
         // 4.6 障碍物跳跃越障验证 (24像素高管与跨沟大跳)
         // 验证 4格高水管 (Col 57 = 342px, PipeTop = 48px, 高24px) 跑跳越障
@@ -1116,15 +1155,18 @@ void RunGamesSelfTest() {
         std::cout << "  [PASS] Mario Reset state clean" << std::endl;
     }
 
+    db.Close();
+    CleanupSqliteTestFiles("test_arcade.db");
     std::cout << "----------------------------------------" << std::endl;
     std::cout << "[SUCCESS] ALL Day 5 Game Tests Passed 100%!" << std::endl;
     std::cout << "========================================" << std::endl;
 }
 
-// 初始化用户偏好（语言、按键绑定、音效与 CRT 扫描线）
+// 初始化用户偏好（语言、按键绑定、音效、速度/地图调优与 CRT 扫描线）
 void LoadUserPreferences(LocalDatabase& db, TerminalCanvas& canvas) {
     I18n::Instance().LoadFromDatabase();
     KeyBindings::Instance().LoadFromDatabase();
+    GameplayConfig::Instance().LoadFromDatabase();
     RetroAudio::Instance().LoadFromDatabase();
     RetroAudio::Instance().Init();
     if (db.IsOpen()) {
@@ -1187,10 +1229,14 @@ void RunGameSession(std::unique_ptr<IGame> game,
                     int custom_h = 0,
                     const ChallengeConfig* challenge_cfg = nullptr,
                     const GhostReplay* external_ghost = nullptr,
-                    std::string* out_exported_path = nullptr) {
+                    std::string* out_exported_path = nullptr,
+                    const GameplayOverride* gameplay_override = nullptr) {
     if (!game) return;
 
     ConfigureGameChallengeAndGhost(*game, challenge_cfg, external_ghost, LocalDatabase::Instance());
+    if (gameplay_override && gameplay_override->HasAny()) {
+        game->SetGameplayOverride(*gameplay_override);
+    }
 
     driver.ClearScreen();
     canvas.ForceRedraw();
@@ -1256,6 +1302,10 @@ void RunGameSession(std::unique_ptr<IGame> game,
 
             if (settings.IsOpen()) {
                 settings.HandleInput(key, canvas);
+                if (settings.ConsumeTuningChanged()) {
+                    game->RefreshGameplayConfig();
+                    canvas.ForceRedraw();
+                }
             } else if (manual.IsOpen()) {
                 manual.HandleInput(key);
                 if (manual.ConsumeOpenSettingsRequest()) {
@@ -1334,7 +1384,8 @@ void RunGameHost(std::unique_ptr<IGame> game,
                  int custom_w = 0,
                  int custom_h = 0,
                  const ChallengeConfig* challenge_cfg = nullptr,
-                 const GhostReplay* external_ghost = nullptr) {
+                 const GhostReplay* external_ghost = nullptr,
+                 const GameplayOverride* gameplay_override = nullptr) {
     if (!game) return;
     std::string game_id = game->GetGameId();
 
@@ -1361,7 +1412,7 @@ void RunGameHost(std::unique_ptr<IGame> game,
 
     std::string last_exported_path;
     RunGameSession(std::move(game), driver, canvas, custom_w, custom_h,
-                   challenge_cfg, external_ghost, &last_exported_path);
+                   challenge_cfg, external_ghost, &last_exported_path, gameplay_override);
 
     RetroAudio::Instance().Shutdown();
     cloud.WaitForIdle(300);
@@ -2130,7 +2181,15 @@ int RunConfigCommand(int argc, char* argv[]) {
     }
 
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    I18n::Instance().LoadFromDatabase();
     std::string action = (argc >= 3) ? argv[2] : "show";
+    int exit_code = 0;
+
+    auto toLowerAscii = [](std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    };
 
     if (action == "set-url" && argc >= 4) {
         std::string url = argv[3];
@@ -2159,11 +2218,72 @@ int RunConfigCommand(int argc, char* argv[]) {
         LangPreference lp = I18n::PreferenceFromString(argv[3]);
         I18n::Instance().SetPreference(lp, true);
         std::cout << "[OK] Language preference saved: " << I18n::Instance().GetPreferenceAsciiName() << "\n";
+    } else if (action == "set-speed" && argc >= 5) {
+        std::string gid = toLowerAscii(argv[3]);
+        if (gid != "dino" && gid != "snake" && gid != "tetris") {
+            std::cerr << "[ERROR] Speed tier supports: dino, snake, tetris\n";
+            db.Close();
+            return 1;
+        }
+        SpeedTier tier = SpeedTier::Medium;
+        if (!GameplayConfig::TryParseSpeedTier(argv[4], tier)) {
+            std::cerr << "[ERROR] Invalid speed tier: " << argv[4]
+                      << " (use: low | medium | high | extra_high)\n";
+            db.Close();
+            return 1;
+        }
+        GameplayConfig::Instance().LoadFromDatabase();
+        GameplayConfig::Instance().SetSpeedTier(gid, tier, true);
+        std::cout << "[OK] " << gid << " start speed saved: " << GameplayConfig::SpeedTierToString(tier) << "\n";
+        std::cout << "     Effect: " << GameplayConfig::DescribeSpeedTierEffect(gid, tier) << "\n";
+    } else if (action == "set-accel" && argc >= 5) {
+        std::string gid = toLowerAscii(argv[3]);
+        if (gid != "dino" && gid != "snake" && gid != "tetris") {
+            std::cerr << "[ERROR] Accel factor alpha supports: dino, snake, tetris\n";
+            db.Close();
+            return 1;
+        }
+        float alpha = 1.0f;
+        if (!GameplayConfig::TryParseAccelAlpha(argv[4], alpha)) {
+            std::cerr << "[ERROR] Invalid accel alpha: " << argv[4]
+                      << " (use a number in 0.0 .. 3.0, e.g. 0.0, 0.5, 1.0, 1.5, 2.0)\n";
+            db.Close();
+            return 1;
+        }
+        GameplayConfig::Instance().LoadFromDatabase();
+        GameplayConfig::Instance().SetAccelAlpha(gid, alpha, true);
+        std::cout << "[OK] " << gid << " accel alpha saved: " << GameplayConfig::FormatAccelAlpha(alpha) << "\n";
+        std::cout << "     Effect: " << GameplayConfig::DescribeAccelAlphaEffect(gid, alpha) << "\n";
+    } else if (action == "set-map" && argc >= 4) {
+        DinoMapSize sz = DinoMapSize::Medium;
+        if (!GameplayConfig::TryParseDinoMapSize(argv[3], sz)) {
+            std::cerr << "[ERROR] Invalid Dino map size: " << argv[3]
+                      << " (use: small | medium | large)\n";
+            db.Close();
+            return 1;
+        }
+        GameplayConfig::Instance().LoadFromDatabase();
+        GameplayConfig::Instance().SetDinoMapSize(sz, true);
+        DinoMapDims dims = GameplayConfig::GetDinoMapDims(sz);
+        std::cout << "[OK] Dino fixed map size saved: " << GameplayConfig::DinoMapSizeToString(sz)
+                  << " (" << dims.width << "x" << dims.height << ")\n";
+        std::cout << "     Effect: " << GameplayConfig::DescribeDinoMapSizeEffect(sz) << "\n";
+    } else if (action == "reset-tuning") {
+        GameplayConfig::Instance().ResetToDefaults(true);
+        std::cout << "[OK] All game speed tiers, accel alpha (1.0x) & Dino map size (medium) reset to defaults.\n";
     } else if (action == "show") {
         std::string ep = cloud.GetEndpoint();
         std::string key = cloud.GetApiKey();
         PaletteTheme theme = PaletteFromString(db.GetConfig("palette", "nes"));
-        I18n::Instance().LoadFromDatabase();
+        GameplayConfig::Instance().LoadFromDatabase();
+        const GameplayConfig& gc = GameplayConfig::Instance();
+        GameSpeedConfig ds = gc.GetSpeedConfig("dino");
+        GameSpeedConfig ss = gc.GetSpeedConfig("snake");
+        GameSpeedConfig ts = gc.GetSpeedConfig("tetris");
+        DinoMapDims ddims = GameplayConfig::GetDinoMapDims(gc.GetDinoMapSize());
+        DinoSpeedParams dp = GameplayConfig::GetDinoSpeedParams(ds.tier);
+        SnakeSpeedParams sp = GameplayConfig::GetSnakeSpeedParams(ss.tier);
+        TetrisSpeedParams tp = GameplayConfig::GetTetrisSpeedParams(ts.tier);
         std::cout << "\n=======================================================\n";
         std::cout << "   R E T R O   A R C A D E   //   C O N F I G\n";
         std::cout << "=======================================================\n";
@@ -2174,23 +2294,49 @@ int RunConfigCommand(int argc, char* argv[]) {
         std::cout << "  Color Theme    : " << PaletteDisplayName(theme) << " (" << PaletteToString(theme) << ")\n";
         std::cout << "  Free PB Ghost  : " << (db.IsFreeModeGhostEnabled() ? "ON" : "OFF") << "\n";
         std::cout << "  Ghost Dir      : " << db.GetGhostExportDirectory() << "\n";
+        std::cout << "  -----------------------------------------------------\n";
+        std::cout << "  [GAMEPLAY TUNING (Free Play; Daily locks Medium/1.0x)]\n";
+        std::cout << "  Dino           : speed=" << GameplayConfig::SpeedTierToString(ds.tier)
+                  << " (" << static_cast<int>(dp.base_speed) << "->" << static_cast<int>(dp.max_speed) << " px/s)"
+                  << ", alpha=" << GameplayConfig::FormatAccelAlpha(ds.accel_alpha)
+                  << ", map=" << GameplayConfig::DinoMapSizeToString(gc.GetDinoMapSize())
+                  << " (" << ddims.width << "x" << ddims.height << ")\n";
+        std::cout << "  Snake          : speed=" << GameplayConfig::SpeedTierToString(ss.tier)
+                  << " (" << static_cast<int>(std::round(sp.base_interval * 1000.0f)) << "->"
+                  << static_cast<int>(std::round(sp.min_interval * 1000.0f)) << " ms)"
+                  << ", alpha=" << GameplayConfig::FormatAccelAlpha(ss.accel_alpha) << "\n";
+        std::cout << "  Tetris         : speed=" << GameplayConfig::SpeedTierToString(ts.tier)
+                  << " (" << static_cast<int>(std::round(tp.base_interval * 1000.0f)) << "->"
+                  << static_cast<int>(std::round(tp.min_interval * 1000.0f)) << " ms)"
+                  << ", alpha=" << GameplayConfig::FormatAccelAlpha(ts.accel_alpha) << "\n";
+        std::cout << "  -----------------------------------------------------\n";
         std::cout << "  Cloud Endpoint : " << (ep.empty() ? "(not configured)" : ep) << "\n";
         std::cout << "  Cloud API Key  : " << (key.empty() ? "(none)" : "***configured***") << "\n";
         std::cout << "  Pending Sync   : " << db.GetPendingSyncCount() << " record(s)\n";
         std::cout << "=======================================================\n\n";
     } else {
-        std::cout << "Usage:\n"
-                  << "  retro config show\n"
-                  << "  retro config set-url <https://your-worker.workers.dev>\n"
-                  << "  retro config clear-url\n"
-                  << "  retro config set-name <nickname>\n"
-                  << "  retro config set-theme <nes|matrix|gameboy|amber>\n"
-                  << "  retro config set-lang <auto|zh|en>\n"
-                  << "  retro config set-key <api-key>\n";
+        bool is_help = (action == "help" || action == "--help" || action == "-h");
+        std::ostream& os = is_help ? std::cout : std::cerr;
+        if (!is_help) {
+            os << "[ERROR] Unknown or incomplete config command: " << action << "\n";
+            exit_code = 1;
+        }
+        os << "Usage:\n"
+           << "  retro config show\n"
+           << "  retro config set-speed <dino|snake|tetris> <low|medium|high|extra_high>\n"
+           << "  retro config set-accel <dino|snake|tetris> <0.0..3.0>\n"
+           << "  retro config set-map <small|medium|large>\n"
+           << "  retro config reset-tuning\n"
+           << "  retro config set-url <https://your-worker.workers.dev>\n"
+           << "  retro config clear-url\n"
+           << "  retro config set-name <nickname>\n"
+           << "  retro config set-theme <nes|matrix|gameboy|amber>\n"
+           << "  retro config set-lang <auto|zh|en>\n"
+           << "  retro config set-key <api-key>\n";
     }
 
     db.Close();
-    return 0;
+    return exit_code;
 }
 
 // v1.1.0: 工厂与 CLI 工具函数
@@ -2256,6 +2402,7 @@ int RunDirectGameCli(const std::string& game_id,
 
     std::string custom_seed;
     std::string ghost_path;
+    GameplayOverride gameplay_ov;
     for (int i = arg_start; i < argc; ++i) {
         std::string opt = argv[i];
         if (opt == "--seed" && i + 1 < argc) {
@@ -2272,6 +2419,42 @@ int RunDirectGameCli(const std::string& game_id,
                 return 1;
             }
             ghost_path = val;
+        } else if (opt == "--speed" && i + 1 < argc) {
+            if (game_id == "mario") {
+                std::cerr << "[Retro Arcade] --speed is supported for dino, snake and tetris.\n";
+                return 1;
+            }
+            SpeedTier tier = SpeedTier::Medium;
+            if (!GameplayConfig::TryParseSpeedTier(argv[++i], tier)) {
+                std::cerr << "[Retro Arcade] Invalid --speed value (use: low | medium | high | extra_high).\n";
+                return 1;
+            }
+            gameplay_ov.has_speed_tier = true;
+            gameplay_ov.speed_tier = tier;
+        } else if (opt == "--accel" && i + 1 < argc) {
+            if (game_id == "mario") {
+                std::cerr << "[Retro Arcade] --accel is supported for dino, snake and tetris.\n";
+                return 1;
+            }
+            float alpha = 1.0f;
+            if (!GameplayConfig::TryParseAccelAlpha(argv[++i], alpha)) {
+                std::cerr << "[Retro Arcade] Invalid --accel value (use 0.0 .. 3.0, e.g. 0.0, 1.0, 1.5).\n";
+                return 1;
+            }
+            gameplay_ov.has_accel_alpha = true;
+            gameplay_ov.accel_alpha = alpha;
+        } else if (opt == "--map" && i + 1 < argc) {
+            if (game_id != "dino") {
+                std::cerr << "[Retro Arcade] --map is only supported for dino (small | medium | large).\n";
+                return 1;
+            }
+            DinoMapSize sz = DinoMapSize::Medium;
+            if (!GameplayConfig::TryParseDinoMapSize(argv[++i], sz)) {
+                std::cerr << "[Retro Arcade] Invalid --map value (use: small | medium | large).\n";
+                return 1;
+            }
+            gameplay_ov.has_dino_map_size = true;
+            gameplay_ov.dino_map_size = sz;
         } else {
             std::cerr << "[Retro Arcade] Unknown or incomplete option: " << opt << "\n";
             return 1;
@@ -2315,7 +2498,12 @@ int RunDirectGameCli(const std::string& game_id,
         cfg.ghost_enabled = true;
     }
 
-    RunGameHost(std::move(game), custom_w, custom_h, &cfg, ext_ptr);
+    if (cfg.IsDaily() && gameplay_ov.HasAny()) {
+        std::cout << "[Retro Arcade] Note: Daily Challenge locks standard speed (medium), accel (1.0x) and Dino map (medium).\n";
+    }
+
+    RunGameHost(std::move(game), custom_w, custom_h, &cfg, ext_ptr,
+                gameplay_ov.HasAny() ? &gameplay_ov : nullptr);
     return 0;
 }
 
@@ -2768,10 +2956,375 @@ void RunDailyLobbyAndSettingsSelfTest() {
     std::cout << "[PASS] Scoped KeyBindings (D/V/X), Free-Mode PB Ghost setting & Daily Lobby bilingual render verified" << std::endl;
 }
 
+// v1.2.0 自动化自测套件: 恐龙宽容判定与固定场地、三游戏独立速度挡位与 α 增速、每日模式标准锁与设置面板
+void RunV120TuningAndFixesSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.2.0] Running Hitbox, Fixed Arena, Speed Tiers & Accel Alpha Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    CleanupSqliteTestFiles("test_v120_tuning.db");
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open("test_v120_tuning.db")) {
+        std::cerr << "[FAIL] Failed to open test_v120_tuning.db!" << std::endl;
+        std::exit(1);
+    }
+
+    GameplayConfig& gc = GameplayConfig::Instance();
+    gc.ResetToDefaults(true);
+
+    // 1. 小恐龙宽容判定盒验证：外缘轻微擦边不冤死，中心实心碰撞准确死亡
+    {
+        DinoGame dino;
+        dino.Init(120, 80);
+        dino.ForceClearObstacles();
+        // 外刺尖轻微擦边 (obs.x = dino_x + 8.5 -> 碰撞盒左缘 dino_x + 10.5，在恐龙腿/躯干外)
+        dino.ForceSpawnObstacle(ObstacleType::CactusSingle, dino.GetDinoX() + 8.5f);
+        dino.Update(0.001f);
+        if (dino.IsGameOver()) {
+            std::cerr << "[FAIL] Dino relaxed hitbox still killed on outer edge graze!" << std::endl;
+            std::exit(1);
+        }
+        // 中心实心碰撞必死
+        dino.Reset();
+        dino.ForceClearObstacles();
+        dino.ForceSpawnObstacle(ObstacleType::CactusSingle, dino.GetDinoX() + 3.0f);
+        dino.Update(0.016f);
+        if (!dino.IsGameOver()) {
+            std::cerr << "[FAIL] Dino failed to detect direct core cactus collision!" << std::endl;
+            std::exit(1);
+        }
+        // 低飞翼龙站立必撞
+        dino.Reset();
+        dino.ForceClearObstacles();
+        dino.ForceSpawnObstacle(ObstacleType::BirdLow, dino.GetDinoX() + 5.0f);
+        dino.Update(0.016f);
+        if (!dino.IsGameOver()) {
+            std::cerr << "[FAIL] Standing Dino failed to collide with BirdLow!" << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] Dino player-favorable core hitbox (edge graze forgiven, core & BirdLow accurate) verified" << std::endl;
+
+    // 2. 小恐龙 小/中/大 居中固定逻辑场地与放缩边框解耦验证
+    {
+        gc.SetDinoMapSize(DinoMapSize::Small, true);
+        DinoGame dino;
+        dino.Init(140, 80);
+        if (dino.GetArenaWidth() != 80 || dino.GetArenaHeight() != 44 || dino.IsArenaClamped()) {
+            std::cerr << "[FAIL] Dino Small arena dimensions wrong: "
+                      << dino.GetArenaWidth() << "x" << dino.GetArenaHeight() << std::endl;
+            std::exit(1);
+        }
+        // 拖拽放大终端边框：逻辑场地尺寸必须保持 80x44 不变，仅重新居中
+        dino.OnResize(180, 96);
+        if (dino.GetArenaWidth() != 80 || dino.GetArenaHeight() != 44 ||
+            dino.GetArenaOffsetX() != 50 || dino.IsArenaClamped()) {
+            std::cerr << "[FAIL] Dino Small arena changed on terminal enlarge! w="
+                      << dino.GetArenaWidth() << ", ox=" << dino.GetArenaOffsetX() << std::endl;
+            std::exit(1);
+        }
+        // 大地图在窄终端下自动安全夹紧并触发提示标志
+        gc.SetDinoMapSize(DinoMapSize::Large, true);
+        dino.RefreshGameplayConfig();
+        dino.OnResize(100, 50);
+        if (!dino.IsArenaClamped() || dino.GetArenaWidth() != 100 || dino.GetArenaHeight() != 50) {
+            std::cerr << "[FAIL] Dino Large arena did not safely clamp on narrow terminal!" << std::endl;
+            std::exit(1);
+        }
+        TerminalCanvas c_large(100, 50);
+        dino.Render(c_large);
+    }
+    std::cout << "[PASS] Dino fixed centered arena (S/M/L), resize invariance & narrow-window clamping verified" << std::endl;
+
+    // 3. 三款游戏独立起始速度挡位、增速倍率 α 与 SQLite 持久化验证
+    {
+        gc.SetSpeedTier("dino", SpeedTier::ExtraHigh, true);
+        gc.SetAccelAlpha("dino", 0.0f, true);
+        gc.SetDinoMapSize(DinoMapSize::Large, true);
+
+        gc.SetSpeedTier("snake", SpeedTier::Low, true);
+        gc.SetAccelAlpha("snake", 2.0f, true);
+
+        gc.SetSpeedTier("tetris", SpeedTier::High, true);
+        gc.SetAccelAlpha("tetris", 0.5f, true);
+
+        // 重载数据库验证独立持久化
+        gc.ResetToDefaults(false);
+        gc.LoadFromDatabase();
+        if (gc.GetSpeedConfig("dino").tier != SpeedTier::ExtraHigh ||
+            std::abs(gc.GetSpeedConfig("dino").accel_alpha - 0.0f) > 0.001f ||
+            gc.GetDinoMapSize() != DinoMapSize::Large ||
+            gc.GetSpeedConfig("snake").tier != SpeedTier::Low ||
+            std::abs(gc.GetSpeedConfig("snake").accel_alpha - 2.0f) > 0.001f ||
+            gc.GetSpeedConfig("tetris").tier != SpeedTier::High ||
+            std::abs(gc.GetSpeedConfig("tetris").accel_alpha - 0.5f) > 0.001f) {
+            std::cerr << "[FAIL] Per-game GameplayConfig SQLite persistence mismatch!" << std::endl;
+            std::exit(1);
+        }
+
+        // Dino ExtraHigh + α=0.0 -> 跑 180 帧保持 82 px/s 匀速
+        DinoGame dino;
+        dino.Init(160, 80);
+        dino.ForceClearObstacles();
+        for (int i = 0; i < 180; ++i) dino.Update(0.016f);
+        if (dino.GetScore() <= 0 || std::abs(dino.GetCurrentSpeed() - 82.0f) > 0.01f) {
+            std::cerr << "[FAIL] Dino ExtraHigh alpha=0.0 did not remain flat 82 px/s! speed="
+                      << dino.GetCurrentSpeed() << std::endl;
+            std::exit(1);
+        }
+
+        // Snake Low (130ms) + α=2.0 -> 吃 1 颗红苹果降 4ms 至 126ms
+        SnakeGame snake;
+        snake.Init(120, 80);
+        if (std::abs(snake.GetStepInterval() - 0.130f) > 0.001f) {
+            std::cerr << "[FAIL] Snake Low start interval mismatch: " << snake.GetStepInterval() << std::endl;
+            std::exit(1);
+        }
+        GridPoint head = snake.GetHeadPos();
+        snake.ForceSetFoodPos({head.x + 1, head.y});
+        snake.ForceStep();
+        if (std::abs(snake.GetStepInterval() - 0.126f) > 0.001f) {
+            std::cerr << "[FAIL] Snake alpha=2.0 step acceleration mismatch: " << snake.GetStepInterval() << std::endl;
+            std::exit(1);
+        }
+
+        // Tetris High (500ms) + α=0.5 -> 消 10 行升至 Lv.2 降 35ms 至 465ms
+        TetrisGame tetris;
+        tetris.Init(120, 80);
+        if (std::abs(tetris.GetGravityInterval() - 0.500f) > 0.001f) {
+            std::cerr << "[FAIL] Tetris High start interval mismatch: " << tetris.GetGravityInterval() << std::endl;
+            std::exit(1);
+        }
+        for (int round = 0; round < 3; ++round) {
+            int rows = (round < 2) ? 4 : 2;
+            for (int r = 20 - rows; r < 20; ++r) {
+                for (int c = 0; c < TetrisGame::kBoardWidth; ++c) {
+                    tetris.ForceSetCell(c, r, TetrominoType::I);
+                }
+            }
+            tetris.ForceClearFullLines();
+        }
+        if (tetris.GetLevel() != 2 || std::abs(tetris.GetGravityInterval() - 0.465f) > 0.001f) {
+            std::cerr << "[FAIL] Tetris alpha=0.5 gravity scaling mismatch! level="
+                      << tetris.GetLevel() << ", interval=" << tetris.GetGravityInterval() << std::endl;
+            std::exit(1);
+        }
+
+        // 4. 每日同种挑战强制锁定标准参数 (Medium / α=1.0x / Dino Medium 120x54)
+        ChallengeConfig daily_cfg{RunMode::Daily, "2026-12-20", 12345u, true, false};
+        GameplayOverride cli_ov{true, SpeedTier::ExtraHigh, true, 2.5f, true, DinoMapSize::Large};
+
+        DinoGame d_daily;
+        d_daily.ConfigureChallenge(daily_cfg);
+        d_daily.SetGameplayOverride(cli_ov);
+        d_daily.Init(160, 80);
+        if (d_daily.GetActiveSpeedTier() != SpeedTier::Medium ||
+            std::abs(d_daily.GetActiveAccelAlpha() - 1.0f) > 0.001f ||
+            d_daily.GetActiveMapSize() != DinoMapSize::Medium ||
+            d_daily.GetArenaWidth() != 120 || d_daily.GetArenaHeight() != 54) {
+            std::cerr << "[FAIL] Dino Daily mode failed to lock standard Medium/1.0x/Medium!" << std::endl;
+            std::exit(1);
+        }
+
+        SnakeGame s_daily;
+        s_daily.ConfigureChallenge(daily_cfg);
+        s_daily.SetGameplayOverride(cli_ov);
+        s_daily.Init(120, 80);
+        if (s_daily.GetActiveSpeedTier() != SpeedTier::Medium ||
+            std::abs(s_daily.GetActiveAccelAlpha() - 1.0f) > 0.001f ||
+            std::abs(s_daily.GetStepInterval() - 0.095f) > 0.001f) {
+            std::cerr << "[FAIL] Snake Daily mode failed to lock standard Medium/1.0x!" << std::endl;
+            std::exit(1);
+        }
+
+        TetrisGame t_daily;
+        t_daily.ConfigureChallenge(daily_cfg);
+        t_daily.SetGameplayOverride(cli_ov);
+        t_daily.Init(120, 80);
+        if (t_daily.GetActiveSpeedTier() != SpeedTier::Medium ||
+            std::abs(t_daily.GetActiveAccelAlpha() - 1.0f) > 0.001f ||
+            std::abs(t_daily.GetGravityInterval() - 0.800f) > 0.001f) {
+            std::cerr << "[FAIL] Tetris Daily mode failed to lock standard Medium/1.0x!" << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] Independent per-game Speed Tiers, Accel alpha curves, SQLite reload & Daily lock verified" << std::endl;
+
+    // 5. SettingsOverlay 新增调优行交互、实时双语效果说明与一键复位验证
+    {
+        gc.ResetToDefaults(true);
+        TerminalCanvas canvas(100, 56);
+        SettingsOverlay settings;
+        settings.Open();
+
+        settings.SelectRow(5); // Dino Speed -> High
+        settings.HandleInput(KeyCode::Right, canvas);
+        if (gc.GetSpeedConfig("dino").tier != SpeedTier::High || !settings.ConsumeTuningChanged()) {
+            std::cerr << "[FAIL] SettingsOverlay Dino speed right-step failed!" << std::endl;
+            std::exit(1);
+        }
+        I18n::Instance().SetPreference(LangPreference::Zh, false);
+        std::string zh_hint = settings.GetCurrentRowHint();
+        I18n::Instance().SetPreference(LangPreference::En, false);
+        std::string en_hint = settings.GetCurrentRowHint();
+        if (zh_hint.empty() || en_hint.empty()) {
+            std::cerr << "[FAIL] SettingsOverlay parameter effect hint missing!" << std::endl;
+            std::exit(1);
+        }
+
+        settings.SelectRow(6); // Dino Accel α -> 0.75x (Left from 1.0x)
+        settings.HandleInput(KeyCode::Left, canvas);
+        if (std::abs(gc.GetSpeedConfig("dino").accel_alpha - 0.75f) > 0.001f) {
+            std::cerr << "[FAIL] SettingsOverlay Dino accel alpha left-step failed!" << std::endl;
+            std::exit(1);
+        }
+        settings.Render(canvas);
+
+        settings.SelectRow(SettingsOverlay::RowResetTuning); // Reset Speed & Map Tuning
+        settings.HandleInput(KeyCode::Enter, canvas);
+        if (gc.GetSpeedConfig("dino").tier != SpeedTier::Medium ||
+            std::abs(gc.GetSpeedConfig("dino").accel_alpha - 1.0f) > 0.001f ||
+            gc.GetDinoMapSize() != DinoMapSize::Medium) {
+            std::cerr << "[FAIL] SettingsOverlay Reset Tuning button failed!" << std::endl;
+            std::exit(1);
+        }
+        // 紧凑极矮画布 (60x20) 渲染回归：不得崩溃或将提示覆盖至列表行
+        TerminalCanvas compact_canvas(60, 20);
+        settings.SelectRow(SettingsOverlay::RowDinoSpeed);
+        settings.Render(compact_canvas);
+        settings.Close();
+    }
+    std::cout << "[PASS] SettingsOverlay tuning rows, live bilingual effect hints, compact render & reset verified" << std::endl;
+
+    // 6. 严格边界与回归验证：解析器拒收、小恐龙极矮夹紧与小图高速间距、局内热改覆盖 CLI、马里奥极端缩放
+    {
+        float parsed_a = 1.0f;
+        SpeedTier parsed_t = SpeedTier::Medium;
+        DinoMapSize parsed_m = DinoMapSize::Medium;
+        if (GameplayConfig::TryParseAccelAlpha("-0.0", parsed_a) ||
+            GameplayConfig::TryParseAccelAlpha("-1.0", parsed_a) ||
+            GameplayConfig::TryParseAccelAlpha("3.5", parsed_a) ||
+            GameplayConfig::TryParseAccelAlpha("0x1p0", parsed_a) ||
+            GameplayConfig::TryParseAccelAlpha("nan", parsed_a) ||
+            GameplayConfig::TryParseAccelAlpha("inf", parsed_a) ||
+            GameplayConfig::TryParseSpeedTier("turbo", parsed_t) ||
+            GameplayConfig::TryParseDinoMapSize("huge", parsed_m)) {
+            std::cerr << "[FAIL] GameplayConfig strict parsers failed to reject invalid inputs!" << std::endl;
+            std::exit(1);
+        }
+        if (GameplayConfig::FormatAccelAlpha(-0.0f) != "0.0x") {
+            std::cerr << "[FAIL] Negative zero alpha not normalized!" << std::endl;
+            std::exit(1);
+        }
+
+        // Dino 极矮极窄画布 (24x20) 必须严守 arena <= canvas
+        DinoGame dino_tiny;
+        dino_tiny.Init(24, 20);
+        if (!dino_tiny.IsArenaClamped() || dino_tiny.GetArenaWidth() > 24 || dino_tiny.GetArenaHeight() > 20) {
+            std::cerr << "[FAIL] Dino tiny viewport clamp violated canvas bounds: "
+                      << dino_tiny.GetArenaWidth() << "x" << dino_tiny.GetArenaHeight() << std::endl;
+            std::exit(1);
+        }
+        TerminalCanvas c_tiny(24, 20);
+        dino_tiny.Render(c_tiny);
+
+        // Dino Small (80x44) + ExtraHigh (82 px/s) 下：即使首个障碍已移出左屏回收，后续障碍间距仍严格 >= min_gap
+        gc.SetDinoMapSize(DinoMapSize::Small, true);
+        gc.SetSpeedTier("dino", SpeedTier::ExtraHigh, true);
+        gc.SetAccelAlpha("dino", 0.0f, true);
+        DinoGame dino_small_fast;
+        dino_small_fast.Init(120, 60);
+        float last_spawn_travel = -999.0f;
+        float travel = 0.0f;
+        size_t prev_count = 0;
+        float prev_back_x = -9999.0f;
+        int spawns_observed = 0;
+        for (int f = 0; f < 360 && spawns_observed < 3; ++f) {
+            dino_small_fast.Update(1.0f / 60.0f);
+            travel += dino_small_fast.GetCurrentSpeed() / 60.0f;
+            if (dino_small_fast.IsGameOver()) {
+                dino_small_fast.SimulateJump();
+                break;
+            }
+            const auto& obs = dino_small_fast.GetObstacles();
+            if (!obs.empty() && (obs.size() > prev_count || obs.back().x > prev_back_x + 5.0f)) {
+                if (spawns_observed > 0) {
+                    float gap_travel = travel - last_spawn_travel;
+                    if (gap_travel < 88.0f) {
+                        std::cerr << "[FAIL] Dino Small+ExtraHigh obstacle gap collapsed: " << gap_travel << std::endl;
+                        std::exit(1);
+                    }
+                }
+                last_spawn_travel = travel;
+                spawns_observed++;
+            }
+            prev_count = obs.size();
+            prev_back_x = obs.empty() ? -9999.0f : obs.back().x;
+            // 始终腾空避障以确保跑够多次刷障
+            if (dino_small_fast.GetDinoY() <= 0.01f && !obs.empty() && obs.front().x < dino_small_fast.GetDinoX() + 18.0f) {
+                dino_small_fast.SimulateJump();
+            }
+        }
+        if (spawns_observed < 2) {
+            std::cerr << "[FAIL] Dino Small+ExtraHigh did not spawn enough obstacles to verify gap!" << std::endl;
+            std::exit(1);
+        }
+
+        // CLI GameplayOverride 启动后，局内 [O] 修改设置触发 RefreshGameplayConfig 必须生效
+        GameplayOverride ov{true, SpeedTier::ExtraHigh, true, 2.0f, true, DinoMapSize::Large};
+        DinoGame dino_ov;
+        dino_ov.SetGameplayOverride(ov);
+        dino_ov.Init(160, 80);
+        if (dino_ov.GetActiveSpeedTier() != SpeedTier::ExtraHigh) {
+            std::cerr << "[FAIL] Initial CLI GameplayOverride did not apply!" << std::endl;
+            std::exit(1);
+        }
+        gc.SetSpeedTier("dino", SpeedTier::Low, true);
+        dino_ov.RefreshGameplayConfig();
+        if (dino_ov.GetActiveSpeedTier() != SpeedTier::Low) {
+            std::cerr << "[FAIL] RefreshGameplayConfig did not supersede CLI override!" << std::endl;
+            std::exit(1);
+        }
+
+        // Mario 极端窄屏推进后大幅拉宽窗口 (60 -> 340) 与缩窄窗口 (340 -> 60)，绝不出现 min_cam > max_cam 或瞬移
+        MarioGame mario_resize;
+        mario_resize.Init(60, 80);
+        mario_resize.ForceClearEntities();
+        mario_resize.ForceSetPosition(810.0f, 65.0f);
+        for (int i = 0; i < 15; ++i) mario_resize.Update(0.016f);
+        mario_resize.OnResize(340, 80);
+        mario_resize.Update(0.016f);
+        float max_cam_340 = std::max(0.0f, static_cast<float>(mario_resize.GetLevelMap().GetWidthPixels() - 340));
+        if (mario_resize.GetMinCameraX() > max_cam_340 + 0.01f ||
+            mario_resize.GetCameraX() > max_cam_340 + 0.01f ||
+            mario_resize.GetCameraX() < mario_resize.GetMinCameraX() - 0.01f) {
+            std::cerr << "[FAIL] Mario camera invariants broken after wide resize!" << std::endl;
+            std::exit(1);
+        }
+        float x_before_narrow = mario_resize.GetMarioX();
+        mario_resize.OnResize(60, 80);
+        mario_resize.Update(0.016f);
+        if (std::abs(mario_resize.GetMarioX() - x_before_narrow) > 1.0f) {
+            std::cerr << "[FAIL] Mario position teleported on narrow resize!" << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] Strict parsers, Dino tiny/Small+ExtraHigh gap, Settings override & Mario extreme resize verified" << std::endl;
+
+    gc.ResetToDefaults(true);
+    I18n::Instance().SetPreference(LangPreference::Auto, true);
+    db.Close();
+    CleanupSqliteTestFiles("test_v120_tuning.db");
+    std::cout << "----------------------------------------" << std::endl;
+    std::cout << "[SUCCESS] ALL v1.2.0 Tuning & Fix Tests Passed!" << std::endl;
+    std::cout << "========================================" << std::endl;
+}
+
 // CLI 帮助手册
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.1.0\n";
+    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.2.0\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Interactive Lobby & Direct Game Dispatch:\n";
     std::cout << "    retro                 Launch Interactive ASCII Art Lobby\n";
@@ -2780,17 +3333,24 @@ void ShowRetroGuide() {
     std::cout << "    retro tetris          Launch Classic Retro Tetris\n";
     std::cout << "    retro mario           Launch Retro Pixel Mario Platformer\n";
     std::cout << "    retro demo            Launch Day 1 Bouncy Ball Engine Demo\n\n";
-    std::cout << "  Daily Seed Challenge & Ghost Racing (v1.1.0):\n";
+    std::cout << "  Per-Game Speed Tiers, Accel Alpha & Dino Map Size (v1.2.0):\n";
+    std::cout << "    retro <dino|snake|tetris> --speed <low|medium|high|extra_high>\n";
+    std::cout << "                              --accel <0.0..3.0>  (0.0=flat, 1.0=std)\n";
+    std::cout << "    retro dino --map <small|medium|large>  (Fixed centered arena)\n";
+    std::cout << "    retro config set-speed <game> <tier>   Persist per-game speed tier\n";
+    std::cout << "    retro config set-accel <game> <alpha>  Persist per-game accel alpha\n";
+    std::cout << "    retro config set-map <size>            Persist Dino arena size\n\n";
+    std::cout << "  Daily Seed Challenge & Ghost Racing (v1.1.0, locks standard speed/map):\n";
     std::cout << "    retro daily <game> [--seed <word>] [--ghost <file.rghost>]\n";
     std::cout << "    retro <game> --ghost <file.rghost>   Auto-match ghost's seed & race\n";
     std::cout << "    retro ghost info <file.rghost>       Inspect .rghost metadata & CRC32\n\n";
     std::cout << "  Cloud Leaderboard & Configuration:\n";
     std::cout << "    retro rank [game]     Show local records & cloud global Top 10\n";
     std::cout << "    retro sync            Force sync offline scores to Cloudflare D1\n";
-    std::cout << "    retro config          Configure cloud URL, nickname, theme & lang\n";
+    std::cout << "    retro config          Configure cloud, theme, lang & gameplay tuning\n";
     std::cout << "    retro help            Display this command reference\n\n";
     std::cout << "  Automated Verification:\n";
-    std::cout << "    retro --test-all      Run full offline automated suite (v1.1.0 + All)\n";
+    std::cout << "    retro --test-all      Run full offline automated suite (v1.2.0 + All)\n";
     std::cout << "    retro --test-games    Run headless automated tests for all 4 games\n";
     std::cout << "    retro --test-lobby    Run Day 7 ASCII lobby & 4-theme palette tests\n";
     std::cout << "    retro --test-db       Run SQLite3 automated integration tests\n";
@@ -2800,7 +3360,7 @@ void ShowRetroGuide() {
     std::cout << "    [D]       Lobby: Toggle Free Play / Daily Seed Challenge\n";
     std::cout << "    [V]       In-Game: Show / Hide Trajectory Ghost Overlay\n";
     std::cout << "    [X]       Settlement: Export .rghost (shows full saved file path)\n";
-    std::cout << "    [O / F1]  Open Settings & Custom Keybindings Overlay\n";
+    std::cout << "    [O / F1]  Open Settings (Speed Tiers, Accel a, Map & Keybinds)\n";
     std::cout << "    [H / ?]   Open Dynamic Bilingual Controls Manual\n";
     std::cout << "    [G / F2]  Quick Switch Language (EN / ZH, default: OS locale)\n";
     std::cout << "    [T]       Hot-swap Retro Theme (NES / Matrix / GameBoy / Amber)\n";
@@ -2855,11 +3415,12 @@ int main(int argc, char* argv[]) {
         RunGhostStorageSelfTest();
         RunDailyDeterminismAndGhostGamesSelfTest();
         RunDailyLobbyAndSettingsSelfTest();
+        RunV120TuningAndFixesSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();
         RunCloudSelfTest("");
-        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.1.0 SELF-TEST SUITE PASSED 100%!\n";
+        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.2.0 SELF-TEST SUITE PASSED 100%!\n";
         return 0;
     } else if (command == "--test-games") {
         RunGamesSelfTest();

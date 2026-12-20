@@ -96,6 +96,7 @@ private:
     unsigned long original_in_mode_ = 0;
     unsigned int original_cp_ = 0;
     unsigned int original_output_cp_ = 0;
+    void* active_terminal_fg_wnd_ = nullptr; // 最近接收到 PollKey 输入的前台宿主窗口，防 ConPTY/IDE 终端误拦截
 #else
     void* orig_termios_ = nullptr;
 #endif

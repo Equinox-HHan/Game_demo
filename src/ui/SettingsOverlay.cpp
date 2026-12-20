@@ -1,5 +1,6 @@
 #include "ui/SettingsOverlay.h"
 #include "db/LocalDatabase.h"
+#include "engine/GameplayConfig.h"
 #include "engine/I18n.h"
 #include "engine/RetroAudio.h"
 
@@ -8,12 +9,13 @@
 namespace retro {
 
 int SettingsOverlay::GetTotalRows() const {
-    return kPrefRowCount + static_cast<int>(ActionId::Count) + 1; // +1 for Reset Defaults
+    return kPrefRowCount + static_cast<int>(ActionId::Count) + 1; // +1 for Reset Key Bindings
 }
 
 void SettingsOverlay::Open() {
     open_ = true;
     capturing_key_ = false;
+    tuning_changed_ = false;
     free_mode_ghost_ = LocalDatabase::Instance().IsFreeModeGhostEnabled();
     status_msg_.clear();
     status_timer_ = 0.0f;
@@ -22,6 +24,12 @@ void SettingsOverlay::Open() {
 void SettingsOverlay::Close() {
     open_ = false;
     capturing_key_ = false;
+}
+
+bool SettingsOverlay::ConsumeTuningChanged() {
+    bool changed = tuning_changed_;
+    tuning_changed_ = false;
+    return changed;
 }
 
 void SettingsOverlay::SelectRow(int row) {
@@ -35,23 +43,52 @@ void SettingsOverlay::SetStatus(const std::string& msg, Pixel color, float durat
     status_timer_ = duration;
 }
 
+std::string SettingsOverlay::GetCurrentRowHint() const {
+    const GameplayConfig& gc = GameplayConfig::Instance();
+    bool zh = I18n::Instance().IsZh();
+    switch (selected_row_) {
+        case 5:  return GameplayConfig::DescribeSpeedTierEffect("dino", gc.GetSpeedConfig("dino").tier);
+        case 6:  return GameplayConfig::DescribeAccelAlphaEffect("dino", gc.GetSpeedConfig("dino").accel_alpha);
+        case 7:  return GameplayConfig::DescribeDinoMapSizeEffect(gc.GetDinoMapSize());
+        case 8:  return GameplayConfig::DescribeSpeedTierEffect("snake", gc.GetSpeedConfig("snake").tier);
+        case 9:  return GameplayConfig::DescribeAccelAlphaEffect("snake", gc.GetSpeedConfig("snake").accel_alpha);
+        case 10: return GameplayConfig::DescribeSpeedTierEffect("tetris", gc.GetSpeedConfig("tetris").tier);
+        case 11: return GameplayConfig::DescribeAccelAlphaEffect("tetris", gc.GetSpeedConfig("tetris").accel_alpha);
+        case 12:
+            return zh ? "将三款游戏的起始速度、增速系数 α 与小恐龙地图尺寸全部还原为默认 (中速 / 1.0x)"
+                      : "Reset speed tiers, accel factor a & Dino arena size to Medium / 1.0x";
+        case 4:
+            return zh ? "自由模式是否显示个人最佳轨迹幽灵（每日同种挑战默认开启）"
+                      : "Show personal-best trajectory ghost in Free Play (Daily mode always ON)";
+        default:
+            return "";
+    }
+}
+
 void SettingsOverlay::ActivateCurrentRow(TerminalCanvas& canvas, int dir) {
-    (void)dir;
     I18n& i18n = I18n::Instance();
     RetroAudio& audio = RetroAudio::Instance();
     KeyBindings& kb = KeyBindings::Instance();
+    GameplayConfig& gc = GameplayConfig::Instance();
 
     if (selected_row_ == 0) {
         // 语言偏好轮播：AUTO -> ZH -> EN -> AUTO
-        i18n.CyclePreference(true);
+        if (dir < 0) {
+            i18n.CyclePreference(false);
+            i18n.CyclePreference(true);
+        } else {
+            i18n.CyclePreference(true);
+        }
         audio.Play(SfxId::MenuSelect);
         SetStatus(std::string(Tr(TextId::LobbyToastLangSwitched)) + i18n.GetPreferenceDisplayName(), colors::CyberCyan);
         return;
     }
 
     if (selected_row_ == 1) {
-        // 色彩主题轮播
-        PaletteTheme next = NextPalette(canvas.GetPalette());
+        // 色彩主题轮播（支持左右双方向）
+        PaletteTheme next = canvas.GetPalette();
+        int steps = (dir < 0) ? 3 : 1;
+        for (int s = 0; s < steps; ++s) next = NextPalette(next);
         canvas.SetPalette(next);
         if (LocalDatabase::Instance().IsOpen()) {
             LocalDatabase::Instance().SetConfig("palette", PaletteToString(next));
@@ -95,6 +132,43 @@ void SettingsOverlay::ActivateCurrentRow(TerminalCanvas& canvas, int dir) {
         audio.Play(SfxId::MenuSelect);
         SetStatus(free_mode_ghost_ ? Tr(TextId::LobbyToastFreeGhostOn) : Tr(TextId::LobbyToastFreeGhostOff),
                   free_mode_ghost_ ? colors::CyberCyan : colors::LightGray);
+        return;
+    }
+
+    if (selected_row_ == 5 || selected_row_ == 8 || selected_row_ == 10) {
+        const char* gid = (selected_row_ == 5) ? "dino" : (selected_row_ == 8 ? "snake" : "tetris");
+        SpeedTier next = GameplayConfig::StepSpeedTier(gc.GetSpeedConfig(gid).tier, dir);
+        gc.SetSpeedTier(gid, next, true);
+        tuning_changed_ = true;
+        audio.Play(SfxId::MenuSelect);
+        SetStatus(GameplayConfig::DescribeSpeedTierEffect(gid, next), colors::CoinGold, 4.0f);
+        return;
+    }
+
+    if (selected_row_ == 6 || selected_row_ == 9 || selected_row_ == 11) {
+        const char* gid = (selected_row_ == 6) ? "dino" : (selected_row_ == 9 ? "snake" : "tetris");
+        float next_alpha = GameplayConfig::StepAccelAlpha(gc.GetSpeedConfig(gid).accel_alpha, dir);
+        gc.SetAccelAlpha(gid, next_alpha, true);
+        tuning_changed_ = true;
+        audio.Play(SfxId::MenuSelect);
+        SetStatus(GameplayConfig::DescribeAccelAlphaEffect(gid, next_alpha), colors::CyberCyan, 4.0f);
+        return;
+    }
+
+    if (selected_row_ == 7) {
+        DinoMapSize next_map = GameplayConfig::StepDinoMapSize(gc.GetDinoMapSize(), dir);
+        gc.SetDinoMapSize(next_map, true);
+        tuning_changed_ = true;
+        audio.Play(SfxId::MenuSelect);
+        SetStatus(GameplayConfig::DescribeDinoMapSizeEffect(next_map), colors::RetroGreen, 4.0f);
+        return;
+    }
+
+    if (selected_row_ == 12) {
+        gc.ResetToDefaults(true);
+        tuning_changed_ = true;
+        audio.Play(SfxId::PowerToast);
+        SetStatus(Tr(TextId::SettingsTuningRestored), colors::RetroGreen, 3.2f);
         return;
     }
 
@@ -161,17 +235,21 @@ bool SettingsOverlay::HandleInput(KeyCode key, TerminalCanvas& canvas) {
     int total = GetTotalRows();
     if (key == KeyCode::Up || key == KeyCode::KeyW) {
         selected_row_ = (selected_row_ - 1 + total) % total;
+        status_msg_.clear();
+        status_timer_ = 0.0f;
         audio.Play(SfxId::MenuMove);
         return true;
     }
     if (key == KeyCode::Down || key == KeyCode::KeyS) {
         selected_row_ = (selected_row_ + 1) % total;
+        status_msg_.clear();
+        status_timer_ = 0.0f;
         audio.Play(SfxId::MenuMove);
         return true;
     }
     if (key == KeyCode::Left || key == KeyCode::Right || key == KeyCode::Enter || key == KeyCode::Space) {
-        // 左右键仅作用于顶部偏好选项，避免误触发改键捕获
-        if ((key == KeyCode::Left || key == KeyCode::Right) && selected_row_ >= kPrefRowCount) {
+        // 左右键仅作用于顶部偏好与游戏调优项，避免误触发重置按钮或改键捕获
+        if ((key == KeyCode::Left || key == KeyCode::Right) && (selected_row_ >= RowResetTuning)) {
             return true;
         }
         ActivateCurrentRow(canvas, key == KeyCode::Left ? -1 : 1);
@@ -199,8 +277,8 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
 
     int cw = canvas.GetWidth();
     int ch = canvas.GetHeight();
-    int ow = std::min(cw - 4, 78);
-    int oh = std::min(ch - 4, 52) & ~1;
+    int ow = std::min(cw - 4, 82);
+    int oh = std::min(ch - 4, 54) & ~1;
     if (ow < 32 || oh < 16) return;
 
     int ox = (cw - ow) / 2;
@@ -217,10 +295,11 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
     int tcol = ox + std::max(2, (ow - DisplayWidthUtf8(title)) / 2);
     canvas.DrawTextRow(tcol, top_row, TruncateUtf8Cols(title, ow - 4), colors::CoinGold);
 
-    // 可视行区域
+    // 根据弹窗高度自适应预留底部信息说明行数（防紧凑终端下与菜单列表重叠）
+    int info_rows = (oh >= 24) ? 2 : ((oh >= 20) ? 1 : 0);
     int list_start_row = top_row + 2;
-    int list_end_row = bottom_row - 2;
-    int visible_rows = std::max(3, list_end_row - list_start_row + 1);
+    int list_end_row = bottom_row - 1 - info_rows;
+    int visible_rows = std::max(1, list_end_row - list_start_row + 1);
 
     int total = GetTotalRows();
     if (selected_row_ < scroll_offset_) {
@@ -233,6 +312,7 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
     I18n& i18n = I18n::Instance();
     RetroAudio& audio = RetroAudio::Instance();
     KeyBindings& kb = KeyBindings::Instance();
+    const GameplayConfig& gc = GameplayConfig::Instance();
 
     int inner_w = ow - 6;
 
@@ -271,6 +351,38 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
             left_label = Tr(TextId::SettingsFreeModeGhost);
             right_val = std::string("< ") + (free_mode_ghost_ ? Tr(TextId::On) : Tr(TextId::Off)) + " >";
             val_col = free_mode_ghost_ ? colors::CyberCyan : colors::Gray;
+        } else if (idx == 5) {
+            left_label = Tr(TextId::SettingsDinoSpeed);
+            right_val = "< " + GameplayConfig::SpeedTierDisplayName(gc.GetSpeedConfig("dino").tier) + " >";
+            val_col = colors::CoinGold;
+        } else if (idx == 6) {
+            left_label = Tr(TextId::SettingsDinoAccel);
+            right_val = "< " + GameplayConfig::FormatAccelAlpha(gc.GetSpeedConfig("dino").accel_alpha) + " >";
+            val_col = colors::CyberCyan;
+        } else if (idx == 7) {
+            left_label = Tr(TextId::SettingsDinoMapSize);
+            right_val = "< " + GameplayConfig::DinoMapSizeDisplayName(gc.GetDinoMapSize()) + " >";
+            val_col = colors::RetroGreen;
+        } else if (idx == 8) {
+            left_label = Tr(TextId::SettingsSnakeSpeed);
+            right_val = "< " + GameplayConfig::SpeedTierDisplayName(gc.GetSpeedConfig("snake").tier) + " >";
+            val_col = colors::CoinGold;
+        } else if (idx == 9) {
+            left_label = Tr(TextId::SettingsSnakeAccel);
+            right_val = "< " + GameplayConfig::FormatAccelAlpha(gc.GetSpeedConfig("snake").accel_alpha) + " >";
+            val_col = colors::CyberCyan;
+        } else if (idx == 10) {
+            left_label = Tr(TextId::SettingsTetrisSpeed);
+            right_val = "< " + GameplayConfig::SpeedTierDisplayName(gc.GetSpeedConfig("tetris").tier) + " >";
+            val_col = colors::CoinGold;
+        } else if (idx == 11) {
+            left_label = Tr(TextId::SettingsTetrisAccel);
+            right_val = "< " + GameplayConfig::FormatAccelAlpha(gc.GetSpeedConfig("tetris").accel_alpha) + " >";
+            val_col = colors::CyberCyan;
+        } else if (idx == 12) {
+            left_label = std::string("[ ") + Tr(TextId::SettingsResetTuning) + " ]";
+            right_val = "";
+            val_col = colors::AmberYellow;
         } else if (idx == total - 1) {
             left_label = std::string("[ ") + Tr(TextId::SettingsResetDefaults) + " ]";
             right_val = "";
@@ -292,7 +404,8 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
         int max_left_w = std::max(8, inner_w - val_w - 2);
         std::string left_str = TruncateUtf8Cols(prefix + left_label, max_left_w);
 
-        Pixel left_col = sel ? colors::White : (idx == total - 1 ? colors::AmberYellow : colors::LightGray);
+        bool is_action_btn = (idx == 12 || idx == total - 1);
+        Pixel left_col = sel ? colors::White : (is_action_btn ? colors::AmberYellow : colors::LightGray);
         canvas.DrawTextRow(ox + 3, r, left_str, left_col);
 
         if (!right_val.empty()) {
@@ -309,10 +422,19 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
         canvas.DrawTextRow(ox + ow - 3 - static_cast<int>(scroll_tag.size()), top_row, scroll_tag, colors::Gray);
     }
 
-    // 状态提示栏或操作说明栏
-    if (!status_msg_.empty()) {
-        int scol = ox + std::max(2, (ow - DisplayWidthUtf8(status_msg_)) / 2);
-        canvas.DrawTextRow(scol, bottom_row - 1, TruncateUtf8Cols(status_msg_, ow - 4), status_color_);
+    // 底部信息区：优先展示状态反馈，否则自动展示当前高亮参数的实时效果说明（仅在空间充裕时不与列表冲突）
+    std::string active_info = !status_msg_.empty() ? status_msg_ : GetCurrentRowHint();
+    Pixel active_col = !status_msg_.empty() ? status_color_ : colors::AmberYellow;
+    int info_top_row = bottom_row - info_rows;
+    int list_actual_end = list_start_row + visible_rows - 1;
+    if (info_rows > 0 && !active_info.empty() && info_top_row > list_actual_end) {
+        auto info_lines = WrapUtf8ByCols(active_info, std::max(20, ow - 6), static_cast<size_t>(info_rows));
+        int start_info_row = bottom_row - static_cast<int>(info_lines.size());
+        for (size_t li = 0; li < info_lines.size(); ++li) {
+            int r = start_info_row + static_cast<int>(li);
+            int icol = ox + std::max(3, (ow - DisplayWidthUtf8(info_lines[li])) / 2);
+            canvas.DrawTextRow(icol, r, info_lines[li], active_col);
+        }
     }
 
     std::string foot = capturing_key_ ? Tr(TextId::SettingsPressNewKey) : Tr(TextId::SettingsFooterHint);
@@ -321,3 +443,4 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
 }
 
 } // namespace retro
+

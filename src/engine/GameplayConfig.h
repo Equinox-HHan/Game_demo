@@ -1,0 +1,128 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace retro {
+
+enum class SpeedTier : uint8_t {
+    Low = 0,
+    Medium = 1,
+    High = 2,
+    ExtraHigh = 3
+};
+
+enum class DinoMapSize : uint8_t {
+    Small = 0,
+    Medium = 1,
+    Large = 2
+};
+
+struct GameSpeedConfig {
+    SpeedTier tier = SpeedTier::Medium;
+    float accel_alpha = 1.0f; // 增速函数斜率倍率 α，0.0 = 匀速，1.0 = 标准
+};
+
+// 单次启动临时覆盖（用于 CLI --speed / --accel / --map，不覆盖持久化设置）
+struct GameplayOverride {
+    bool has_speed_tier = false;
+    SpeedTier speed_tier = SpeedTier::Medium;
+    bool has_accel_alpha = false;
+    float accel_alpha = 1.0f;
+    bool has_dino_map_size = false;
+    DinoMapSize dino_map_size = DinoMapSize::Medium;
+
+    bool HasAny() const {
+        return has_speed_tier || has_accel_alpha || has_dino_map_size;
+    }
+};
+
+struct DinoSpeedParams {
+    float base_speed = 54.0f;  // 起始滚动速度 (px/s)
+    float max_speed = 106.0f;  // 封顶滚动速度 (px/s)
+    float base_slope = 0.040f; // 标准每分增速斜率 (px/s per score)
+};
+
+struct SnakeSpeedParams {
+    float base_interval = 0.095f; // 起始步进间隔 (s/step)
+    float min_interval = 0.045f;  // 最快步进间隔下限 (s/step)
+    float base_slope = 0.002f;    // 标准每吃 1 颗红苹果缩短间隔 (s/apple)
+};
+
+struct TetrisSpeedParams {
+    float base_interval = 0.800f; // 起始重力下落间隔 (s/row)
+    float min_interval = 0.060f;  // 最快重力下落间隔下限 (s/row)
+    float base_slope = 0.070f;    // 标准每升 1 级(消10行)缩短间隔 (s/level)
+};
+
+struct DinoMapDims {
+    int width = 120;
+    int height = 54;
+};
+
+class GameplayConfig {
+public:
+    static constexpr float kMinAccelAlpha = 0.0f;
+    static constexpr float kMaxAccelAlpha = 3.0f;
+
+    static GameplayConfig& Instance();
+
+    void LoadFromDatabase();
+    void SaveToDatabase() const;
+    void ResetToDefaults(bool persist = true);
+
+    GameSpeedConfig GetSpeedConfig(const std::string& game_id) const;
+    void SetSpeedTier(const std::string& game_id, SpeedTier tier, bool persist = true);
+    void SetAccelAlpha(const std::string& game_id, float alpha, bool persist = true);
+
+    DinoMapSize GetDinoMapSize() const { return dino_map_size_; }
+    void SetDinoMapSize(DinoMapSize size, bool persist = true);
+
+    // 步进调整辅助（供设置界面左右键 / 回车使用）
+    static SpeedTier StepSpeedTier(SpeedTier current, int dir);
+    static float StepAccelAlpha(float current, int dir);
+    static DinoMapSize StepDinoMapSize(DinoMapSize current, int dir);
+    static float ClampAccelAlpha(float alpha);
+
+    // 查表获取各游戏具体物理与速度参数
+    static DinoSpeedParams GetDinoSpeedParams(SpeedTier tier);
+    static SnakeSpeedParams GetSnakeSpeedParams(SpeedTier tier);
+    static TetrisSpeedParams GetTetrisSpeedParams(SpeedTier tier);
+    static DinoMapDims GetDinoMapDims(DinoMapSize size);
+
+    // 序列化与解析（严格解析供 CLI 校验，容错解析供 DB 读回）
+    static std::string SpeedTierToString(SpeedTier tier);
+    static bool TryParseSpeedTier(const std::string& raw, SpeedTier& out);
+    static SpeedTier SpeedTierFromString(const std::string& raw);
+    static std::string SpeedTierDisplayName(SpeedTier tier);
+    static std::string SpeedTierShortTag(SpeedTier tier);
+
+    static std::string DinoMapSizeToString(DinoMapSize size);
+    static bool TryParseDinoMapSize(const std::string& raw, DinoMapSize& out);
+    static DinoMapSize DinoMapSizeFromString(const std::string& raw);
+    static std::string DinoMapSizeDisplayName(DinoMapSize size);
+    static std::string DinoMapSizeShortTag(DinoMapSize size);
+
+    static bool TryParseAccelAlpha(const std::string& raw, float& out);
+    static std::string FormatAccelAlpha(float alpha);
+
+    // 面向用户的实时参数效果双语说明（用于设置界面、CLI config 与说明书）
+    static std::string DescribeSpeedTierEffect(const std::string& game_id, SpeedTier tier);
+    static std::string DescribeAccelAlphaEffect(const std::string& game_id, float alpha);
+    static std::string DescribeDinoMapSizeEffect(DinoMapSize size);
+
+private:
+    GameplayConfig() = default;
+
+    GameSpeedConfig* FindMutableSpeedConfig(const std::string& game_id);
+    const GameSpeedConfig* FindSpeedConfig(const std::string& game_id) const;
+    static const char* GetSpeedDbKey(const std::string& game_id);
+    static const char* GetAccelDbKey(const std::string& game_id);
+
+    GameSpeedConfig dino_speed_;
+    GameSpeedConfig snake_speed_;
+    GameSpeedConfig tetris_speed_;
+    DinoMapSize dino_map_size_ = DinoMapSize::Medium;
+};
+
+} // namespace retro

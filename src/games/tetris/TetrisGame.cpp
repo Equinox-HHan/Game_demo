@@ -48,9 +48,42 @@ void TetrisGame::CalculateLayout() {
     if (board_oy_ < 4) board_oy_ = 4;
 }
 
+void TetrisGame::ResolveEffectiveTuning() {
+    if (challenge_cfg_.IsDaily()) {
+        // 每日同种挑战锁定标准重力与增速系数，保证全球竞速公平一致
+        active_speed_tier_ = SpeedTier::Medium;
+        active_accel_alpha_ = 1.0f;
+    } else {
+        GameSpeedConfig sc = GameplayConfig::Instance().GetSpeedConfig("tetris");
+        active_speed_tier_ = gameplay_override_.has_speed_tier ? gameplay_override_.speed_tier : sc.tier;
+        active_accel_alpha_ = GameplayConfig::ClampAccelAlpha(
+            gameplay_override_.has_accel_alpha ? gameplay_override_.accel_alpha : sc.accel_alpha);
+    }
+    speed_params_ = GameplayConfig::GetTetrisSpeedParams(active_speed_tier_);
+}
+
+void TetrisGame::RecomputeGravityInterval() {
+    gravity_interval_ = std::max(
+        speed_params_.min_interval,
+        speed_params_.base_interval -
+            static_cast<float>(level_ - 1) * speed_params_.base_slope * active_accel_alpha_);
+}
+
+void TetrisGame::SetGameplayOverride(const GameplayOverride& ov) {
+    gameplay_override_ = ov;
+    ResolveEffectiveTuning();
+}
+
+void TetrisGame::RefreshGameplayConfig() {
+    gameplay_override_ = GameplayOverride{};
+    ResolveEffectiveTuning();
+    RecomputeGravityInterval();
+}
+
 void TetrisGame::ConfigureChallenge(const ChallengeConfig& cfg) {
     challenge_cfg_ = cfg;
     ghost_visible_ = cfg.ghost_enabled;
+    ResolveEffectiveTuning();
 }
 
 void TetrisGame::SetGhostReplay(const GhostReplay* ghost) {
@@ -71,6 +104,7 @@ bool TetrisGame::ExportLastGhost(std::string& out_path) {
 }
 
 void TetrisGame::Reset() {
+    ResolveEffectiveTuning();
     grid_.assign(kBoardHeight, std::vector<TetrominoType>(kBoardWidth, TetrominoType::None));
     bag_.clear();
     next_queue_.clear();
@@ -94,7 +128,7 @@ void TetrisGame::Reset() {
     lines_cleared_ = 0;
     level_ = 1;
     coins_ = 0;
-    gravity_interval_ = 0.8f;
+    RecomputeGravityInterval();
     gravity_timer_ = 0.0f;
     lock_delay_timer_ = 0.0f;
     lock_resets_count_ = 0;
@@ -402,9 +436,9 @@ void TetrisGame::CompleteLineClears() {
     coins_ += count;
     lines_cleared_ += count;
 
-    // 升级与提速
+    // 升级与提速: dt = max(dt_min, dt_0 - (level - 1) * 0.070 * alpha)
     level_ = 1 + (lines_cleared_ / 10);
-    gravity_interval_ = std::max(0.06f, 0.80f - (level_ - 1) * 0.07f);
+    RecomputeGravityInterval();
 
     if (score_ > high_score_) {
         high_score_ = score_;
@@ -564,7 +598,7 @@ void TetrisGame::Update(float dt) {
 
         gravity_timer_ += dt;
         if (gravity_timer_ >= gravity_interval_) {
-            gravity_timer_ = 0.0f;
+            gravity_timer_ -= gravity_interval_;
             TryMove(0, 1);
         }
     }
@@ -714,9 +748,13 @@ void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
     }
 
     // 3. 顶部街机霓虹标题（每日模式下显示当日种子）与常驻幽灵配速条（兼容 80x50 与 120x80）
+    std::string mode_tag = challenge_cfg_.IsDaily()
+        ? ""
+        : (" [" + GameplayConfig::SpeedTierShortTag(active_speed_tier_) +
+           " a" + GameplayConfig::FormatAccelAlpha(active_accel_alpha_) + "]");
     std::string hdr = challenge_cfg_.IsDaily()
         ? (std::string(TrPick("DAILY TETRIS // ", "每日方块 // ")) + challenge_cfg_.seed_key)
-        : std::string(TrPick("RETRO TETRIS", "街机俄罗斯方块"));
+        : (std::string(TrPick("RETRO TETRIS", "俄罗斯方块")) + mode_tag);
     canvas.DrawText(board_ox_ - 2, std::max(2, board_oy_ - 3), TruncateUtf8Cols(hdr, std::max(16, canvas_w_ - board_ox_)),
                     challenge_cfg_.IsDaily() ? colors::CoinGold : colors::RetroGreen);
 

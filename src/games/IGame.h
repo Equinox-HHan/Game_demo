@@ -3,6 +3,7 @@
 #include "engine/TerminalDriver.h"
 #include "engine/TerminalCanvas.h"
 #include "engine/GhostReplay.h"
+#include "engine/GameplayConfig.h"
 #include <string>
 
 namespace retro {
@@ -63,6 +64,10 @@ public:
     virtual void SetGhostVisible(bool visible) { (void)visible; }
     virtual bool IsGhostVisible() const { return false; }
     virtual std::string GetLastExportedPath() const { return ""; }
+
+    // v1.2.0: 速度挡位 / 增速系数 α / 场地尺寸配置与热刷新钩子
+    virtual void SetGameplayOverride(const GameplayOverride& ov) { (void)ov; }
+    virtual void RefreshGameplayConfig() {}
 };
 
 } // namespace retro

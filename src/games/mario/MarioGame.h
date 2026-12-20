@@ -95,6 +95,9 @@ public:
     float GetMarioVy() const { return vy_; }
     bool IsGrounded() const { return is_grounded_; }
     float GetCameraX() const { return camera_x_; }
+    float GetMinCameraX() const { return min_camera_x_; }
+    float GetMaxCameraX() const { return max_camera_x_; }
+    float GetBacktrackBudget() const;
     int GetScore() const { return score_; }
     int GetCoins() const { return coins_collected_; }
     MarioState GetMarioState() const { return state_; }
@@ -123,7 +126,7 @@ public:
 private:
     void ResetPlayer();
     void UpdatePlayerPhysics(float dt);
-    void UpdateCamera();
+    void UpdateCamera(float dt);
     void UpdateEntities(float dt);
     void UpdateEffects(float dt);
     void CheckEntityCollisions();
@@ -162,8 +165,12 @@ private:
     float time_tally_accum_ = 0.0f;
     bool score_persisted_ = false;
 
-    // 摄像机单向卷轴
+    // 弹性有限双向卷轴摄像机（可回退距离随已向前推进距离正相关增长）
     float camera_x_ = 0.0f;
+    float furthest_x_ = 24.0f;
+    float max_camera_x_ = 0.0f;
+    float min_camera_x_ = 0.0f;
+    float jump_hold_elapsed_ = 0.0f;
 
     // 游戏统计
     int score_ = 0;

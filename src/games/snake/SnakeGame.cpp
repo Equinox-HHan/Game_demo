@@ -13,9 +13,42 @@ SnakeGame::SnakeGame()
     : rng_(static_cast<unsigned int>(std::chrono::system_clock::now().time_since_epoch().count())) {
 }
 
+void SnakeGame::ResolveEffectiveTuning() {
+    if (challenge_cfg_.IsDaily()) {
+        // 每日同种挑战锁定标准速度与增速系数，保证全球竞速公平一致
+        active_speed_tier_ = SpeedTier::Medium;
+        active_accel_alpha_ = 1.0f;
+    } else {
+        GameSpeedConfig sc = GameplayConfig::Instance().GetSpeedConfig("snake");
+        active_speed_tier_ = gameplay_override_.has_speed_tier ? gameplay_override_.speed_tier : sc.tier;
+        active_accel_alpha_ = GameplayConfig::ClampAccelAlpha(
+            gameplay_override_.has_accel_alpha ? gameplay_override_.accel_alpha : sc.accel_alpha);
+    }
+    speed_params_ = GameplayConfig::GetSnakeSpeedParams(active_speed_tier_);
+}
+
+void SnakeGame::RecomputeStepInterval() {
+    step_interval_ = std::max(
+        speed_params_.min_interval,
+        speed_params_.base_interval -
+            static_cast<float>(foods_eaten_count_) * speed_params_.base_slope * active_accel_alpha_);
+}
+
+void SnakeGame::SetGameplayOverride(const GameplayOverride& ov) {
+    gameplay_override_ = ov;
+    ResolveEffectiveTuning();
+}
+
+void SnakeGame::RefreshGameplayConfig() {
+    gameplay_override_ = GameplayOverride{};
+    ResolveEffectiveTuning();
+    RecomputeStepInterval();
+}
+
 void SnakeGame::ConfigureChallenge(const ChallengeConfig& cfg) {
     challenge_cfg_ = cfg;
     ghost_visible_ = cfg.ghost_enabled;
+    ResolveEffectiveTuning();
 }
 
 void SnakeGame::SetGhostReplay(const GhostReplay* ghost) {
@@ -81,6 +114,7 @@ void SnakeGame::OnResize(int new_w, int new_h) {
 }
 
 void SnakeGame::Reset() {
+    ResolveEffectiveTuning();
     ComputeGridLayout();
     snake_.clear();
     input_queue_.clear();
@@ -107,7 +141,7 @@ void SnakeGame::Reset() {
     coins_ = 0;
     foods_eaten_count_ = 0;
     step_timer_ = 0.0f;
-    step_interval_ = 0.095f; // 初始步频 95ms
+    RecomputeStepInterval();
 
     is_paused_ = false;
     is_game_over_ = false;
@@ -340,8 +374,8 @@ void SnakeGame::Step() {
         foods_eaten_count_++;
         RetroAudio::Instance().Play(SfxId::EatFood);
 
-        // 步频逐渐加速 (最快 0.045s)
-        step_interval_ = std::max(0.045f, 0.095f - static_cast<float>(foods_eaten_count_) * 0.002f);
+        // 步频逐渐加速: dt = max(dt_min, dt_0 - n * 0.002 * alpha)
+        RecomputeStepInterval();
 
         SpawnFood();
 
@@ -618,9 +652,13 @@ void SnakeGame::DrawFood(TerminalCanvas& canvas, int gx, int gy, Pixel color, bo
 
 void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
     const KeyBindings& kb = KeyBindings::Instance();
+    std::string mode_tag = challenge_cfg_.IsDaily()
+        ? ""
+        : (" [" + GameplayConfig::SpeedTierShortTag(active_speed_tier_) +
+           " a" + GameplayConfig::FormatAccelAlpha(active_accel_alpha_) + "]");
     std::string title = challenge_cfg_.IsDaily()
         ? (std::string(TrPick("DAILY SNAKE // SEED ", "每日贪吃蛇 // 种子 ")) + challenge_cfg_.seed_key)
-        : std::string(TrPick("RETRO SNAKE // 1997 CLASSIC", "经典贪吃蛇 // 1997 复古版"));
+        : (std::string(TrPick("RETRO SNAKE", "经典贪吃蛇")) + mode_tag);
     canvas.DrawText(2, 2, TruncateUtf8Cols(title, std::max(20, canvas_w_ - 30)),
                     challenge_cfg_.IsDaily() ? colors::CoinGold : colors::RetroGreen);
     std::string ctrl = "[" + kb.GetKeyLabel(ActionId::MoveUp) + kb.GetKeyLabel(ActionId::MoveLeft) +
