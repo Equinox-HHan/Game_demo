@@ -4,7 +4,7 @@ set "BUILD_DIR=build"
 if not exist "%BUILD_DIR%" mkdir "%BUILD_DIR%"
 
 echo ========================================================
-echo  Terminal Retro Arcade v1.1.0 - Static Build (Windows)
+echo  Terminal Retro Arcade v1.2.0 - Static Build (Windows)
 echo ========================================================
 
 if not exist "%BUILD_DIR%\sqlite3.o" (
@@ -29,6 +29,7 @@ g++ -std=c++17 -O2 -s ^
     src/engine/RetroAudio.cpp ^
     src/engine/KeyBindings.cpp ^
     src/engine/GhostReplay.cpp ^
+    src/engine/GameplayConfig.cpp ^
     src/ui/SettingsOverlay.cpp ^
     src/ui/ManualOverlay.cpp ^
     src/ui/BossScreen.cpp ^

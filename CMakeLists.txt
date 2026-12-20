@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(RetroArcade VERSION 1.1.0 LANGUAGES C CXX)
+project(RetroArcade VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,6 +21,7 @@ set(SOURCES
     src/engine/RetroAudio.cpp
     src/engine/KeyBindings.cpp
     src/engine/GhostReplay.cpp
+    src/engine/GameplayConfig.cpp
     src/ui/SettingsOverlay.cpp
     src/ui/ManualOverlay.cpp
     src/ui/BossScreen.cpp

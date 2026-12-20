@@ -79,18 +79,36 @@ public:
     bool IsGhostVisible() const override { return ghost_visible_; }
     std::string GetLastExportedPath() const override { return exported_ghost_path_; }
 
+    // v1.2.0 速度挡位、增速系数 α 与固定场地配置接口
+    void SetGameplayOverride(const GameplayOverride& ov) override;
+    void RefreshGameplayConfig() override;
+
     // 无头/自动化自测辅助接口
     void SimulateJump();
     void SimulateDuck();
-    void ForceClearObstacles() { obstacles_.clear(); spawn_cooldown_ = 999.0f; }
+    void ForceClearObstacles() { obstacles_.clear(); spawn_cooldown_ = 999.0f; dist_since_last_spawn_ = 9999.0f; }
     void ForceSpawnObstacle(ObstacleType type, float x);
     int GetScore() const { return score_; }
     float GetDinoX() const { return dino_x_; }
     float GetDinoY() const { return dino_y_; }
+    float GetCurrentSpeed() const { return current_speed_; }
+    SpeedTier GetActiveSpeedTier() const { return active_speed_tier_; }
+    float GetActiveAccelAlpha() const { return active_accel_alpha_; }
+    DinoMapSize GetActiveMapSize() const { return active_map_size_; }
+    int GetArenaWidth() const { return arena_w_; }
+    int GetArenaHeight() const { return arena_h_; }
+    int GetArenaOffsetX() const { return arena_ox_; }
+    int GetArenaOffsetY() const { return arena_oy_; }
+    bool IsArenaClamped() const { return arena_clamped_; }
     DinoState GetDinoState() const { return state_; }
     const std::vector<Obstacle>& GetObstacles() const { return obstacles_; }
 
 private:
+    void ResolveEffectiveTuning();
+    void ComputeArenaLayout(bool shift_existing_entities);
+    void RecomputeCurrentSpeed();
+    void SetArenaPixel(TerminalCanvas& canvas, int lx, int ly, Pixel color) const;
+    void BlendArenaPixel(TerminalCanvas& canvas, int lx, int ly, Pixel color, uint8_t alpha_pct) const;
     void SpawnObstacle();
     void CheckCollisions();
     void DrawDino(TerminalCanvas& canvas, int draw_x, int draw_y, Pixel color);
@@ -104,7 +122,21 @@ private:
 
     int canvas_w_ = 120;
     int canvas_h_ = 80;
-    float ground_y_ = 64.0f;
+
+    // v1.2.0 居中固定逻辑场地（放缩终端边框不影响实际游戏区域）
+    int arena_w_ = 120;
+    int arena_h_ = 54;
+    int arena_ox_ = 0;
+    int arena_oy_ = 0;
+    bool arena_clamped_ = false;
+    float ground_y_ = 47.0f;
+
+    // v1.2.0 速度挡位、增速系数 α 与场地尺寸状态
+    GameplayOverride gameplay_override_;
+    SpeedTier active_speed_tier_ = SpeedTier::Medium;
+    float active_accel_alpha_ = 1.0f;
+    DinoMapSize active_map_size_ = DinoMapSize::Medium;
+    DinoSpeedParams speed_params_;
 
     // Dino 物理属性 (高精标定)
     float dino_x_ = 16.0f;
@@ -120,8 +152,9 @@ private:
     int leg_frame_ = 0;
 
     // 关卡速度与障碍物
-    float current_speed_ = 45.0f; // 像素/秒
+    float current_speed_ = 54.0f; // 像素/秒
     float spawn_cooldown_ = 0.0f;
+    float dist_since_last_spawn_ = 9999.0f; // 上次刷障后已滚过距离（扣除障碍尾缘），确保小地图高速下安全间距不失效
     std::vector<Obstacle> obstacles_;
     std::vector<Cloud> clouds_;
     std::vector<Star> stars_;

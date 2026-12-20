@@ -4,6 +4,7 @@
 #include <cctype>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 
 #if defined(_WIN32) || defined(_WIN64)
@@ -189,6 +190,7 @@ bool TerminalDriver::Init() {
     SetConsoleOutputCP(CP_UTF8);
 
     SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
+    active_terminal_fg_wnd_ = reinterpret_cast<void*>(GetForegroundWindow());
 #else
     termios raw;
     if (tcgetattr(STDIN_FILENO, &raw) == 0) {
@@ -246,6 +248,7 @@ void TerminalDriver::Restore() {
     if (original_output_cp_ != 0) {
         SetConsoleOutputCP(original_output_cp_);
     }
+    active_terminal_fg_wnd_ = nullptr;
 #else
     if (orig_termios_) {
         tcsetattr(STDIN_FILENO, TCSAFLUSH, (termios*)orig_termios_);
@@ -310,6 +313,12 @@ KeyCode TerminalDriver::PollKey() {
 #if defined(_WIN32) || defined(_WIN64)
     if (!_kbhit()) return KeyCode::None;
 
+    // 既然终端输入流确实收到了按键，当前前台窗口必定是承载本程序的终端宿主（兼容 Windows Terminal / VSCode / ConPTY / 传统控制台）
+    HWND fg_on_input = GetForegroundWindow();
+    if (fg_on_input != nullptr) {
+        active_terminal_fg_wnd_ = reinterpret_cast<void*>(fg_on_input);
+    }
+
     int ch = _getch();
     if (ch == 0 || ch == 224) {
         int ext = _getch();
@@ -372,10 +381,32 @@ bool TerminalDriver::IsKeyDown(KeyCode key) {
     if (!initialized_) return false;
 
     HWND console_wnd = GetConsoleWindow();
-    if (console_wnd && IsWindowVisible(console_wnd)) {
-        HWND fg = GetForegroundWindow();
+    HWND fg = GetForegroundWindow();
+    if (fg == nullptr) {
+        return false; // 切屏过渡、锁屏或 UAC 期间严禁透传后台按键
+    }
+
+    HWND active_fg = reinterpret_cast<HWND>(active_terminal_fg_wnd_);
+    if (active_fg != nullptr) {
+        if (!IsWindow(active_fg)) {
+            active_terminal_fg_wnd_ = nullptr;
+            return false;
+        }
+        HWND root_console = console_wnd ? GetAncestor(console_wnd, GA_ROOT) : nullptr;
+        if (fg != active_fg && fg != console_wnd && fg != root_console) {
+            return false;
+        }
+    } else {
+        if (!console_wnd || !IsWindowVisible(console_wnd)) {
+            return false; // ConPTY / 隐藏伪控制台未锁定宿主窗口前，拒绝无校验全局键盘捕获
+        }
+        char cls[64] = {};
+        GetClassNameA(console_wnd, cls, sizeof(cls));
+        if (std::strcmp(cls, "PseudoConsoleWindow") == 0) {
+            return false;
+        }
         HWND root_console = GetAncestor(console_wnd, GA_ROOT);
-        if (fg && fg != console_wnd && fg != root_console) {
+        if (fg != console_wnd && fg != root_console) {
             return false;
         }
     }

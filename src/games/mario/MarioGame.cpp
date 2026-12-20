@@ -31,6 +31,17 @@ void MarioGame::OnResize(int new_w, int new_h) {
     canvas_w_ = new_w;
     canvas_h_ = new_h;
     render_offset_y_ = canvas_h_ - level_map_.GetHeightPixels();
+
+    // 放缩终端时同步收紧镜头边界：防止窗口拉宽导致 min_camera_x_ > max_cam 触发 std::clamp 未定义行为，
+    // 同时防止窗口缩窄使 min_camera_x_ 越过马里奥当前坐标造成瞬间穿墙瞬移
+    float max_cam = std::max(0.0f, static_cast<float>(level_map_.GetWidthPixels() - canvas_w_));
+    max_camera_x_ = std::clamp(max_camera_x_, 0.0f, max_cam);
+    float budget = GetBacktrackBudget();
+    min_camera_x_ = std::clamp(max_camera_x_ - budget, 0.0f, max_cam);
+    if (min_camera_x_ > mario_box_.x) {
+        min_camera_x_ = std::max(0.0f, mario_box_.x);
+    }
+    camera_x_ = std::clamp(camera_x_, min_camera_x_, max_cam);
 }
 
 void MarioGame::ResetPlayer() {
@@ -50,6 +61,10 @@ void MarioGame::ResetPlayer() {
     time_tally_accum_ = 0.0f;
     score_persisted_ = false;
     camera_x_ = 0.0f;
+    furthest_x_ = mario_box_.x;
+    max_camera_x_ = 0.0f;
+    min_camera_x_ = 0.0f;
+    jump_hold_elapsed_ = 0.0f;
     input_left_timer_ = 0.0f;
     input_right_timer_ = 0.0f;
     sprint_active_ = false;
@@ -173,6 +188,7 @@ void MarioGame::SimulateJump() {
         coyote_timer_ = 0.0f;
         jump_buffer_timer_ = 0.0f;
         is_jump_held_ = true;
+        jump_hold_elapsed_ = 0.0f;
         RetroAudio::Instance().Play(SfxId::Jump);
     }
 }
@@ -180,7 +196,7 @@ void MarioGame::SimulateJump() {
 void MarioGame::SimulateJumpRelease() {
     is_jump_held_ = false;
     if (vy_ < 0.0f) {
-        // 松开跳跃键衰减 50% 垂直速度，实现经典可变跳跃高度控制
+        // 松开跳跃键按 kJumpCutoffFactor (0.62) 柔和衰减垂直速度，实现经典可变跳跃高度控制
         vy_ *= mario_physics::kJumpCutoffFactor;
     }
 }
@@ -485,14 +501,18 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
             last_move_key_held_ = false;
         }
 
-        // 跳跃键实时边沿检测与释放截断（检查 is_jump_held_，确保哪怕 1 帧极短轻按也能立即截断）
-        if (key_jump && !last_jump_key_state_) {
+        // 跳跃键实时边沿检测与释放截断（加入最小上升保护期，杜绝首帧误判成矮跳）
+        if (key_jump && !last_jump_key_state_ && (is_grounded_ || vy_ > 0.0f || !is_jump_held_)) {
             jump_buffer_timer_ = mario_physics::kJumpBufferTime;
         }
-        if (!key_jump && is_jump_held_) {
+        if (!key_jump && is_jump_held_ && jump_hold_elapsed_ >= mario_physics::kMinJumpHoldTime) {
             SimulateJumpRelease();
         }
         last_jump_key_state_ = key_jump;
+    }
+
+    if (is_jump_held_ && vy_ < 0.0f) {
+        jump_hold_elapsed_ += dt;
     }
 
     // 2. 土狼时间 (Coyote Time) 与预跳跃缓冲 (Jump Buffering)
@@ -510,14 +530,8 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
             coyote_timer_ = 0.0f;
             jump_buffer_timer_ = 0.0f;
             is_jump_held_ = true;
+            jump_hold_elapsed_ = 0.0f;
             RetroAudio::Instance().Play(SfxId::Jump);
-            if (driver.HasRealTimeKeyState()) {
-                const KeyBindings& kb = KeyBindings::Instance();
-                bool still_held = kb.IsActionHeld(ActionId::ActionPrimary) || kb.IsActionHeld(ActionId::MoveUp);
-                if (!still_held) {
-                    SimulateJumpRelease();
-                }
-            }
         }
     }
 
@@ -543,9 +557,9 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
     float move_x = vx_ * dt;
     mario_box_.x += move_x;
 
-    // 摄像机左边缘硬性截断：马里奥绝不允许穿出屏幕左视口 (经典街机不可逆退法则)
-    if (mario_box_.x < camera_x_) {
-        mario_box_.x = camera_x_;
+    // 弹性允许的左边界：允许在动态回退预算 min_camera_x_ 内回头助跑或补吃道具，触及下限时平滑止步
+    if (mario_box_.x < min_camera_x_) {
+        mario_box_.x = min_camera_x_;
         if (vx_ < 0.0f) vx_ = 0.0f;
     }
 
@@ -655,18 +669,54 @@ void MarioGame::UpdatePlayerPhysics(float dt) {
     }
 }
 
-void MarioGame::UpdateCamera() {
-    // 摄像机视口前推：给予前方更充裕的视野（提前看清迎面水管、怪物与坑洞）
-    float threshold = canvas_w_ * 0.40f;
-    float target_cam = mario_box_.x - threshold;
-    if (target_cam > camera_x_) {
-        camera_x_ = target_cam;
+float MarioGame::GetBacktrackBudget() const {
+    float forward_dist = std::max(0.0f, furthest_x_ - level_map_.GetPlayerStartX());
+    float max_budget = std::max(96.0f, static_cast<float>(canvas_w_) * mario_physics::kCameraBacktrackCapRatio);
+    return std::clamp(
+        mario_physics::kCameraBacktrackBase + mario_physics::kCameraBacktrackSlope * forward_dist,
+        mario_physics::kCameraBacktrackBase,
+        max_budget);
+}
+
+void MarioGame::UpdateCamera(float dt) {
+    // 1. 记录最远前进里程，按与向前移动距离正相关的函数计算允许回退预算
+    furthest_x_ = std::max(furthest_x_, mario_box_.x);
+    float max_cam = std::max(0.0f, static_cast<float>(level_map_.GetWidthPixels() - canvas_w_));
+    max_camera_x_ = std::clamp(max_camera_x_, 0.0f, max_cam);
+
+    float right_anchor = static_cast<float>(canvas_w_) * mario_physics::kCameraRightAnchorRatio;
+    float left_anchor = static_cast<float>(canvas_w_) * mario_physics::kCameraLeftAnchorRatio;
+
+    float right_push = mario_box_.x - right_anchor;
+    if (right_push > max_camera_x_) {
+        max_camera_x_ = std::min(max_cam, right_push);
     }
 
-    float max_cam = std::max(0.0f, static_cast<float>(level_map_.GetWidthPixels() - canvas_w_));
-    if (camera_x_ > max_cam) {
-        camera_x_ = max_cam;
+    float budget = GetBacktrackBudget();
+    min_camera_x_ = std::clamp(max_camera_x_ - budget, 0.0f, max_cam);
+
+    // 2. 水平死区 [26%, 42%]：前进超过右缘前推视野，后退越过左缘弹性回拉镜头
+    float desired_cam = camera_x_;
+    if (mario_box_.x - camera_x_ > right_anchor) {
+        desired_cam = mario_box_.x - right_anchor;
+    } else if (mario_box_.x - camera_x_ < left_anchor) {
+        desired_cam = mario_box_.x - left_anchor;
     }
+    desired_cam = std::clamp(desired_cam, min_camera_x_, max_cam);
+
+    // 3. 指数阻尼平滑追踪（前进跟手迅捷，回退柔和有弹性）
+    float stiffness = (desired_cam >= camera_x_) ? 16.0f : 10.0f;
+    float blend = 1.0f - std::exp(-stiffness * std::max(dt, 0.001f));
+    camera_x_ += (desired_cam - camera_x_) * blend;
+    if (std::abs(desired_cam - camera_x_) < 0.05f) {
+        camera_x_ = desired_cam;
+    }
+
+    // 保证马里奥绝不因镜头弹性滞后而跑出屏幕左缘
+    if (mario_box_.x < camera_x_) {
+        camera_x_ = std::max(min_camera_x_, mario_box_.x);
+    }
+    camera_x_ = std::clamp(camera_x_, min_camera_x_, max_cam);
 }
 
 void MarioGame::UpdateEntities(float dt) {
@@ -739,8 +789,6 @@ void MarioGame::UpdateEntities(float dt) {
 void MarioGame::CheckEntityCollisions() {
     if (state_ != MarioState::Normal) return;
 
-    TerminalDriver& driver = TerminalDriver::Instance();
-
     for (auto& g : goombas_) {
         if (!g.is_alive || g.is_squished) continue;
 
@@ -755,12 +803,14 @@ void MarioGame::CheckEntityCollisions() {
                 g.is_squished = true;
                 g.squish_timer = 0.35f;
 
-                // 踩怪反弹：若按住跳跃键则触发高反弹，否则触发标准反弹
+                // 踩怪反弹：若按住跳跃键则触发高反弹并维持低重力上升弧线，否则触发标准反弹
                 const KeyBindings& kb = KeyBindings::Instance();
                 bool jump_held = kb.IsActionHeld(ActionId::ActionPrimary) ||
                                  kb.IsActionHeld(ActionId::MoveUp) ||
                                  is_jump_held_;
                 vy_ = jump_held ? -120.0f : -85.0f;
+                is_jump_held_ = jump_held;
+                jump_hold_elapsed_ = 0.0f;
                 score_ += 200;
                 RetroAudio::Instance().Play(SfxId::Stomp);
 
@@ -817,7 +867,8 @@ void MarioGame::Update(float dt) {
             anim_frame_ = (anim_frame_ + 1) % 3;
         }
 
-        // 漫步 22 像素后到达城堡终点
+        // 漫步 22 像素后到达城堡终点，同时平滑跟镜适配窄屏终端
+        UpdateCamera(dt);
         if (mario_box_.x >= level_map_.GetFlagpoleX() + 25.0f) {
             vx_ = 0.0f;
             state_ = MarioState::LevelClear;
@@ -854,7 +905,7 @@ void MarioGame::Update(float dt) {
     }
 
     UpdatePlayerPhysics(dt);
-    UpdateCamera();
+    UpdateCamera(dt);
     UpdateEntities(dt);
     CheckEntityCollisions();
 

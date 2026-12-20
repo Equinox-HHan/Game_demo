@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Terminal Retro Arcade v1.0 - Linux / macOS One-Line Bootstrap Launcher
+# Terminal Retro Arcade v1.2.0 - Linux / macOS One-Line Bootstrap Launcher
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/main/play.sh | bash
 #   ./play.sh [dino|snake|tetris|mario|rank|sync|help]
@@ -23,7 +23,7 @@ RELEASE_URL="${RETRO_RELEASE_URL:-${DEFAULT_RELEASE_URL}}"
 
 echo ""
 echo "========================================================"
-echo "   T E R M I N A L   R E T R O   A R C A D E   v1.0"
+echo "   T E R M I N A L   R E T R O   A R C A D E   v1.2.0"
 echo "========================================================"
 
 mkdir -p "${INSTALL_DIR}"
@@ -52,6 +52,14 @@ build_from_source() {
         "${src_root}/src/main.cpp" \
         "${src_root}/src/engine/TerminalDriver.cpp" \
         "${src_root}/src/engine/TerminalCanvas.cpp" \
+        "${src_root}/src/engine/I18n.cpp" \
+        "${src_root}/src/engine/RetroAudio.cpp" \
+        "${src_root}/src/engine/KeyBindings.cpp" \
+        "${src_root}/src/engine/GhostReplay.cpp" \
+        "${src_root}/src/engine/GameplayConfig.cpp" \
+        "${src_root}/src/ui/SettingsOverlay.cpp" \
+        "${src_root}/src/ui/ManualOverlay.cpp" \
+        "${src_root}/src/ui/BossScreen.cpp" \
         "${src_root}/src/db/LocalDatabase.cpp" \
         "${src_root}/src/db/CloudSyncWorker.cpp" \
         "${src_root}/src/lobby/AsciiLobby.cpp" \

@@ -1,8 +1,8 @@
-# 🎮 Terminal Retro Arcade v1.1.0 (极客复古终端街机平台)
+# 🎮 Terminal Retro Arcade v1.2.0 (极客复古终端街机平台)
 
 > **纯终端原生 60 FPS 真彩渲染 · 经典四合一复古矩阵 · 本地优先零运维持久化 · 一行命令秒级开玩**
 
-[![Release](https://img.shields.io/badge/Release-v1.1.0-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.2.0-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-cyan?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Database](https://img.shields.io/badge/Database-SQLite%20(Local--First)%20%2B%20Cloudflare%20D1%20(Optional)-orange?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
@@ -23,13 +23,17 @@
 - **100% 终端原生，零窗口弹窗**：直接嵌入任意支持 VT100 / ANSI TrueColor 的终端，支持动态缩放自适应与退出后完整恢复原终端屏幕（Alternate Screen Buffer）。
 - **半字符真彩差量渲染引擎**：利用 UTF-8 半块字符 `▀` 在单字符格内纵向绘制双像素，配合前后双缓冲差量刷新（Delta Buffering），静止帧输出 0 字节、单像素变更仅输出约 45 字节，彻底消除终端闪烁。
 - **四合一复古游戏矩阵**：
-  1. 🦖 **Google 小恐龙（Dino Runner）**：16×16 暴龙精灵、多盒复合碰撞判定、可变跳跃高度、低空翼龙下蹲俯冲、昼夜星月交替与扬尘粒子。
+  1. 🦖 **Google 小恐龙（Dino Runner）**：13×13 精致像素暴龙、玩家友好核心复合碰撞体、四挡起始速度与增速倍率 $\alpha$、小/中/大居中固定逻辑场地、低空翼龙下蹲俯冲、昼夜星月交替与扬尘粒子。
   2. 🐍 **经典贪吃蛇（Snake）**：2×2 宝石自适应网格、2 级连按输入缓冲队列防丢键、同帧防反向自毙锁与限时倒计时金苹果。
   3. 🧱 **经典俄罗斯方块（Tetris）**：12×20 街机宽幅容器、7-Bag 公平发牌、完整 SRS 踢墙旋转、0.5s 触底锁死延迟、Ghost 落点虚影、单次锁存 Hold 暂存与 4 行 `TETRIS!` 爆奖。
   4. 🍄 **像素马里奥（Mario 1-1）**：160×14 World 1-1 关卡、分离轴 AABB 物理 + 土狼时间 + 跳跃预输入 + 台阶圆滑吸附、问号砖顶金币、板栗仔巡逻与踩扁反弹、深渊跨越与终点旗杆滑落通关。
 - **交互式 ASCII 艺术大厅 & 4 大复古调色盘热切**：
   - 无参数运行 `retro` 进入全屏动态卡带大厅（实时精灵预览、个人战绩面板、内置本地名人堂覆盖层）；
   - 随时按 `T` 键即时切换 **NES TrueColor / Matrix 绿 / GameBoy DMG / 琥珀 CRT** 四套全局色彩滤镜，自动落盘持久化。
+- **v1.2.0 玩家体验精修 & 速度/地图自定义调优系统**：
+  - 🦖 **小恐龙宽容核心判定 & 固定逻辑场地（Small / Medium / Large）**：内缩嘴尖/尾根/脚底与障碍刺尖/翼缘，起跳容错窗口翻倍（~7 帧 → ~15 帧）；新增 **小（`80×44`）/ 中（`120×54`）/ 大（`160×64`）** 三挡居中固定跑道，拖拽放缩终端边框不再改变实际游戏区与障碍密度（窄终端自动安全夹紧提示）；
+  - 🍄 **马里奥长跳修复 & 弹性有限回头摄像机**：修复 Windows Terminal / VSCode / ConPTY 下实时按键焦点误判导致的矮跳截断问题并优化可变跳跃曲线（长按顶点跃升 37px）；告别死锁式单向卷轴，新增**回退距离与向前推进距离正相关**的平滑死区双向弹性镜头；
+  - 🎚️ **四挡起始速度 + 独立增速系数 $\alpha$（小恐龙 / 贪吃蛇 / 俄罗斯方块）**：支持 `Low / Medium / High / Extra High` 四挡起始速度与 `0.0x`（全程匀速）～ `3.0x` 独立增速斜率倍率 $\alpha$，可在 `[O]` 设置面板实时查看每项参数的**精确效果说明**，也支持 `retro config set-speed / set-accel / set-map` 与启动参数 `--speed / --accel / --map`；**每日同种挑战（Daily）自动锁定标准参数（Medium / 1.0x / Medium 地图）**保障全球公平性。
 - **v1.1.0 每日同种挑战 & 轨迹幽灵竞速（零服务器朋友互卷）**：
   - 📅 **公平每日同种挑战（`retro daily <game>` / 大厅按 `D` 切换）**：基于当日日期 `YYYY-MM-DD` 或自定义约战词（`--seed <word>`）生成确定性 FNV-1a 种子——跨终端尺寸完全公平（Tetris 同序 7-Bag、Dino 同节拍障碍、Snake 锁定 `36×18` 竞技盘、Mario 经典 1-1 速通计时）；
   - 👻 **零漂移 15Hz 轨迹幽灵竞速**：Mario & Dino 支持 60 FPS 插值半透明残影同屏赛跑（青色好友/金色 PB 残影），Tetris & Snake 在 HUD 实时展示当前时间点分数配速差（`VS [Name]: +340`）；自由模式默认关闭幽灵，可在 `[O]` 设置中随时开启「自由模式 PB 幽灵」；
@@ -91,9 +95,13 @@ chmod +x play.sh && ./play.sh
 retro                 # 进入全屏交互式 ASCII 艺术卡带大厅
 retro lobby           # 同上，显式进入大厅
 retro dino            # 直达 Google 小恐龙
-retro snake           # 直达经典贪吃蛇
-retro tetris          # 直达俄罗斯方块
+retro dino --speed high --accel 1.5 --map large  # 自定义挡位/增速倍率/固定地图开局
+retro snake           # 直达经典贪吃蛇（支持 --speed / --accel）
+retro tetris          # 直达俄罗斯方块（支持 --speed / --accel）
 retro mario           # 直达像素马里奥
+retro config set-speed snake high       # 持久化贪吃蛇起始速度挡位
+retro config set-accel dino 0.5         # 持久化小恐龙增速系数 α (0.0=匀速, 1.0=标准)
+retro config set-map small              # 持久化小恐龙固定地图尺寸 (small|medium|large)
 retro daily dino      # 进入今日同种挑战（自动加载今日 PB 幽灵）
 retro daily snake --seed lunch        # 自定义约战词与朋友公平同种开跑
 retro mario --ghost ./alice.rghost    # 自动匹配好友 .rghost 种子并同屏追残影
@@ -131,7 +139,7 @@ retro help            # 查看完整命令帮助
 | 游戏 | 核心操控（均可在 `[O]` 设置中自定义） | 其他按键 |
 | :--- | :--- | :--- |
 | **全局通用** | `O`/`F1` 设置改键，`H`/`?` 按键说明书（自动暂停），`V` 显隐幽灵，`X` 结算导出 `.rghost`，`G`/`F2` 中英热切，`T` 调色盘，`M` 静音，`Tab` 老板键 | `Q` / `Esc` 退出当前游戏返回大厅 |
-| **Dino 小恐龙** | `Space` / `W` / `↑` 跳跃（轻按小跳/长按高跳），`S` / `↓` 下蹲或空中急坠 | 死亡后 `R` / `Space` / `Enter` 重开 |
+| **Dino 小恐龙** | `Space` / `W` / `↑` 干脆定高跳跃，`S` / `↓` 下蹲或空中急坠 | 死亡后 `R` / `Space` / `Enter` 重开 |
 | **Snake 贪吃蛇** | `W` `A` `S` `D` 或方向键转向 | `P` / `Space` 暂停/继续，`R` 重开 |
 | **Tetris 俄罗斯方块** | `A` / `D` 或 `←` / `→` 平移（支持 DAS/ARR 连移），`W` / `↑` 顺转，`Z` 逆转，`S` / `↓` 软降，`Space` 硬降 | `C` 暂存 Hold，`P` 暂停，`R` / `Enter` 重开 |
 | **Mario 马里奥** | `A` / `D` 或 `←` / `→` 移动，`Space` / `W` / `↑` 可变高度跳跃，`Z` / `C` 切换疾跑（HUD 显示 `[RUN]`） | `R` 重开，结算后 `Space` / `R` / `Enter` 再来一局 |

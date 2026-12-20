@@ -39,6 +39,10 @@ public:
     bool IsGhostVisible() const override { return ghost_visible_; }
     std::string GetLastExportedPath() const override { return exported_ghost_path_; }
 
+    // v1.2.0 速度挡位与增速系数 α 接口
+    void SetGameplayOverride(const GameplayOverride& ov) override;
+    void RefreshGameplayConfig() override;
+
     // 无头自动化测试辅助接口
     void ForceSpawn(TetrominoType type);
     bool SimulateMove(int dx);
@@ -52,6 +56,9 @@ public:
     int GetScore() const { return score_; }
     int GetLinesCleared() const { return lines_cleared_; }
     int GetLevel() const { return level_; }
+    float GetGravityInterval() const { return gravity_interval_; }
+    SpeedTier GetActiveSpeedTier() const { return active_speed_tier_; }
+    float GetActiveAccelAlpha() const { return active_accel_alpha_; }
     TetrominoType GetCurrentPieceType() const { return current_piece_; }
     int GetCurrentX() const { return piece_x_; }
     int GetCurrentY() const { return piece_y_; }
@@ -60,6 +67,8 @@ public:
     const std::deque<TetrominoType>& GetNextQueue() const { return next_queue_; }
 
 private:
+    void ResolveEffectiveTuning();
+    void RecomputeGravityInterval();
     void InitBag();
     TetrominoType NextFromBag();
     void SpawnPiece(TetrominoType type = TetrominoType::None, bool reset_hold = true);
@@ -104,9 +113,13 @@ private:
     TetrominoType hold_piece_ = TetrominoType::None;
     bool can_hold_ = true;
 
-    // 下落与锁死计时 (0.5s Lock Delay)
+    // 下落与锁死计时 (0.5s Lock Delay) + v1.2.0 速度挡位/增速倍率
     float gravity_timer_ = 0.0f;
     float gravity_interval_ = 0.8f;
+    GameplayOverride gameplay_override_;
+    SpeedTier active_speed_tier_ = SpeedTier::Medium;
+    float active_accel_alpha_ = 1.0f;
+    TetrisSpeedParams speed_params_;
     float lock_delay_timer_ = 0.0f;
     static constexpr float kLockDelayThreshold = 0.5f; // 500ms 触底锁死延迟
     int lock_resets_count_ = 0;
