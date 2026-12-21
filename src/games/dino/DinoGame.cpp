@@ -801,7 +801,12 @@ void DinoGame::CheckCollisions() {
                 is_new_record_ = true;
             }
 
-            LocalDatabase::Instance().SaveScore("dino", score_, coins_);
+            RunParamKey run_key{
+                GameplayConfig::DinoMapSizeToString(active_map_size_),
+                GameplayConfig::SpeedTierToString(active_speed_tier_),
+                AccelAlphaToBps(active_accel_alpha_)
+            };
+            LocalDatabase::Instance().SaveRunRecord("dino", run_key, score_, coins_, false);
 
             last_recorded_ghost_ = ghost_recorder_.Finish(
                 run_elapsed_ms_, dino_x_, dino_y_, score_,

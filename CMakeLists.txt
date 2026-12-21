@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
-project(RetroArcade VERSION 1.2.0 LANGUAGES C CXX)
+project(RetroArcade VERSION 1.3.0 LANGUAGES C CXX)
+
+set(RETRO_DEFAULT_CLOUD_URL "" CACHE STRING "Optional default Cloudflare Worker URL baked at compile time")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,6 +25,7 @@ set(SOURCES
     src/engine/GhostReplay.cpp
     src/engine/GameplayConfig.cpp
     src/ui/SettingsOverlay.cpp
+    src/ui/LeaderboardCenter.cpp
     src/ui/ManualOverlay.cpp
     src/ui/BossScreen.cpp
     src/db/LocalDatabase.cpp
@@ -42,6 +45,7 @@ add_executable(retro ${SOURCES})
 target_compile_definitions(retro PRIVATE
     SQLITE_THREADSAFE=1
     SQLITE_OMIT_LOAD_EXTENSION=1
+    RETRO_DEFAULT_CLOUD_URL="${RETRO_DEFAULT_CLOUD_URL}"
 )
 
 if (WIN32)

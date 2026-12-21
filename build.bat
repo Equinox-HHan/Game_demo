@@ -4,8 +4,20 @@ set "BUILD_DIR=build"
 if not exist "%BUILD_DIR%" mkdir "%BUILD_DIR%"
 
 echo ========================================================
-echo  Terminal Retro Arcade v1.2.0 - Static Build (Windows)
+echo  Terminal Retro Arcade v1.3.0 - Static Build (Windows)
 echo ========================================================
+
+REM Optional: Set RETRO_DEFAULT_CLOUD_URL env var before running build.bat to bake a default Worker URL
+set "CLOUD_URL_DEF="
+if defined RETRO_DEFAULT_CLOUD_URL (
+    set "RAW_CLOUD_URL=%RETRO_DEFAULT_CLOUD_URL:"=%"
+)
+if defined RAW_CLOUD_URL (
+    if not "%RAW_CLOUD_URL%"=="" (
+        set "CLOUD_URL_DEF=-DRETRO_DEFAULT_CLOUD_URL=\"%RAW_CLOUD_URL%\""
+        echo [INFO] Baking default cloud endpoint from RETRO_DEFAULT_CLOUD_URL
+    )
+)
 
 if not exist "%BUILD_DIR%\sqlite3.o" (
     echo [INFO] Compiling embedded SQLite3 engine [one-time]...
@@ -20,7 +32,7 @@ if not exist "%BUILD_DIR%\sqlite3.o" (
 )
 
 echo [INFO] Compiling C++17 Engine + Cloud Sync + ASCII Lobby + 4-in-1 Games...
-g++ -std=c++17 -O2 -s ^
+g++ -std=c++17 -O2 -s %CLOUD_URL_DEF% ^
     -Isrc -Isrc/engine -Isrc/db -Isrc/lobby -Isrc/games ^
     src/main.cpp ^
     src/engine/TerminalDriver.cpp ^
@@ -31,6 +43,7 @@ g++ -std=c++17 -O2 -s ^
     src/engine/GhostReplay.cpp ^
     src/engine/GameplayConfig.cpp ^
     src/ui/SettingsOverlay.cpp ^
+    src/ui/LeaderboardCenter.cpp ^
     src/ui/ManualOverlay.cpp ^
     src/ui/BossScreen.cpp ^
     src/db/LocalDatabase.cpp ^

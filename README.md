@@ -1,8 +1,8 @@
-# 🎮 Terminal Retro Arcade v1.2.0 (极客复古终端街机平台)
+# 🎮 Terminal Retro Arcade v1.3.0 (极客复古终端街机平台)
 
-> **纯终端原生 60 FPS 真彩渲染 · 经典四合一复古矩阵 · 本地优先零运维持久化 · 一行命令秒级开玩**
+> **纯终端原生 60 FPS 真彩渲染 · 经典四合一复古矩阵 · 本地优先 + Tier-2 跨设备云存档 & 周/历史榜单 · 一行命令秒级开玩**
 
-[![Release](https://img.shields.io/badge/Release-v1.2.0-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.3.0-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-cyan?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Database](https://img.shields.io/badge/Database-SQLite%20(Local--First)%20%2B%20Cloudflare%20D1%20(Optional)-orange?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
@@ -30,6 +30,12 @@
 - **交互式 ASCII 艺术大厅 & 4 大复古调色盘热切**：
   - 无参数运行 `retro` 进入全屏动态卡带大厅（实时精灵预览、个人战绩面板、内置本地名人堂覆盖层）；
   - 随时按 `T` 键即时切换 **NES TrueColor / Matrix 绿 / GameBoy DMG / 琥珀 CRT** 四套全局色彩滤镜，自动落盘持久化。
+- **v1.3.0 全量云存档、周/历史排行榜与个人数据中心**：
+  - ☁️ **Tier-2 跨设备云存档（私有 `RETRO-XXXX-XXXX` 同步码）**：自动生成匿名身份与可读同步码，支持跨设备认领与双向冲突合并（战绩取 `MAX` 不丢分，昵称/语言/主题/音效/CRT/自定义改键/调优配置按 LWW 时间戳合并）；**每日挑战（`daily_records`）与 `.rghost` 幽灵轨迹保持 100% 纯本地不上云**；
+  - 🏆 **方案 A 综合总榜（`0..1000`，四游戏各 25%）+ UTC+8 每周一 00:00 自动周重置**：消除跨游戏分值量纲差（如小恐龙 ~1.5k vs 马里奥 ~16k），同时永久保留历史战绩，并支持按游戏参数组合（`地图 × 速度 × 增速 α`）独立筛选榜单；
+  - 📊 **全屏 6 页签排行榜与个人数据中心（大厅按 `[L]`）**：包含 `[1] 总榜`、`[2..5] 四款单游戏榜` 与 `[6] 我的数据`（交互式 `游戏 → 地图尺寸 → 起始速度 × 增速 α` 二维个人最佳矩阵 + CLI 非预设 α 溢出列表）；内置 **30 秒 TTL 缓存 + `[R]` 3 秒强刷防抖**，60 FPS 渲染零阻塞；
+  - ✏️ **设置内联账户与云端管理（`[O]` 设置顶部）**：支持 UTF-8 中英文昵称内联编辑、同步码脱敏显示/跨设备恢复、云端 URL 配置与离线模式切换，关闭设置时自动单次合并推送；
+  - 📖 **保姆级 Cloudflare 手动部署指南**：详见 [docs/CLOUD_DEPLOY.md](docs/CLOUD_DEPLOY.md)（零服务器成本、含编译期内置默认端点 `RETRO_DEFAULT_CLOUD_URL` 与 D1 控制台 SQL 巡检）。
 - **v1.2.0 玩家体验精修 & 速度/地图自定义调优系统**：
   - 🦖 **小恐龙宽容核心判定 & 固定逻辑场地（Small / Medium / Large）**：内缩嘴尖/尾根/脚底与障碍刺尖/翼缘，起跳容错窗口翻倍（~7 帧 → ~15 帧）；新增 **小（`80×44`）/ 中（`120×54`）/ 大（`160×64`）** 三挡居中固定跑道，拖拽放缩终端边框不再改变实际游戏区与障碍密度（窄终端自动安全夹紧提示）；
   - 🍄 **马里奥长跳修复 & 弹性有限回头摄像机**：修复 Windows Terminal / VSCode / ConPTY 下实时按键焦点误判导致的矮跳截断问题并优化可变跳跃曲线（长按顶点跃升 37px）；告别死锁式单向卷轴，新增**回退距离与向前推进距离正相关**的平滑死区双向弹性镜头；
@@ -55,7 +61,7 @@
 
 | 游戏 | CLI 直达命令 | 核心机制与亮点 | 状态 |
 | :--- | :--- | :--- | :---: |
-| **Google 小恐龙** | `retro dino` | 16×16 暴龙、复合碰撞体、`S` 空中急坠/下蹲、每 500 分昼夜切换与星月粒子 | ✅ v1.0.0 |
+| **Google 小恐龙** | `retro dino` | 13×13 暴龙、宽容复合碰撞体、`S` 空中急坠/下蹲、小/中/大固定场地与昼夜星月 | ✅ v1.2.0 |
 | **经典贪吃蛇** | `retro snake` | 2×2 宝石自适应棋盘、2 级输入缓冲防丢键、每 4 果刷出限时倒计时金苹果 | ✅ v1.0.0 |
 | **俄罗斯方块** | `retro tetris` | 12×20 宽幅容器、7-Bag、SRS 踢墙、0.5s 锁死延迟、Ghost 虚影、Hold 暂存 | ✅ v1.0.0 |
 | **像素马里奥** | `retro mario` | 160×14 World 1-1、高频键态采样、土狼时间/台阶吸附、顶砖/踩怪/深渊/旗杆通关 | ✅ v1.0.0 |
@@ -107,10 +113,14 @@ retro daily snake --seed lunch        # 自定义约战词与朋友公平同种�
 retro mario --ghost ./alice.rghost    # 自动匹配好友 .rghost 种子并同屏追残影
 retro ghost info ./alice.rghost       # 校验并查看 .rghost 战报详情与 CRC32
 retro demo            # 运行渲染引擎弹球演示
-retro rank [game]     # 查看个人本地战绩（绑定云端后同步展示全球 Top 10）
-retro sync            # 手动将离线队列中的本地成绩强制补交至云端
-retro config show     # 查看当前数据库路径、昵称、主题与云端绑定状态
-retro --test-all      # 一键运行本地 DB + 四合一游戏 + 大厅 + 离线云同步全量自测
+retro rank            # 查看本周方案 A 总榜 + 四游戏周榜（支持 --scope weekly|alltime 与 --map/--speed/--accel 筛选）
+retro stats [game]    # 打印生涯/周汇总与二维参数联表个人最佳矩阵 (Map -> Speed x Accel a)
+retro account show    # 查看昵称、Public ID 与脱敏同步码（加 --reveal 显示完整码）
+retro account link RETRO-XXXX-XXXX  # 跨设备认领云端账户并双向合并存档
+retro sync            # 手动双向同步（云端拉取合并 + 偏好推送 + 参数战绩补交）
+retro config show     # 查看当前数据库路径、账户、主题、调优与云端绑定状态
+retro --test-all      # 一键运行全量离线自动化自测套件（v1.0 ~ v1.3.0）
+retro --test-cloud <url>  # 对指定本地或线上 Worker 执行全链路 HTTP 联调与方案 A/超时校验
 retro --test-render   # 运行 60 FPS 半字符真彩差量渲染基准测试
 retro help            # 查看完整命令帮助
 ```
@@ -131,8 +141,8 @@ retro help            # 查看完整命令帮助
 | `T` | 实时轮播 4 套全局复古调色盘并自动保存 |
 | `M` | 开关 8-bit 芯片合成音效（静音状态持久化） |
 | `Tab` | 摸鱼老板键（伪装成 CMake 编译日志并冻结游戏与音效） |
-| `L` | 打开 / 关闭本地名人堂战绩总览覆盖层 |
-| `Y` | 触发云端成绩补交（未绑定云端时提示本地模式） |
+| `L` | 打开 / 关闭全屏 6 页签排行榜与个人数据中心（总榜 / 四游戏参数榜 / 我的数据矩阵） |
+| `Y` | 触发后台双向云存档同步（未绑定云端时提示本地模式） |
 | `Q` / `Esc` | 退出平台并恢复原终端现场 |
 
 ### 游戏内按键
@@ -149,7 +159,7 @@ retro help            # 查看完整命令帮助
 ## 💾 本地持久化与可选云端排行榜说明
 
 ### 默认本地模式（Local-First，零配置即可发布和游玩）
-v1.0.0 默认以 **纯离线本地优先模式（`LOCAL-ONLY`）** 运行，开箱即用、不依赖任何外部服务器。客户端自动创建并维护单文件 SQLite 数据库：
+本平台默认以 **纯离线本地优先模式（`LOCAL-ONLY`）** 运行，开箱即用、不依赖任何外部服务器。客户端自动创建并维护单文件 SQLite 数据库：
 - **Windows**：`%LOCALAPPDATA%\RetroArcade\local_arcade.db`
 - **Linux / macOS**：`~/.local/share/retro/local_arcade.db`
 
@@ -159,26 +169,31 @@ v1.0.0 默认以 **纯离线本地优先模式（`LOCAL-ONLY`）** 运行，开�
 - 复古调色盘主题偏好（`nes` / `matrix` / `gameboy` / `amber`）；
 - 离线待同步发件箱（`sync_queue`）：日后如绑定云端服务，历史本地成绩可一键补交上榜。
 
-### 可选：自建 Cloudflare Workers + D1 全球排行榜
-如果你希望开启全服 Top 10 排行榜，可零服务器成本部署仓库内已就绪的 `cloud/` 目录：
+### 可选：自建 Cloudflare Workers + D1 全球排行榜与云存档
+如果你希望开启方案 A 综合总榜、每周/历史参数榜与跨设备云存档，可零服务器成本部署仓库内已就绪的 `cloud/` 目录。完整保姆级步骤、预期输出、D1 控制台 SQL 巡检与常见报错排查请直接查阅 **[docs/CLOUD_DEPLOY.md](docs/CLOUD_DEPLOY.md)**，核心速览如下：
 
 ```bash
 cd cloud
 npm install
-# 1. 创建 Cloudflare D1 数据库，并将输出的 database_id 填入 cloud/wrangler.toml
+npx wrangler login
+# 1. 复制模板配置，创建 Cloudflare D1 数据库，并将输出的 database_id 填入本地 cloud/wrangler.toml（已被 .gitignore 忽略）
+cp wrangler.toml.example wrangler.toml
 npx wrangler d1 create retro-arcade-db
-# 2. 初始化云端表结构
-npx wrangler d1 execute retro-arcade-db --remote --file=./schema.sql
+# 2. 初始化云端 v2 表结构 (accounts / personal_records / weekly_records)
+npm run db:init:remote
 # 3. 部署 Serverless Worker
-npx wrangler deploy
+npm run deploy
 ```
 
-部署完成后，在客户端绑定 Worker 地址即可启用后台自动异步同步与 `retro rank` 全球榜：
+部署完成后，支持两种接入方式：
+1. **编译期内置默认端点（推荐给朋友一键分发，零配置直连）**：`set RETRO_DEFAULT_CLOUD_URL=https://retro-arcade-cloud.<your-subdomain>.workers.dev && build.bat`；
+2. **运行时配置**：在大厅按 `[O]` → `Cloud Endpoint` 内联输入 URL，或运行命令行：
 ```bash
 retro config set-url https://retro-arcade-cloud.<your-subdomain>.workers.dev
 retro config set-name YourNickname
 retro sync
 retro rank
+retro account show
 ```
 
 ---
@@ -221,16 +236,19 @@ Game_demo/
 ├── build.bat                   # Windows 静态编译一键脚本
 ├── play.ps1                    # Windows 一键安装与启动脚本
 ├── play.sh                     # Linux / macOS 一键编译启动脚本
-├── cloud/                      # 可选云端 Serverless 后端 (Cloudflare Worker + D1)
+├── cloud/                      # 可选云端 Serverless 后端 (Cloudflare Worker + D1 v2)
 │   ├── package.json
 │   ├── tsconfig.json
-│   ├── wrangler.toml           # Worker 与 D1 绑定模板
-│   ├── schema.sql              # D1 建表与索引脚本
-│   └── src/index.ts            # REST API (/api/health, /api/score, /api/leaderboard)
+│   ├── wrangler.toml.example   # Worker 与 D1 绑定模板（本地复制为 wrangler.toml，已列入 .gitignore）
+│   ├── schema.sql              # D1 v2 建表脚本 (accounts / personal_records / weekly_records)
+│   └── src/index.ts            # REST API (健康检查 / 同步码认领 / 档案 LWW / 参数成绩 / 方案 A 总榜与周榜)
+├── docs/
+│   └── CLOUD_DEPLOY.md         # Cloudflare Workers + D1 保姆级手动部署与运维指南
 └── src/
     ├── main.cpp                # CLI 分发、主循环宿主与全量自动化自测套件
-    ├── engine/                 # TerminalDriver、TerminalCanvas、Color 调色盘引擎
-    ├── db/                     # 内嵌 sqlite3、LocalDatabase、CloudSyncWorker
+    ├── engine/                 # TerminalDriver (含 PollTextEvent)、TerminalCanvas、I18n、GameplayConfig、GhostReplay
+    ├── ui/                     # SettingsOverlay (含账户内联编辑)、LeaderboardCenter (6页签)、ManualOverlay、BossScreen
+    ├── db/                     # 内嵌 sqlite3、CloudTypes、LocalDatabase、CloudSyncWorker (30s 缓存 + 双向同步)
     ├── lobby/                  # AsciiLobby 交互式卡带大厅
     └── games/                  # IGame 接口与 dino / snake / tetris / mario 四款游戏
 ```

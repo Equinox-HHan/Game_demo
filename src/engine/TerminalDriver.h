@@ -64,6 +64,21 @@ std::string KeyCodeToLabel(KeyCode key);
 std::string KeyCodeToToken(KeyCode key);
 KeyCode KeyCodeFromToken(const std::string& token);
 
+// v1.3.0: 隔离的跨平台单行 UTF-8 文本输入事件（仅设置界面内联编辑时轮询，绝不影响游戏 PollKey()）
+enum class TextEventType {
+    None = 0,
+    Char,       // UTF-8 printable character(s) in `utf8`
+    Backspace,
+    Enter,
+    Escape,
+    DeleteAll   // Ctrl+U
+};
+
+struct TextInputEvent {
+    TextEventType type = TextEventType::None;
+    std::string utf8; // 1..4 bytes UTF-8 when type == Char
+};
+
 class TerminalDriver {
 public:
     static TerminalDriver& Instance();
@@ -71,6 +86,8 @@ public:
     bool Init();
     void Restore();
     KeyCode PollKey();
+    bool PollTextEvent(TextInputEvent& out);
+    void FlushInputBuffer();
     bool IsKeyDown(KeyCode key);
     bool HasRealTimeKeyState() const;
 
@@ -97,6 +114,7 @@ private:
     unsigned int original_cp_ = 0;
     unsigned int original_output_cp_ = 0;
     void* active_terminal_fg_wnd_ = nullptr; // 最近接收到 PollKey 输入的前台宿主窗口，防 ConPTY/IDE 终端误拦截
+    uint16_t pending_high_surrogate_ = 0;    // Win32 UTF-16 代理对高位缓存（支持完整 UTF-8 字符）
 #else
     void* orig_termios_ = nullptr;
 #endif

@@ -41,3 +41,5 @@ scratch/
 node_modules/
 .wrangler/
 .dev.vars
+cloud/wrangler.toml
+cloud/package-lock.json

@@ -406,7 +406,7 @@ void MarioGame::FinalizeStageClear() {
         is_new_record_ = true;
     }
     LocalDatabase& db = LocalDatabase::Instance();
-    db.SaveScore("mario", score_, coins_collected_);
+    db.SaveRunRecord("mario", RunParamKey{"default", "medium", 100}, score_, coins_collected_, true);
     high_score_ = std::max(high_score_, db.GetHighScore("mario"));
 
     FinalizeGhostAndDaily(true, level_map_.GetFlagpoleX(), mario_box_.y);
@@ -432,7 +432,7 @@ void MarioGame::TriggerDeath() {
         is_new_record_ = true;
     }
     LocalDatabase& db = LocalDatabase::Instance();
-    db.SaveScore("mario", score_, coins_collected_);
+    db.SaveRunRecord("mario", RunParamKey{"default", "medium", 100}, score_, coins_collected_, false);
     high_score_ = std::max(high_score_, db.GetHighScore("mario"));
     FinalizeGhostAndDaily(false, death_x, death_y);
 }
