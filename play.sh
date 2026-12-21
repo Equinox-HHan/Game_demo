@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Terminal Retro Arcade v1.3.0 - Linux / macOS One-Line Bootstrap Launcher
+# Terminal Retro Arcade v1.3.1 - Linux / macOS One-Line Bootstrap Launcher
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Equinox-HHan/Game_demo/main/play.sh | bash
 #   ./play.sh [dino|snake|tetris|mario|rank|sync|help]
 
 set -euo pipefail
 
-TARGET_VERSION="v1.3.0"
+TARGET_VERSION="v1.3.1"
 INSTALL_DIR="${HOME}/.local/bin"
 INSTALLED_BIN="${INSTALL_DIR}/retro"
 VERSION_FILE="${INSTALL_DIR}/.retro.version"
@@ -21,15 +21,34 @@ case "${ARCH_NAME}" in
     *) ARCH_TAG="${ARCH_NAME}" ;;
 esac
 
-DEFAULT_RELEASE_URL="https://github.com/Equinox-HHan/Game_demo/releases/latest/download/retro-${OS_NAME}-${ARCH_TAG}"
+DEFAULT_RELEASE_URL="https://github.com/Equinox-HHan/Game_demo/releases/download/${TARGET_VERSION}/retro-${OS_NAME}-${ARCH_TAG}"
 RELEASE_URL="${RETRO_RELEASE_URL:-${DEFAULT_RELEASE_URL}}"
 
 echo ""
 echo "========================================================"
-echo "   T E R M I N A L   R E T R O   A R C A D E   v1.3.0"
+echo "   T E R M I N A L   R E T R O   A R C A D E   ${TARGET_VERSION}"
 echo "========================================================"
 
 mkdir -p "${INSTALL_DIR}"
+
+validate_binary() {
+    local bin_path="$1"
+    local size_bytes
+    size_bytes="$(wc -c < "${bin_path}" 2>/dev/null | tr -d '[:space:]' || echo 0)"
+    if [ "${size_bytes:-0}" -lt 100000 ]; then
+        return 1
+    fi
+    local magic
+    magic="$(od -An -tx1 -N4 "${bin_path}" 2>/dev/null | tr -d '[:space:]' || true)"
+    case "${magic}" in
+        7f454c46|cffaedfe|cefaedfe|feedfacf|feedface|cafebabe|bebafeca)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
 
 build_from_source() {
     local src_root="$1"
@@ -54,7 +73,9 @@ build_from_source() {
         extra_defs+=("-DRETRO_DEFAULT_CLOUD_URL=\"${RETRO_DEFAULT_CLOUD_URL}\"")
     fi
 
-    "${cxx}" -std=c++17 -O2 ${extra_defs[@]+"${extra_defs[@]}"} \
+    local tmp_out
+    tmp_out="$(mktemp "${INSTALL_DIR}/.retro.build.XXXXXX")"
+    if ! "${cxx}" -std=c++17 -O2 ${extra_defs[@]+"${extra_defs[@]}"} \
         -I"${src_root}/src" -I"${src_root}/src/engine" -I"${src_root}/src/db" \
         -I"${src_root}/src/lobby" -I"${src_root}/src/games" \
         "${src_root}/src/main.cpp" \
@@ -78,18 +99,27 @@ build_from_source() {
         "${src_root}/src/games/mario/LevelMap.cpp" \
         "${src_root}/src/games/mario/MarioGame.cpp" \
         "${src_root}/build/sqlite3.o" \
-        -lpthread -ldl -o "${INSTALLED_BIN}"
-    chmod +x "${INSTALLED_BIN}"
+        -lpthread -ldl -o "${tmp_out}"; then
+        rm -f "${tmp_out}"
+        return 1
+    fi
+    chmod +x "${tmp_out}"
+    mv -f "${tmp_out}" "${INSTALLED_BIN}"
     echo "[OK] Built and installed to ${INSTALLED_BIN}"
     return 0
 }
 
-if [ -x "${SCRIPT_DIR}/retro" ]; then
+if [ "${RETRO_FORCE_DOWNLOAD:-0}" != "1" ] && [ -x "${SCRIPT_DIR}/retro" ]; then
     echo "[LOCAL] Using local binary: ${SCRIPT_DIR}/retro"
-    cp -f "${SCRIPT_DIR}/retro" "${INSTALLED_BIN}"
-    chmod +x "${INSTALLED_BIN}"
+    if [ ! "${SCRIPT_DIR}/retro" -ef "${INSTALLED_BIN}" ]; then
+        tmp_cp="$(mktemp "${INSTALL_DIR}/.retro.cp.XXXXXX")"
+        if ! cp -f "${SCRIPT_DIR}/retro" "${tmp_cp}" || ! chmod +x "${tmp_cp}" || ! mv -f "${tmp_cp}" "${INSTALLED_BIN}"; then
+            rm -f "${tmp_cp}"
+            exit 1
+        fi
+    fi
     printf '%s\n' "${TARGET_VERSION}" > "${VERSION_FILE}"
-elif [ -f "${SCRIPT_DIR}/src/main.cpp" ] && build_from_source "${SCRIPT_DIR}"; then
+elif [ "${RETRO_FORCE_DOWNLOAD:-0}" != "1" ] && [ -f "${SCRIPT_DIR}/src/main.cpp" ] && build_from_source "${SCRIPT_DIR}"; then
     printf '%s\n' "${TARGET_VERSION}" > "${VERSION_FILE}"
 elif [ ! -x "${INSTALLED_BIN}" ] || [ "${INSTALLED_VERSION}" != "${TARGET_VERSION}" ] || [ "${RETRO_FORCE_DOWNLOAD:-0}" = "1" ]; then
     if [ -x "${INSTALLED_BIN}" ] && [ "${RETRO_FORCE_DOWNLOAD:-0}" != "1" ]; then
@@ -99,15 +129,15 @@ elif [ ! -x "${INSTALLED_BIN}" ] || [ "${INSTALLED_VERSION}" != "${TARGET_VERSIO
         echo "[FETCH] Downloading prebuilt binary (${OS_NAME}/${ARCH_TAG}, ${TARGET_VERSION})..."
     fi
     echo "        ${RELEASE_URL}"
-    TMP_BIN="${INSTALLED_BIN}.tmp"
-    if ! curl -fsSL --connect-timeout 15 --max-time 30 "${RELEASE_URL}" -o "${TMP_BIN}"; then
+    TMP_BIN="$(mktemp "${INSTALL_DIR}/.retro.dl.XXXXXX")"
+    if ! curl -fsSL --connect-timeout 15 --max-time 60 "${RELEASE_URL}" -o "${TMP_BIN}" || ! validate_binary "${TMP_BIN}"; then
         rm -f "${TMP_BIN}"
-        echo "[WARN] Failed to download prebuilt binary."
+        echo "[WARN] Failed to download a valid prebuilt binary."
         echo "       Tip: Clone the repo and run './play.sh' to compile from source, or set RETRO_RELEASE_URL."
         exit 1
     fi
+    chmod +x "${TMP_BIN}"
     mv -f "${TMP_BIN}" "${INSTALLED_BIN}"
-    chmod +x "${INSTALLED_BIN}"
     printf '%s\n' "${TARGET_VERSION}" > "${VERSION_FILE}"
     echo "[OK] Installed ${TARGET_VERSION} to ${INSTALLED_BIN}"
 else

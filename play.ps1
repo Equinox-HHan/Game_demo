@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-    Terminal Retro Arcade v1.3.0 - Windows One-Line Bootstrap Launcher
+    Terminal Retro Arcade v1.3.1 - Windows One-Line Bootstrap Launcher
 .DESCRIPTION
-    Supports both remote one-line installation:
+    Supports both remote one-line installation / auto-upgrade:
       irm https://raw.githubusercontent.com/Equinox-HHan/Game_demo/main/play.ps1 | iex
     and local workspace execution:
       .\play.ps1 [dino|snake|tetris|mario|rank|sync|help]
@@ -21,7 +21,7 @@ param(
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-$TargetVersion = "v1.3.0"
+$TargetVersion = "v1.3.1"
 $InstallDir = Join-Path $env:LOCALAPPDATA "RetroArcade\bin"
 $InstalledExe = Join-Path $InstallDir "retro.exe"
 $VersionFile = Join-Path $InstallDir "retro.version"
@@ -35,8 +35,9 @@ if (Test-Path $VersionFile) {
 $ReleaseUrl = if ($env:RETRO_RELEASE_URL) {
     $env:RETRO_RELEASE_URL
 } else {
-    "https://github.com/Equinox-HHan/Game_demo/releases/latest/download/retro-windows-x64.exe"
+    "https://github.com/Equinox-HHan/Game_demo/releases/download/$TargetVersion/retro-windows-x64.exe"
 }
+$IsIex = [string]::IsNullOrEmpty($PSScriptRoot)
 
 Write-Host ""
 Write-Host "========================================================" -ForegroundColor Cyan
@@ -51,7 +52,9 @@ $TargetExe = $InstalledExe
 
 if (-not $ForceDownload -and $LocalExe -and (Test-Path $LocalExe)) {
     Write-Host "[LOCAL] Found compiled binary: $LocalExe" -ForegroundColor Yellow
-    Copy-Item -Force $LocalExe $InstalledExe
+    if ($LocalExe -ne $InstalledExe) {
+        Copy-Item -Force $LocalExe $InstalledExe
+    }
     Set-Content -Path $VersionFile -Value $TargetVersion -NoNewline
     $TargetExe = $InstalledExe
 } elseif (-not $ForceDownload -and $LocalBuildBat -and (Test-Path $LocalBuildBat) -and (Get-Command g++ -ErrorAction SilentlyContinue)) {
@@ -60,7 +63,9 @@ if (-not $ForceDownload -and $LocalExe -and (Test-Path $LocalExe)) {
     try {
         & cmd.exe /c build.bat
         if ($LASTEXITCODE -ne 0) { throw "Local build failed with exit code $LASTEXITCODE" }
-        Copy-Item -Force $LocalExe $InstalledExe
+        if ($LocalExe -ne $InstalledExe) {
+            Copy-Item -Force $LocalExe $InstalledExe
+        }
         Set-Content -Path $VersionFile -Value $TargetVersion -NoNewline
     } finally {
         Pop-Location
@@ -74,12 +79,20 @@ if (-not $ForceDownload -and $LocalExe -and (Test-Path $LocalExe)) {
         Write-Host "[FETCH] Downloading prebuilt retro.exe ($TargetVersion)..." -ForegroundColor Yellow
     }
     Write-Host "        $ReleaseUrl" -ForegroundColor DarkGray
-    $TempExe = "$InstalledExe.tmp"
+    $TempExe = "$InstalledExe.$PID.tmp"
+    $PrevProgress = $ProgressPreference
     try {
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        } catch {}
         $ProgressPreference = "SilentlyContinue"
-        Invoke-WebRequest -Uri $ReleaseUrl -OutFile $TempExe -TimeoutSec 30 -UseBasicParsing
+        Invoke-WebRequest -Uri $ReleaseUrl -OutFile $TempExe -TimeoutSec 60 -UseBasicParsing
         if (-not (Test-Path $TempExe) -or (Get-Item $TempExe).Length -lt 100000) {
             throw "Downloaded file appears incomplete or invalid."
+        }
+        $Header = [System.IO.File]::ReadAllBytes($TempExe)
+        if ($Header.Length -lt 2 -or $Header[0] -ne 0x4D -or $Header[1] -ne 0x5A) {
+            throw "Downloaded file is not a valid Windows executable (missing MZ header)."
         }
         Move-Item -Force $TempExe $InstalledExe
         Set-Content -Path $VersionFile -Value $TargetVersion -NoNewline
@@ -88,20 +101,22 @@ if (-not $ForceDownload -and $LocalExe -and (Test-Path $LocalExe)) {
         if (Test-Path $TempExe) { Remove-Item -Force $TempExe -ErrorAction SilentlyContinue }
         Write-Host "[WARN] Remote download unavailable: $($_.Exception.Message)" -ForegroundColor Red
         Write-Host "       Tip: Close any running retro.exe first, check network/proxy, build locally via '.\build.bat', or set `$env:RETRO_RELEASE_URL." -ForegroundColor Yellow
-        exit 1
+        if ($IsIex) { return } else { exit 1 }
+    } finally {
+        $ProgressPreference = $PrevProgress
     }
 } else {
     Write-Host "[CACHE] Using installed binary ($InstalledVersion): $InstalledExe" -ForegroundColor Green
 }
 
 # Add install directory to current terminal PATH so 'retro' can be invoked directly
-if ($env:PATH -notlike "*$InstallDir*") {
+if (($env:PATH -split ';') -notcontains $InstallDir) {
     $env:PATH = "$InstallDir;$env:PATH"
 }
 
 if ($InstallOnly) {
     Write-Host "[READY] Installed! Run 'retro' to open the ASCII Art Lobby." -ForegroundColor Green
-    exit 0
+    if ($IsIex) { return } else { exit 0 }
 }
 
 $LaunchArgs = @()
@@ -114,4 +129,6 @@ if ($ExtraArgs.Count -gt 0) {
 
 Write-Host "[LAUNCH] Starting Terminal Retro Arcade..." -ForegroundColor Cyan
 & $TargetExe @LaunchArgs
-exit $LASTEXITCODE
+if (-not $IsIex) {
+    exit $LASTEXITCODE
+}

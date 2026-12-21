@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <iterator>
 #include <sstream>
 
 #if defined(_WIN32) || defined(_WIN64)
@@ -22,13 +23,96 @@
 #include <winhttp.h>
 #else
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
 namespace retro {
 
 namespace {
+
+thread_local const CloudSyncWorker* g_active_cloud_worker = nullptr;
+
+#if defined(_WIN32) || defined(_WIN64)
+struct WinHttpAsyncState {
+    std::atomic<int> refs{1};      // Caller ref (+1 while registered with WinHttpSetStatusCallback)
+    HANDLE step_event = nullptr;   // Auto-reset event signaled per async WinHTTP step
+    HANDLE closed_event = nullptr; // Manual-reset event signaled on HANDLE_CLOSING
+    std::atomic<DWORD> last_status{0};
+    std::atomic<DWORD> avail_bytes{0};
+    std::atomic<DWORD> read_bytes{0};
+    std::atomic<DWORD> async_error{0};
+    std::wstring headers;          // Heap-owned so async WinHttpSendRequest outlives early teardown
+    std::string body_copy;         // Heap-owned so async WinHttpSendRequest outlives early teardown
+    std::vector<char> read_buf;    // Heap-owned so async WinHttpReadData outlives early teardown
+
+    void Release() {
+        if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            if (step_event) ::CloseHandle(step_event);
+            if (closed_event) ::CloseHandle(closed_event);
+            delete this;
+        }
+    }
+};
+
+void CALLBACK WinHttpAsyncCallback(HINTERNET /*hInternet*/,
+                                   DWORD_PTR dwContext,
+                                   DWORD dwInternetStatus,
+                                   LPVOID lpvStatusInformation,
+                                   DWORD dwStatusInformationLength) {
+    if (dwContext == 0) return;
+    auto* st = reinterpret_cast<WinHttpAsyncState*>(dwContext);
+    switch (dwInternetStatus) {
+        case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+        case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
+            st->last_status.store(dwInternetStatus, std::memory_order_release);
+            if (st->step_event) ::SetEvent(st->step_event);
+            break;
+        case WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE: {
+            DWORD bytes = 0;
+            if (lpvStatusInformation && dwStatusInformationLength >= sizeof(DWORD)) {
+                bytes = *static_cast<const DWORD*>(lpvStatusInformation);
+            }
+            st->avail_bytes.store(bytes, std::memory_order_release);
+            st->last_status.store(dwInternetStatus, std::memory_order_release);
+            if (st->step_event) ::SetEvent(st->step_event);
+            break;
+        }
+        case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
+            st->read_bytes.store(dwStatusInformationLength, std::memory_order_release);
+            st->last_status.store(dwInternetStatus, std::memory_order_release);
+            if (st->step_event) ::SetEvent(st->step_event);
+            break;
+        case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR: {
+            DWORD err = ERROR_WINHTTP_OPERATION_CANCELLED;
+            if (lpvStatusInformation) {
+                const auto* async_res = static_cast<const WINHTTP_ASYNC_RESULT*>(lpvStatusInformation);
+                err = async_res->dwError;
+            }
+            st->async_error.store(err, std::memory_order_release);
+            st->last_status.store(dwInternetStatus, std::memory_order_release);
+            if (st->step_event) ::SetEvent(st->step_event);
+            break;
+        }
+        case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING:
+            if (st->closed_event) ::SetEvent(st->closed_event);
+            st->Release();
+            break;
+        default:
+            break;
+    }
+}
+
+struct HInternetGuard {
+    HINTERNET h = nullptr;
+    ~HInternetGuard() {
+        if (h) WinHttpCloseHandle(h);
+    }
+};
+#endif
 
 #if defined(_WIN32) || defined(_WIN64)
 std::wstring Utf8ToWide(const std::string& str) {
@@ -458,10 +542,20 @@ CloudSyncWorker& CloudSyncWorker::Instance() {
     return instance;
 }
 
-CloudSyncWorker::CloudSyncWorker() = default;
+CloudSyncWorker::CloudSyncWorker() {
+#if defined(_WIN32) || defined(_WIN64)
+    stop_event_ = static_cast<void*>(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
+#endif
+}
 
 CloudSyncWorker::~CloudSyncWorker() {
     Stop();
+#if defined(_WIN32) || defined(_WIN64)
+    if (stop_event_) {
+        ::CloseHandle(static_cast<HANDLE>(stop_event_));
+        stop_event_ = nullptr;
+    }
+#endif
 }
 
 std::string CloudSyncWorker::NormalizeEndpoint(std::string url) {
@@ -505,11 +599,13 @@ std::string CloudSyncWorker::MakeGameCacheKey(const std::string& game_id,
 }
 
 std::string CloudSyncWorker::GetEndpoint() const {
-    const char* env_url = std::getenv("RETRO_CLOUD_URL");
-    if (env_url && env_url[0] != '\0') {
-        std::string norm = NormalizeEndpoint(env_url);
-        if (ToLowerAsciiTrimmed(norm) == "offline") return "";
-        return norm;
+    if (!ignore_env_for_tests_.load()) {
+        const char* env_url = std::getenv("RETRO_CLOUD_URL");
+        if (env_url && env_url[0] != '\0') {
+            std::string norm = NormalizeEndpoint(env_url);
+            if (ToLowerAsciiTrimmed(norm) == "offline") return "";
+            return norm;
+        }
     }
     if (LocalDatabase::Instance().IsOpen()) {
         std::string cfg = LocalDatabase::Instance().GetConfig("cloud_endpoint", "");
@@ -526,8 +622,10 @@ std::string CloudSyncWorker::GetEndpoint() const {
 }
 
 bool CloudSyncWorker::IsUsingDefaultEndpoint() const {
-    const char* env_url = std::getenv("RETRO_CLOUD_URL");
-    if (env_url && env_url[0] != '\0') return false;
+    if (!ignore_env_for_tests_.load()) {
+        const char* env_url = std::getenv("RETRO_CLOUD_URL");
+        if (env_url && env_url[0] != '\0') return false;
+    }
     if (LocalDatabase::Instance().IsOpen()) {
         std::string cfg = LocalDatabase::Instance().GetConfig("cloud_endpoint", "");
         if (!cfg.empty()) return false;
@@ -536,6 +634,12 @@ bool CloudSyncWorker::IsUsingDefaultEndpoint() const {
 }
 
 bool CloudSyncWorker::IsForcedOffline() const {
+    if (!ignore_env_for_tests_.load()) {
+        const char* env_url = std::getenv("RETRO_CLOUD_URL");
+        if (env_url && env_url[0] != '\0') {
+            return ToLowerAsciiTrimmed(NormalizeEndpoint(env_url)) == "offline";
+        }
+    }
     if (LocalDatabase::Instance().IsOpen()) {
         std::string lower = ToLowerAsciiTrimmed(LocalDatabase::Instance().GetConfig("cloud_endpoint", ""));
         if (lower == "offline" || lower == "none" || lower == "off") return true;
@@ -581,7 +685,7 @@ bool CloudSyncWorker::IsConfigured() const {
 
 void CloudSyncWorker::SetTimeoutMs(int timeout_ms) {
     if (timeout_ms < 200) timeout_ms = 200;
-    if (timeout_ms > 10000) timeout_ms = 10000;
+    if (timeout_ms > 15000) timeout_ms = 15000;
     timeout_ms_.store(timeout_ms);
 }
 
@@ -605,6 +709,12 @@ void CloudSyncWorker::Start(bool auto_pull) {
     if (running_.exchange(true)) {
         return;
     }
+
+#if defined(_WIN32) || defined(_WIN64)
+    if (stop_event_) {
+        ::ResetEvent(static_cast<HANDLE>(stop_event_));
+    }
+#endif
 
     bool configured = IsConfigured();
     state_.store(configured ? CloudState::Idle : CloudState::Unconfigured);
@@ -640,6 +750,13 @@ void CloudSyncWorker::Stop() {
         pending_board_jobs_.clear();
     }
     cv_.notify_all();
+
+#if defined(_WIN32) || defined(_WIN64)
+    // Signal manual-reset stop event so any in-flight WINHTTP_FLAG_ASYNC wait aborts immediately
+    if (stop_event_) {
+        ::SetEvent(static_cast<HANDLE>(stop_event_));
+    }
+#endif
 
     if (worker_thread_.joinable()) {
         worker_thread_.join();
@@ -727,6 +844,11 @@ bool CloudSyncWorker::WaitForIdle(int max_wait_ms) {
 }
 
 void CloudSyncWorker::WorkerLoop() {
+    g_active_cloud_worker = this;
+    struct WorkerTlsGuard {
+        ~WorkerTlsGuard() { g_active_cloud_worker = nullptr; }
+    } tls_guard;
+
     while (running_.load()) {
         bool do_pull = false;
         bool do_profile = false;
@@ -821,6 +943,8 @@ void CloudSyncWorker::WorkerLoop() {
                     slot.snapshot = std::move(snap);
                     slot.has_data = true;
                     slot.fetched_tp = now_steady;
+                } else if (snap.error == "request_cancelled") {
+                    slot.snapshot.is_loading = false;
                 } else {
                     slot.snapshot.is_loading = false;
                     slot.snapshot.error = snap.error;
@@ -844,6 +968,8 @@ void CloudSyncWorker::WorkerLoop() {
                     slot.snapshot = std::move(snap);
                     slot.has_data = true;
                     slot.fetched_tp = now_steady;
+                } else if (snap.error == "request_cancelled") {
+                    slot.snapshot.is_loading = false;
                 } else {
                     slot.snapshot.is_loading = false;
                     slot.snapshot.error = snap.error;
@@ -904,9 +1030,11 @@ bool CloudSyncWorker::PerformAccountLinkInternal(const std::string& sync_code,
 
     if (!res.transport_ok) {
         out_result.error = res.error.empty() ? "network_unreachable" : res.error;
-        state_.store(CloudState::Offline);
-        std::lock_guard<std::mutex> lk(state_mutex_);
-        last_error_ = out_result.error;
+        if (out_result.error != "request_cancelled") {
+            state_.store(CloudState::Offline);
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            last_error_ = out_result.error;
+        }
         return false;
     }
 
@@ -969,14 +1097,20 @@ bool CloudSyncWorker::PullAndMergeArchiveBlocking(LinkAccountResult& out_result)
 }
 
 bool CloudSyncWorker::LinkAccountBlocking(const std::string& raw_sync_code, LinkAccountResult& out_result) {
+    const bool is_worker = (g_active_cloud_worker == this);
+    if (is_worker && !running_.load()) {
+        out_result = LinkAccountResult{};
+        out_result.error = "request_cancelled";
+        return false;
+    }
     if (!PerformAccountLinkInternal(raw_sync_code, "link", out_result)) {
         return false;
     }
     // Push back any strictly superior local records or newer local profile immediately
-    if (out_result.merge.local_ahead_queued > 0) {
-        ProcessPendingBatch();
+    if (out_result.merge.local_ahead_queued > 0 && (!is_worker || running_.load())) {
+        ProcessPendingBatch(is_worker);
     }
-    if (out_result.merge.profile_local_ahead) {
+    if (out_result.merge.profile_local_ahead && (!is_worker || running_.load())) {
         std::string perr;
         PushProfileBlocking(perr);
     }
@@ -1016,9 +1150,11 @@ bool CloudSyncWorker::PushProfileBlocking(std::string& out_error) {
     HttpResult res = PerformHttpRequest("POST", url, payload.str(), GetApiKey(), timeout_ms_.load(), sync_code);
     if (!res.transport_ok) {
         out_error = res.error.empty() ? "network_unreachable" : res.error;
-        state_.store(CloudState::Offline);
-        std::lock_guard<std::mutex> lk(state_mutex_);
-        last_error_ = out_error;
+        if (out_error != "request_cancelled") {
+            state_.store(CloudState::Offline);
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            last_error_ = out_error;
+        }
         return false;
     }
 
@@ -1116,19 +1252,23 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch(bool abort_on_stop) {
     std::string post_url = summary.endpoint + "/api/score";
     int timeout = timeout_ms_.load();
     bool circuit_broken = false;
+    bool aborted = false;
     std::string circuit_error;
 
     for (const auto& rec : pending) {
-        if (abort_on_stop && !running_.load()) break;
+        if (abort_on_stop && !running_.load()) {
+            aborted = true;
+            break;
+        }
         SyncItemResult item;
         item.game_id = rec.game_id;
         item.params = rec.params;
         item.high_score = rec.high_score;
         item.play_count = rec.play_count;
         item.total_coins = rec.total_coins;
-        summary.attempted++;
 
         if (circuit_broken) {
+            summary.attempted++;
             item.success = false;
             item.error_message = circuit_error;
             db.RecordParamSyncFailure(rec.game_id, rec.params, circuit_error);
@@ -1158,6 +1298,11 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch(bool abort_on_stop) {
                 << "}";
 
         HttpResult res = PerformHttpRequest("POST", post_url, payload.str(), api_key, timeout, rec.sync_code);
+        if (abort_on_stop && !res.transport_ok && res.error == "request_cancelled") {
+            aborted = true;
+            break;
+        }
+        summary.attempted++;
         item.http_status = res.status_code;
 
         bool api_ok = false;
@@ -1207,14 +1352,20 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch(bool abort_on_stop) {
         InvalidateLeaderboardCache();
     }
 
-    if (summary.failed == 0) {
+    if (aborted && summary.succeeded == 0 && summary.failed == 0) {
+        CloudState expected = CloudState::Syncing;
+        state_.compare_exchange_strong(expected, CloudState::Idle);
+    } else if (summary.failed == 0 && summary.succeeded > 0) {
         state_.store(CloudState::Online);
         std::lock_guard<std::mutex> lock(state_mutex_);
         last_error_.clear();
     } else if (summary.succeeded > 0) {
         state_.store(CloudState::Online);
-    } else {
+    } else if (summary.failed > 0) {
         state_.store(CloudState::Offline);
+    } else {
+        CloudState expected = CloudState::Syncing;
+        state_.compare_exchange_strong(expected, CloudState::Idle);
     }
 
     auto t1 = std::chrono::steady_clock::now();
@@ -1497,7 +1648,9 @@ bool CloudSyncWorker::FetchOverallLeaderboardBlocking(LeaderboardScope scope,
     HttpResult res = PerformHttpRequest("GET", url, "", GetApiKey(), timeout_ms_.load());
     if (!res.transport_ok) {
         out_snap.error = res.error.empty() ? "network_unreachable" : res.error;
-        state_.store(CloudState::Offline);
+        if (out_snap.error != "request_cancelled") {
+            state_.store(CloudState::Offline);
+        }
         return false;
     }
     if (res.status_code < 200 || res.status_code >= 300) {
@@ -1586,7 +1739,9 @@ bool CloudSyncWorker::FetchGameLeaderboardBlocking(const std::string& game_id,
     HttpResult res = PerformHttpRequest("GET", url, "", GetApiKey(), timeout_ms_.load());
     if (!res.transport_ok) {
         out_snap.error = res.error.empty() ? "network_unreachable" : res.error;
-        state_.store(CloudState::Offline);
+        if (out_snap.error != "request_cancelled") {
+            state_.store(CloudState::Offline);
+        }
         return false;
     }
     if (res.status_code < 200 || res.status_code >= 300) {
@@ -1651,7 +1806,9 @@ bool CloudSyncWorker::FetchLeaderboard(const std::string& game_id,
 
     if (!res.transport_ok) {
         out_error = res.error.empty() ? "network_unreachable" : res.error;
-        state_.store(CloudState::Offline);
+        if (out_error != "request_cancelled") {
+            state_.store(CloudState::Offline);
+        }
         return false;
     }
 
@@ -1696,7 +1853,7 @@ bool CloudSyncWorker::CheckHealth(std::string& out_detail) {
     return true;
 }
 
-// ---------- Cross-Platform HTTP/HTTPS Transport with 2.0s Hard Timeout ----------
+// ---------- Cross-Platform HTTP/HTTPS Transport with 5.0s Default Hard Timeout & Stop() Cancel ----------
 
 HttpResult CloudSyncWorker::PerformHttpRequest(const std::string& method,
                                                const std::string& full_url,
@@ -1706,6 +1863,12 @@ HttpResult CloudSyncWorker::PerformHttpRequest(const std::string& method,
                                                const std::string& sync_code) const {
     HttpResult result;
     auto t0 = std::chrono::steady_clock::now();
+    const auto deadline = t0 + std::chrono::milliseconds(timeout_ms);
+    const bool watch_stop = (g_active_cloud_worker == this);
+    if (watch_stop && !running_.load()) {
+        result.error = "request_cancelled";
+        return result;
+    }
 
 #if defined(_WIN32) || defined(_WIN64)
     std::wstring wurl = Utf8ToWide(full_url);
@@ -1735,113 +1898,249 @@ HttpResult CloudSyncWorker::PerformHttpRequest(const std::string& method,
     }
     if (path.empty()) path = L"/";
 
-    bool is_loopback = (host == L"127.0.0.1" || host == L"localhost" || host == L"::1");
-    DWORD access_type = is_loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-
-    HINTERNET hSession = WinHttpOpen(L"TerminalRetroArcade/1.3",
-                                     access_type,
-                                     WINHTTP_NO_PROXY_NAME,
-                                     WINHTTP_NO_PROXY_BYPASS,
-                                     0);
-    if (!hSession) {
-        result.error = FormatWinHttpError(::GetLastError());
-        return result;
+    std::wstring host_lower = host;
+    for (wchar_t& wc : host_lower) {
+        if (wc >= L'A' && wc <= L'Z') wc = static_cast<wchar_t>(wc - L'A' + L'a');
     }
+    bool is_loopback = (host_lower == L"127.0.0.1" || host_lower == L"localhost" ||
+                        host_lower == L"::1" || host_lower == L"[::1]");
 
-    WinHttpSetTimeouts(hSession, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
-    DWORD dw_session_timeout = static_cast<DWORD>(timeout_ms);
-    WinHttpSetOption(hSession, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &dw_session_timeout, sizeof(dw_session_timeout));
-    DWORD zero_retries = 0;
-    WinHttpSetOption(hSession, WINHTTP_OPTION_CONNECT_RETRIES, &zero_retries, sizeof(zero_retries));
+    DWORD access_type = WINHTTP_ACCESS_TYPE_NO_PROXY;
+    LPCWSTR proxy_name = WINHTTP_NO_PROXY_NAME;
+    LPCWSTR proxy_bypass = WINHTTP_NO_PROXY_BYPASS;
 
-    HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), url_comp.nPort, 0);
-    if (!hConnect) {
-        result.error = FormatWinHttpError(::GetLastError());
-        WinHttpCloseHandle(hSession);
-        return result;
-    }
-
-    DWORD flags = (url_comp.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    std::wstring wmethod = Utf8ToWide(method);
-
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect,
-                                            wmethod.c_str(),
-                                            path.c_str(),
-                                            nullptr,
-                                            WINHTTP_NO_REFERER,
-                                            WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                            flags);
-    if (!hRequest) {
-        result.error = FormatWinHttpError(::GetLastError());
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        return result;
-    }
-
-    WinHttpSetTimeouts(hRequest, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
-    DWORD dw_timeout = static_cast<DWORD>(timeout_ms);
-    WinHttpSetOption(hRequest, WINHTTP_OPTION_CONNECT_TIMEOUT, &dw_timeout, sizeof(dw_timeout));
-    WinHttpSetOption(hRequest, WINHTTP_OPTION_SEND_TIMEOUT, &dw_timeout, sizeof(dw_timeout));
-    WinHttpSetOption(hRequest, WINHTTP_OPTION_RECEIVE_TIMEOUT, &dw_timeout, sizeof(dw_timeout));
-#ifdef WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT
-    WinHttpSetOption(hRequest, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &dw_timeout, sizeof(dw_timeout));
+    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG ie_cfg{};
+    bool has_ie_cfg = false;
+    if (!is_loopback && WinHttpGetIEProxyConfigForCurrentUser(&ie_cfg)) {
+        has_ie_cfg = true;
+        if (ie_cfg.lpszProxy != nullptr && ie_cfg.lpszProxy[0] != L'\0') {
+            access_type = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+            proxy_name = ie_cfg.lpszProxy;
+            if (ie_cfg.lpszProxyBypass != nullptr && ie_cfg.lpszProxyBypass[0] != L'\0') {
+                proxy_bypass = ie_cfg.lpszProxyBypass;
+            }
+        } else if (ie_cfg.lpszAutoConfigUrl != nullptr && ie_cfg.lpszAutoConfigUrl[0] != L'\0') {
+#ifdef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+            access_type = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+#else
+            access_type = WINHTTP_ACCESS_TYPE_DEFAULT_PROXY;
 #endif
+        }
+    }
+
+    // Use WINHTTP_FLAG_ASYNC so Stop() / timeout cancellation via WinHttpCloseHandle is 100% Microsoft-supported
+    // and never spawns a per-request watchdog thread.
+    HINTERNET hSessionRaw = WinHttpOpen(L"TerminalRetroArcade/1.3.1",
+                                        access_type,
+                                        proxy_name,
+                                        proxy_bypass,
+                                        WINHTTP_FLAG_ASYNC);
+    DWORD open_err = hSessionRaw ? 0 : ::GetLastError();
+    if (!hSessionRaw && access_type != WINHTTP_ACCESS_TYPE_NO_PROXY) {
+        // Fallback if IE proxy config contains an unsupported format (e.g. SOCKS-only string)
+        hSessionRaw = WinHttpOpen(L"TerminalRetroArcade/1.3.1",
+                                  WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                  WINHTTP_NO_PROXY_NAME,
+                                  WINHTTP_NO_PROXY_BYPASS,
+                                  WINHTTP_FLAG_ASYNC);
+        open_err = hSessionRaw ? 0 : ::GetLastError();
+    }
+    if (has_ie_cfg) {
+        if (ie_cfg.lpszAutoConfigUrl) ::GlobalFree(ie_cfg.lpszAutoConfigUrl);
+        if (ie_cfg.lpszProxy) ::GlobalFree(ie_cfg.lpszProxy);
+        if (ie_cfg.lpszProxyBypass) ::GlobalFree(ie_cfg.lpszProxyBypass);
+    }
+    if (!hSessionRaw) {
+        result.error = FormatWinHttpError(open_err);
+        return result;
+    }
+    HInternetGuard session_guard{hSessionRaw};
+
+    if (url_comp.nScheme == INTERNET_SCHEME_HTTPS) {
+        DWORD sec_proto = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+#ifdef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
+        DWORD sec_proto_13 = sec_proto | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+        if (!WinHttpSetOption(hSessionRaw, WINHTTP_OPTION_SECURE_PROTOCOLS, &sec_proto_13, sizeof(sec_proto_13))) {
+            WinHttpSetOption(hSessionRaw, WINHTTP_OPTION_SECURE_PROTOCOLS, &sec_proto, sizeof(sec_proto));
+        }
+#else
+        WinHttpSetOption(hSessionRaw, WINHTTP_OPTION_SECURE_PROTOCOLS, &sec_proto, sizeof(sec_proto));
+#endif
+    }
+
+    WinHttpSetTimeouts(hSessionRaw, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+    DWORD dw_session_timeout = static_cast<DWORD>(timeout_ms);
+#ifdef WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT
+    WinHttpSetOption(hSessionRaw, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &dw_session_timeout, sizeof(dw_session_timeout));
+#endif
+    DWORD zero_retries = 0;
+    WinHttpSetOption(hSessionRaw, WINHTTP_OPTION_CONNECT_RETRIES, &zero_retries, sizeof(zero_retries));
+
+    HINTERNET hConnectRaw = WinHttpConnect(hSessionRaw, host.c_str(), url_comp.nPort, 0);
+    if (!hConnectRaw) {
+        result.error = FormatWinHttpError(::GetLastError());
+        return result;
+    }
+    HInternetGuard connect_guard{hConnectRaw};
+
+    // Heap-allocate refcounted async state (events, headers, request body, read buffer) BEFORE
+    // AsyncRequestGuard so every async buffer and handle remains valid until BOTH the caller and
+    // WinHTTP's final HANDLE_CLOSING callback release their references (zero UAF even on teardown timeout).
+    struct AsyncStateRef {
+        WinHttpAsyncState* ptr = nullptr;
+        ~AsyncStateRef() {
+            if (ptr) ptr->Release();
+        }
+    } st_ref{new WinHttpAsyncState()};
+    WinHttpAsyncState* st = st_ref.ptr;
+    st->step_event = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    st->closed_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!st->step_event || !st->closed_event) {
+        result.error = "event_create_failed";
+        return result;
+    }
+    st->read_buf.resize(16384);
 
     std::string safe_api_key = SanitizeHeaderValue(api_key);
     std::string safe_sync_code = SanitizeHeaderValue(sync_code);
     constexpr size_t kMaxRespBytes = 262144; // 256KB defensive response cap
-
-    std::wstring headers = L"Content-Type: application/json; charset=utf-8\r\nAccept: application/json\r\n";
+    st->headers = L"Content-Type: application/json; charset=utf-8\r\nAccept: application/json\r\n";
     if (!safe_api_key.empty()) {
-        headers += L"X-Retro-Key: " + Utf8ToWide(safe_api_key) + L"\r\n";
+        st->headers += L"X-Retro-Key: " + Utf8ToWide(safe_api_key) + L"\r\n";
     }
     if (!safe_sync_code.empty()) {
-        headers += L"X-Retro-Sync-Code: " + Utf8ToWide(safe_sync_code) + L"\r\n";
+        st->headers += L"X-Retro-Sync-Code: " + Utf8ToWide(safe_sync_code) + L"\r\n";
+    }
+    st->body_copy = json_body;
+
+    DWORD flags = (url_comp.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+    std::wstring wmethod = Utf8ToWide(method);
+
+    HINTERNET hRequestRaw = WinHttpOpenRequest(hConnectRaw,
+                                               wmethod.c_str(),
+                                               path.c_str(),
+                                               nullptr,
+                                               WINHTTP_NO_REFERER,
+                                               WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                               flags);
+    if (!hRequestRaw) {
+        result.error = FormatWinHttpError(::GetLastError());
+        return result;
     }
 
-    // Hard-timeout watchdog guaranteeing total request time never stalls the worker
-    std::mutex abort_mtx;
-    std::condition_variable abort_cv;
-    bool request_done = false;
-    bool watchdog_aborted = false;
-    HINTERNET shared_req = hRequest;
+    DWORD_PTR ctx_ptr = reinterpret_cast<DWORD_PTR>(st);
+    if (!WinHttpSetOption(hRequestRaw, WINHTTP_OPTION_CONTEXT_VALUE, &ctx_ptr, sizeof(ctx_ptr))) {
+        DWORD opt_err = ::GetLastError();
+        WinHttpCloseHandle(hRequestRaw);
+        result.error = FormatWinHttpError(opt_err);
+        return result;
+    }
 
-    std::thread watchdog([&]() {
-        HINTERNET handle_to_cancel = nullptr;
-        {
-            std::unique_lock<std::mutex> lock(abort_mtx);
-            bool finished = abort_cv.wait_for(
-                lock,
-                std::chrono::milliseconds(timeout_ms),
-                [&]() { return request_done; });
-            if (!finished && shared_req != nullptr) {
-                watchdog_aborted = true;
-                handle_to_cancel = shared_req;
-                shared_req = nullptr;
+    // Hold a second reference for WinHTTP until WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING fires.
+    st->refs.fetch_add(1, std::memory_order_relaxed);
+    WINHTTP_STATUS_CALLBACK prev_cb = WinHttpSetStatusCallback(
+        hRequestRaw,
+        &WinHttpAsyncCallback,
+        WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES,
+        0);
+    if (prev_cb == WINHTTP_INVALID_STATUS_CALLBACK) {
+        DWORD cb_err = ::GetLastError();
+        WinHttpCloseHandle(hRequestRaw);
+        st->Release(); // Drop unused callback reference
+        result.error = FormatWinHttpError(cb_err);
+        return result;
+    }
+
+    struct AsyncRequestGuard {
+        HINTERNET req = nullptr;
+        HANDLE closed_ev = nullptr;
+        ~AsyncRequestGuard() {
+            if (req) {
+                WinHttpCloseHandle(req);
+                if (closed_ev) {
+                    ::WaitForSingleObject(closed_ev, 5000);
+                }
+                req = nullptr;
             }
         }
-        if (handle_to_cancel != nullptr) {
-            WinHttpCloseHandle(handle_to_cancel);
+    } req_guard{hRequestRaw, st->closed_event};
+
+    WinHttpSetTimeouts(hRequestRaw, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+    DWORD dw_timeout = static_cast<DWORD>(timeout_ms);
+    WinHttpSetOption(hRequestRaw, WINHTTP_OPTION_CONNECT_TIMEOUT, &dw_timeout, sizeof(dw_timeout));
+    WinHttpSetOption(hRequestRaw, WINHTTP_OPTION_SEND_TIMEOUT, &dw_timeout, sizeof(dw_timeout));
+    WinHttpSetOption(hRequestRaw, WINHTTP_OPTION_RECEIVE_TIMEOUT, &dw_timeout, sizeof(dw_timeout));
+#ifdef WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT
+    WinHttpSetOption(hRequestRaw, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &dw_timeout, sizeof(dw_timeout));
+#endif
+
+    auto wait_step = [&](DWORD expected_status) -> bool {
+        if (watch_stop && !running_.load()) {
+            result.error = "request_cancelled";
+            return false;
         }
-    });
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            result.error = "request_timeout";
+            return false;
+        }
+        auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        DWORD wait_ms = static_cast<DWORD>(std::max<long long>(1, rem_ms));
 
-    BOOL sent = WinHttpSendRequest(
-        hRequest,
-        headers.c_str(),
-        static_cast<DWORD>(headers.size()),
-        json_body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(json_body.data()),
-        static_cast<DWORD>(json_body.size()),
-        static_cast<DWORD>(json_body.size()),
-        0);
+        HANDLE wait_handles[2] = {st->step_event, static_cast<HANDLE>(stop_event_)};
+        DWORD handle_count = (watch_stop && stop_event_ != nullptr) ? 2 : 1;
+        DWORD wr = ::WaitForMultipleObjects(handle_count, wait_handles, FALSE, wait_ms);
+        if (wr == WAIT_OBJECT_0 + 1) {
+            result.error = "request_cancelled";
+            return false;
+        }
+        if (wr == WAIT_TIMEOUT) {
+            result.error = "request_timeout";
+            return false;
+        }
+        if (wr != WAIT_OBJECT_0) {
+            result.error = "wait_failed";
+            return false;
+        }
+        DWORD got = st->last_status.load(std::memory_order_acquire);
+        if (got == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR) {
+            result.error = FormatWinHttpError(st->async_error.load(std::memory_order_acquire));
+            return false;
+        }
+        if (got != expected_status) {
+            result.error = "unexpected_winhttp_status";
+            return false;
+        }
+        return true;
+    };
 
-    if (!sent) {
-        result.error = FormatWinHttpError(::GetLastError());
-    } else if (!WinHttpReceiveResponse(hRequest, nullptr)) {
-        result.error = FormatWinHttpError(::GetLastError());
+    bool step_ok = false;
+    if (!watch_stop || running_.load()) {
+        BOOL sent = WinHttpSendRequest(
+            hRequestRaw,
+            st->headers.c_str(),
+            static_cast<DWORD>(st->headers.size()),
+            st->body_copy.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(st->body_copy.data()),
+            static_cast<DWORD>(st->body_copy.size()),
+            static_cast<DWORD>(st->body_copy.size()),
+            ctx_ptr);
+        if (!sent) {
+            result.error = FormatWinHttpError(::GetLastError());
+        } else if (wait_step(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE)) {
+            if (!WinHttpReceiveResponse(hRequestRaw, nullptr)) {
+                result.error = FormatWinHttpError(::GetLastError());
+            } else if (wait_step(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE)) {
+                step_ok = true;
+            }
+        }
     } else {
+        result.error = "request_cancelled";
+    }
+
+    if (step_ok) {
         DWORD status_code = 0;
         DWORD status_size = sizeof(status_code);
-        if (WinHttpQueryHeaders(hRequest,
+        if (WinHttpQueryHeaders(hRequestRaw,
                                 WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                 WINHTTP_HEADER_NAME_BY_INDEX,
                                 &status_code,
@@ -1851,52 +2150,48 @@ HttpResult CloudSyncWorker::PerformHttpRequest(const std::string& method,
         }
 
         std::string resp_body;
-        DWORD avail = 0;
-        while (resp_body.size() < kMaxRespBytes && WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
-            size_t remaining = kMaxRespBytes - resp_body.size();
-            DWORD to_read = static_cast<DWORD>(std::min<size_t>(avail, std::min<size_t>(16384, remaining)));
-            std::string chunk(to_read, '\0');
-            DWORD read_bytes = 0;
-            if (!WinHttpReadData(hRequest, &chunk[0], to_read, &read_bytes) || read_bytes == 0) {
+        bool body_ok = true;
+        while (resp_body.size() < kMaxRespBytes) {
+            if (!WinHttpQueryDataAvailable(hRequestRaw, nullptr)) {
+                result.error = FormatWinHttpError(::GetLastError());
+                body_ok = false;
                 break;
             }
-            chunk.resize(read_bytes);
-            resp_body += chunk;
+            if (!wait_step(WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE)) {
+                body_ok = false;
+                break;
+            }
+            DWORD avail = st->avail_bytes.load(std::memory_order_acquire);
+            if (avail == 0) break;
+
+            size_t remaining = kMaxRespBytes - resp_body.size();
+            DWORD to_read = static_cast<DWORD>(std::min<size_t>(avail, std::min<size_t>(st->read_buf.size(), remaining)));
+            if (!WinHttpReadData(hRequestRaw, st->read_buf.data(), to_read, nullptr)) {
+                result.error = FormatWinHttpError(::GetLastError());
+                body_ok = false;
+                break;
+            }
+            if (!wait_step(WINHTTP_CALLBACK_STATUS_READ_COMPLETE)) {
+                body_ok = false;
+                break;
+            }
+            DWORD got_bytes = st->read_bytes.load(std::memory_order_acquire);
+            if (got_bytes == 0) break;
+            resp_body.append(st->read_buf.data(), std::min<size_t>(got_bytes, st->read_buf.size()));
         }
 
-        result.body = std::move(resp_body);
-        result.transport_ok = true;
+        if (body_ok) {
+            result.body = std::move(resp_body);
+            result.transport_ok = true;
+        } else {
+            result.status_code = 0;
+            result.body.clear();
+            result.transport_ok = false;
+        }
     }
-
-    HINTERNET handle_to_close = nullptr;
-    bool did_timeout = false;
-    {
-        std::lock_guard<std::mutex> lock(abort_mtx);
-        request_done = true;
-        did_timeout = watchdog_aborted;
-        handle_to_close = shared_req;
-        shared_req = nullptr;
-    }
-    abort_cv.notify_one();
-    if (watchdog.joinable()) {
-        watchdog.join();
-    }
-
-    if (did_timeout) {
-        result.transport_ok = false;
-        result.status_code = 0;
-        result.body.clear();
-        result.error = "request_timeout";
-    }
-
-    if (handle_to_close != nullptr) {
-        WinHttpCloseHandle(handle_to_close);
-    }
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
 #else
-    // POSIX (Linux / macOS): Pass headers & body via a private 0600 temp curl config file
-    // so secrets (X-Retro-Key, X-Retro-Sync-Code, body) NEVER appear in ps / /proc/<pid>/cmdline.
+    // POSIX (Linux / macOS): Pass headers & body via private 0600 temp curl config file and
+    // run curl directly via fork/execvp + poll() so Stop() cancels in-flight requests within ~50ms.
     constexpr size_t kMaxRespBytes = 262144; // 256KB defensive response cap
     auto escape_curl_cfg = [](const std::string& s) {
         std::string out = "\"";
@@ -1969,29 +2264,114 @@ HttpResult CloudSyncWorker::PerformHttpRequest(const std::string& method,
         }
         close(cfg_fd);
 
-        std::string cmd = std::string("curl -K '") + cfg_tmpl + "' 2>/dev/null";
-        FILE* pipe = popen(cmd.c_str(), "r");
-        if (!pipe) {
-            result.error = "popen_failed";
+        int pipefd[2] = {-1, -1};
+        if (pipe(pipefd) != 0) {
+            result.error = "pipe_failed";
         } else {
-            std::string raw;
-            char buf[2048];
-            while (raw.size() < kMaxRespBytes + 16) {
-                size_t n = std::fread(buf, 1, sizeof(buf), pipe);
-                if (n == 0) break;
-                size_t room = (kMaxRespBytes + 16) - raw.size();
-                raw.append(buf, std::min(n, room));
-            }
-            int exit_code = pclose(pipe);
-            if (exit_code == 0 && !raw.empty()) {
-                size_t last_nl = raw.rfind('\n');
-                if (last_nl != std::string::npos) {
-                    result.body = raw.substr(0, std::min(last_nl, kMaxRespBytes));
-                    result.status_code = std::atoi(raw.substr(last_nl + 1).c_str());
-                    result.transport_ok = (result.status_code > 0);
+            pid_t pid = fork();
+            if (pid < 0) {
+                close(pipefd[0]);
+                close(pipefd[1]);
+                result.error = "fork_failed";
+            } else if (pid == 0) {
+                if (pipefd[1] != STDOUT_FILENO) {
+                    dup2(pipefd[1], STDOUT_FILENO);
                 }
+                int devnull = open("/dev/null", O_WRONLY);
+                if (devnull >= 0) {
+                    if (devnull != STDERR_FILENO) {
+                        dup2(devnull, STDERR_FILENO);
+                        close(devnull);
+                    }
+                }
+                if (pipefd[0] != STDOUT_FILENO && pipefd[0] != STDERR_FILENO) close(pipefd[0]);
+                if (pipefd[1] != STDOUT_FILENO && pipefd[1] != STDERR_FILENO) close(pipefd[1]);
+                char* args[] = {const_cast<char*>("curl"), const_cast<char*>("-K"), cfg_tmpl, nullptr};
+                execvp("curl", args);
+                _exit(127);
             } else {
-                result.error = "curl_request_failed";
+                close(pipefd[1]);
+                int fl = fcntl(pipefd[0], F_GETFL, 0);
+                if (fl >= 0) fcntl(pipefd[0], F_SETFL, fl | O_NONBLOCK);
+
+                std::string raw;
+                bool cancelled = false;
+                bool timed_out = false;
+                char buf[2048];
+                while (raw.size() < kMaxRespBytes + 16) {
+                    if (watch_stop && !running_.load()) {
+                        cancelled = true;
+                        break;
+                    }
+                    auto now = std::chrono::steady_clock::now();
+                    if (now >= deadline) {
+                        timed_out = true;
+                        break;
+                    }
+                    auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+                    int wait_ms = static_cast<int>(std::min<long long>(50, std::max<long long>(1, rem_ms)));
+                    struct pollfd pfd{};
+                    pfd.fd = pipefd[0];
+                    pfd.events = POLLIN;
+                    int pr = poll(&pfd, 1, wait_ms);
+                    if (pr < 0) {
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+                    if (pr == 0) continue;
+                    if (pfd.revents & (POLLIN | POLLHUP)) {
+                        ssize_t n = read(pipefd[0], buf, sizeof(buf));
+                        if (n > 0) {
+                            size_t room = (kMaxRespBytes + 16) - raw.size();
+                            raw.append(buf, std::min<size_t>(static_cast<size_t>(n), room));
+                        } else if (n == 0) {
+                            break;
+                        } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                            break;
+                        }
+                    } else if (pfd.revents & (POLLERR | POLLNVAL)) {
+                        break;
+                    }
+                }
+                close(pipefd[0]);
+
+                int wstatus = 0;
+                auto wait_child_blocking = [&](int* status_out) -> pid_t {
+                    pid_t wp = -1;
+                    do {
+                        wp = waitpid(pid, status_out, 0);
+                    } while (wp < 0 && errno == EINTR);
+                    return wp;
+                };
+                if (cancelled || timed_out) {
+                    kill(pid, SIGTERM);
+                    bool reaped = false;
+                    for (int i = 0; i < 6; ++i) {
+                        pid_t wp = waitpid(pid, &wstatus, WNOHANG);
+                        if (wp == pid || (wp < 0 && errno != EINTR)) {
+                            reaped = true;
+                            break;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    }
+                    if (!reaped) {
+                        kill(pid, SIGKILL);
+                        wait_child_blocking(&wstatus);
+                    }
+                    result.error = cancelled ? "request_cancelled" : "request_timeout";
+                } else {
+                    pid_t wp = wait_child_blocking(&wstatus);
+                    if (wp == pid && WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0 && !raw.empty()) {
+                        size_t last_nl = raw.rfind('\n');
+                        if (last_nl != std::string::npos) {
+                            result.body = raw.substr(0, std::min(last_nl, kMaxRespBytes));
+                            result.status_code = std::atoi(raw.substr(last_nl + 1).c_str());
+                            result.transport_ok = (result.status_code > 0);
+                        }
+                    } else {
+                        result.error = "curl_request_failed";
+                    }
+                }
             }
         }
 
