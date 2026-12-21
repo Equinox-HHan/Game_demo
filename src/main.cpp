@@ -43,6 +43,17 @@ void CleanupSqliteTestFiles(const std::string& db_path) {
     std::remove((db_path + "-shm").c_str());
 }
 
+struct ScopedIgnoreEnvEndpoint {
+    bool prev = false;
+    explicit ScopedIgnoreEnvEndpoint(bool ignore = true) {
+        prev = CloudSyncWorker::Instance().IsIgnoringEnvEndpointForTests();
+        CloudSyncWorker::Instance().SetIgnoreEnvEndpointForTests(ignore);
+    }
+    ~ScopedIgnoreEnvEndpoint() {
+        CloudSyncWorker::Instance().SetIgnoreEnvEndpointForTests(prev);
+    }
+};
+
 } // namespace
 
 // v1.0.2 Task 1: UTF-8 双列宽画布、震屏与 CRT 扫描线自动化自测
@@ -1797,7 +1808,7 @@ void RunCloudSelfTest(const std::string& mock_url = "") {
     std::cout << "[Day 6] Running CloudSyncWorker Self-Test..." << std::endl;
     std::cout << "========================================" << std::endl;
 
-    std::remove("test_cloud_arcade.db");
+    CleanupSqliteTestFiles("test_cloud_arcade.db");
     LocalDatabase& db = LocalDatabase::Instance();
     db.Close();
     if (!db.Open("test_cloud_arcade.db")) {
@@ -1806,11 +1817,12 @@ void RunCloudSelfTest(const std::string& mock_url = "") {
     }
 
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    ScopedIgnoreEnvEndpoint env_guard(true);
     cloud.Stop();
     cloud.SetTimeoutMs(1000);
 
-    // 1. 验证未配置端点时的静默本地优先降级
-    cloud.SetEndpoint("");
+    // 1. 验证离线/未配置端点时的静默本地优先降级（兼容编译期内置默认端点）
+    cloud.SetEndpoint("offline");
     db.SetNickname("CloudTester");
     if (db.GetNickname() != "CloudTester") {
         std::cerr << "[FAIL] Nickname persistence failed!" << std::endl;
@@ -2129,12 +2141,40 @@ void RunCloudSelfTest(const std::string& mock_url = "") {
         cloud.Stop();
         std::cout << "  [PASS] 30s TTL cache, 3s cooldown & async worker leaderboard refresh verified" << std::endl;
 
+        // 3.9 Stop() 毫秒级取消在途 5.0s 慢请求（验证不阻塞退出、不误标 ONLINE 且不污染 retry_count）
+        cloud.SetEndpoint(mock_url + "/slow");
+        cloud.SetTimeoutMs(5000);
+        db.SaveScore("dino", 2500, 1);
+        cloud.Start(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        auto cancel_t0 = std::chrono::steady_clock::now();
+        cloud.Stop();
+        auto cancel_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - cancel_t0)
+                             .count();
+        auto pending_after_cancel = db.GetPendingParamSyncRecords();
+        bool found_cancel_err = false;
+        for (const auto& pr : pending_after_cancel) {
+            if (pr.last_error == "request_cancelled") {
+                found_cancel_err = true;
+            }
+        }
+        if (cancel_ms > 1000 || cloud.GetState() == CloudState::Online || found_cancel_err) {
+            std::cerr << "[FAIL] Stop() cancellation failed! cancel_ms=" << cancel_ms
+                      << ", state=" << cloud.GetStateLabel()
+                      << ", cancel_err=" << found_cancel_err << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Stop() millisecond cancellation verified (stopped in " << cancel_ms
+                  << "ms, state=" << cloud.GetStateLabel() << ", clean outbox)" << std::endl;
+
         db.Close();
         CleanupSqliteTestFiles(db_a);
         CleanupSqliteTestFiles(db_b);
         CleanupSqliteTestFiles(db_a2);
     }
 
+    cloud.SetTimeoutMs(5000);
     db.Close();
     CleanupSqliteTestFiles("test_cloud_arcade.db");
     std::cout << "----------------------------------------" << std::endl;
@@ -2155,7 +2195,7 @@ int RunSyncCommand() {
     WeekInfo week = GetCurrentUtc8WeekInfo();
 
     std::cout << "\n===============================================================\n";
-    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C  v1.3.0\n";
+    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C  v1.3.1\n";
     std::cout << "===============================================================\n";
     std::cout << "  Player    : " << db.GetNickname() << " (#" << db.GetPublicId() << ")\n";
     std::cout << "  Sync Code : " << MaskSyncCode(db.GetSyncCode(), true) << "\n";
@@ -2564,7 +2604,11 @@ int RunAccountCommand(int argc, char* argv[]) {
         std::cout << "  Public ID    : #" << db.GetPublicId() << "\n";
         std::cout << "  Sync Code    : " << (reveal ? db.GetSyncCode() : MaskSyncCode(db.GetSyncCode(), true))
                   << (reveal ? "  (PRIVATE - DO NOT SHARE PUBLICLY)" : "  (use --reveal to show full)") << "\n";
-        std::cout << "  Cloud Mode   : " << cloud.GetStateLabel() << "\n";
+        std::string cloud_mode =
+            (cloud.GetState() == CloudState::Unconfigured && cloud.IsConfigured())
+                ? "READY"
+                : cloud.GetStateLabel();
+        std::cout << "  Cloud Mode   : " << cloud_mode << "\n";
         std::cout << "  Endpoint     : " << ep_label << "\n";
         std::cout << "  Pending Sync : " << pending << " record(s)\n";
         std::cout << "=======================================================\n\n";
@@ -2613,13 +2657,18 @@ void RunLobbySelfTest() {
     std::cout << "[Day 7] Running AsciiLobby & Palette Self-Test..." << std::endl;
     std::cout << "========================================" << std::endl;
 
-    std::remove("test_lobby_arcade.db");
+    CleanupSqliteTestFiles("test_lobby_arcade.db");
     LocalDatabase& db = LocalDatabase::Instance();
     db.Close();
     if (!db.Open("test_lobby_arcade.db")) {
         std::cerr << "[FAIL] Failed to open test_lobby_arcade.db!" << std::endl;
         std::exit(1);
     }
+
+    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    ScopedIgnoreEnvEndpoint env_guard(true);
+    cloud.Stop();
+    cloud.SetEndpoint("offline");
 
     db.SaveScore("dino", 950, 8);
     db.SaveScore("mario", 14200, 11);
@@ -2709,7 +2758,7 @@ void RunLobbySelfTest() {
     std::cout << "[PASS] Lobby clean exit dispatch verified" << std::endl;
 
     db.Close();
-    std::remove("test_lobby_arcade.db");
+    CleanupSqliteTestFiles("test_lobby_arcade.db");
     std::cout << "----------------------------------------" << std::endl;
     std::cout << "[SUCCESS] ALL Day 7 AsciiLobby Tests Passed!" << std::endl;
     std::cout << "========================================" << std::endl;
@@ -2841,7 +2890,7 @@ int RunConfigCommand(int argc, char* argv[]) {
         SnakeSpeedParams sp = GameplayConfig::GetSnakeSpeedParams(ss.tier);
         TetrisSpeedParams tp = GameplayConfig::GetTetrisSpeedParams(ts.tier);
         std::cout << "\n=======================================================\n";
-        std::cout << "   R E T R O   A R C A D E   //   C O N F I G  v1.3.0\n";
+        std::cout << "   R E T R O   A R C A D E   //   C O N F I G  v1.3.1\n";
         std::cout << "=======================================================\n";
         std::cout << "  DB Path        : " << db.GetDbPath() << "\n";
         std::cout << "  Device ID      : " << db.GetDeviceId() << "\n";
@@ -4133,8 +4182,9 @@ void RunLeaderboardCenterAndSettingsAccountSelfTest() {
     }
 
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    ScopedIgnoreEnvEndpoint env_guard(true);
     cloud.Stop();
-    cloud.SetEndpoint("");
+    cloud.SetEndpoint("offline");
     GameplayConfig::Instance().ResetToDefaults(true);
     I18n::Instance().SetPreference(LangPreference::Zh, true);
 
@@ -4223,7 +4273,7 @@ void RunLeaderboardCenterAndSettingsAccountSelfTest() {
         std::cerr << "[FAIL] Inline CloudEndpoint offline toggle failed!" << std::endl;
         std::exit(1);
     }
-    cloud.SetEndpoint("");
+    cloud.SetEndpoint("offline");
 
     // 5. 关闭设置时单次批量推送校验（期间多次改设置未提前推，关闭时仅触发一次）
     settings.SelectRow(SettingsOverlay::RowAudio);
@@ -4338,7 +4388,7 @@ void RunLeaderboardCenterAndSettingsAccountSelfTest() {
 // CLI 帮助手册
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.3.0\n";
+    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.3.1\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Interactive Lobby & Direct Game Dispatch:\n";
     std::cout << "    retro                 Launch Interactive ASCII Art Lobby\n";
@@ -4425,6 +4475,7 @@ int main(int argc, char* argv[]) {
     } else if (command == "config") {
         return RunConfigCommand(argc, argv);
     } else if (command == "--test-all") {
+        ScopedIgnoreEnvEndpoint env_guard(true);
         RunCanvasUtf8SelfTest();
         RunI18nSelfTest();
         RunAudioSelfTest();
@@ -4442,7 +4493,7 @@ int main(int argc, char* argv[]) {
         RunGamesSelfTest();
         RunLobbySelfTest();
         RunCloudSelfTest("");
-        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.3.0 SELF-TEST SUITE PASSED 100%!\n";
+        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.3.1 SELF-TEST SUITE PASSED 100%!\n";
         return 0;
     } else if (command == "--test-games") {
         RunGamesSelfTest();

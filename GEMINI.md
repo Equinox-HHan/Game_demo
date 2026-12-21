@@ -6,7 +6,7 @@
 
 ## 0. 当前项目进度总览（Progress Dashboard）
 
-> **最后同步基线**：**v1.3.0 全链路实现完毕（`version_1.3.0` 分支，待审阅提交）** · **演进里程碑**：`v1.0.0` → `v1.0.2` → `v1.1.0` → `v1.2.0` → **`v1.3.0`（Tier-2 跨设备云存档、UTC+8 周/历史参数榜单、方案 A 综合总榜、6 页签全屏个人数据中心与 Cloudflare 手动部署指南）** · **当前状态**：`build.bat` 零警告静态编译（零 DLL 依赖），`retro --test-all` 与本地真实 Worker+SQLite `--test-cloud` E2E 联调 100% 绿灯通过。
+> **最后同步基线**：**v1.3.1 热修就绪（`version_1.3.1` 分支）** · **演进里程碑**：`v1.0.0` → `v1.0.2` → `v1.1.0` → `v1.2.0` → `v1.3.0` → **`v1.3.1`（5.0s 跨国超时、Windows 无 WPAD 代理直连优化、退出毫秒级取消与内置端点全绿回归）** · **当前状态**：`build.bat` 零警告静态编译（零 DLL 依赖），未烘焙与烘焙默认端点双模式 `--test-all` 与真实线上 Worker 联调 100% 绿灯通过。
 
 ### 0.1 七日里程碑状态看板
 
@@ -22,7 +22,8 @@
 | **v1.0.2** | 中英双语、自定义改键、8-bit 合成音效、CRT 与老板键 | ✅ 已完成 | `v1.0.2` | `I18n` CJK 双列宽渲染、`KeyBindings`、`RetroAudio`、`SettingsOverlay`、`ManualOverlay`、`BossScreen` |
 | **v1.1.0** | 每日同种挑战（Daily Seed）与 15Hz 轨迹幽灵竞速 | ✅ 已完成 | `v1.1.0` | `GhostReplay` (`RGH1`+CRC32)、本地 `daily_records`/`ghost_replays`、`.rghost` 导出导入 |
 | **v1.2.0** | 玩家体验精修、独立四挡速度/增速 α 与恐龙固定地图 | ✅ 已完成 | `v1.2.0` | `GameplayConfig`、恐龙宽容碰撞盒与 S/M/L 固定跑道、马里奥长跳与弹性回头镜头 |
-| **v1.3.0** | Tier-2 云存档、方案 A 总榜、周/历史参数榜与个人数据中心 | ✅ 已完成 | *(工作区待审阅)* | D1 v2 + Worker API、`CloudTypes`、`LocalDatabase` 参数矩阵与合并、双向 `CloudSyncWorker` 30s 缓存、`PollTextEvent`、`SettingsOverlay` 内联账户、`LeaderboardCenter` 6 页签与 `docs/CLOUD_DEPLOY.md` |
+| **v1.3.0** | Tier-2 云存档、方案 A 总榜、周/历史参数榜与个人数据中心 | ✅ 已完成 | `v1.3.0` | D1 v2 + Worker API、`CloudTypes`、`LocalDatabase` 参数矩阵与合并、双向 `CloudSyncWorker` 30s 缓存、`PollTextEvent`、`SettingsOverlay` 内联账户、`LeaderboardCenter` 6 页签与 `docs/CLOUD_DEPLOY.md` |
+| **v1.3.1** | 跨国联机超时/Windows 代理优化、退出取消与发布自动升级 | ✅ 已完成 | `v1.3.1` | 默认超时提升至 5.0s、WinHTTP 按 IE 系统代理直配避开慢 WPAD 并显式启用 TLS 1.2/1.3、`Stop()` 毫秒级取消在途请求、离线自测兼容烘焙默认端点与 `play.ps1`/`play.sh` 版本热更新 |
 
 ### 0.2 仓库代码资产盘点（不含第三方 `sqlite3.c/.h`）
 
@@ -34,7 +35,7 @@
 | **UI 覆盖层与数据中心** | `src/ui/{SettingsOverlay.h/.cpp, LeaderboardCenter.h/.cpp, ManualOverlay.h/.cpp, BossScreen.h/.cpp}` | ✅ 设置内联账户/云端/调优/改键、6 页签全屏排行榜与二维参数矩阵、动态说明书与老板键 |
 | **交互式 ASCII 大厅** | `src/lobby/AsciiLobby.h/.cpp` | ✅ 双栏宽屏/紧凑自适应卡带选单、4 款实时动态精灵预览、接入 `[L]` 6 页签数据中心、`T` 调色盘热切与 `Y` 双向云同步 |
 | **本地数据库层** | `src/db/{CloudTypes.h, LocalDatabase.h/.cpp}` + `sqlite3.h/.c` | ✅ WAL 模式、UTC+8 周重置引擎、匿名指纹 + `sync_code`、稀疏参数联表 `personal_records`/`weekly_records`、Tier-2 脱敏快照与双向 MAX/LWW 合并 |
-| **云端异步同步层** | `src/db/CloudSyncWorker.h/.cpp` | ✅ 单后台线程双向同步、WinHTTP / POSIX `0600` 配置文件安全 `curl`、2.0s 看门狗硬超时、断网熔断、30s TTL 缓存 + 3s 强刷防抖 |
+| **云端异步同步层** | `src/db/CloudSyncWorker.h/.cpp` | ✅ 单后台线程双向同步、`WINHTTP_FLAG_ASYNC` / POSIX `0600`+`execvp`/`poll` 毫秒退出取消、5.0s 硬超时、断网熔断、30s TTL 缓存 + 3s 强刷防抖 |
 | **云端 Serverless** | `cloud/{wrangler.toml, schema.sql, package.json, tsconfig.json, src/index.ts}` + `docs/CLOUD_DEPLOY.md` | ✅ Cloudflare D1 v2 + Worker REST API（`/api/health`、`/api/account/link`、`/api/profile`、`/api/score`、`/api/leaderboard/overall`、`/api/leaderboard/game` 及 v1.0 兼容路由） |
 | **宿主与自测框架** | `src/main.cpp`, `src/games/IGame.h` | ✅ 60 FPS 大厅↔游戏无缝共享会话、`PollTextEvent` 路由、启动合并安全重载、`rank`/`stats`/`account`/`sync`/`config`/`help` CLI 与全量 `--test-all` / `--test-cloud` |
 | **四合一游戏内核** | `src/games/{dino, snake, tetris, mario}/*` | ✅ 小恐龙、贪吃蛇、俄罗斯方块、像素马里奥（全量接入 `SaveRunRecord` 参数联表落盘） |

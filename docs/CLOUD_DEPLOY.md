@@ -361,5 +361,5 @@ Cloudflare 默认的 `*.workers.dev` 域名在部分国内运营商网络下可�
 | 客户端返回 `http_401` / `unauthorized` | 服务端设置了 `API_KEY` 但客户端未配置 | 客户端执行 `retro config set-key <口令>`（或取消服务端密钥 `npx wrangler secret delete API_KEY`） |
 | `sync_code_not_found`（404） | 输入的 `RETRO-XXXX-XXXX` 同步码拼写错误，或源设备从未成功连网同步过 | 先在源设备执行一次 `retro sync` 确保账户已上云，再核对同步码（不含 `0/O/1/I`） |
 | `TLS alert: 'HandshakeFailure'`（刚首次部署完立刻请求） | 新注册的 `*.workers.dev` 子域名边缘 SSL 证书正在全球签发同步 | 等待 **1～2 分钟** 后重试 `/api/health` 即可恢复正常 |
-| `request_timeout` / `tls_handshake_failed` / `cannot_connect` | `*.workers.dev` 当前网络不通或系统代理阻断 | 确认浏览器能否打开 `<url>/api/health`；国内建议按第 9 节绑定自定义域名；客户端 2.0s 超时会安全降级为本地模式，绝不卡死游戏 |
+| `request_timeout` / `tls_handshake_failed` / `cannot_connect` | `*.workers.dev` 当前网络不通或系统代理阻断 | 确认浏览器能否打开 `<url>/api/health`；国内建议按第 9 节绑定自定义域名；客户端 5.0s 硬超时会安全降级为本地模式，绝不卡死游戏 |
 | 本地想不连 Cloudflare 先离线开发 Worker | — | 在 `cloud/` 下执行 `npm run db:init:local && npm run dev`，客户端指向 `http://127.0.0.1:8787` 即可全功能本地开发 |

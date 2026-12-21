@@ -103,7 +103,11 @@ public:
     bool SetApiKey(const std::string& api_key);
     bool IsConfigured() const;
 
-    // 超时保护配置 (默认 2000ms = 2.0s)
+    // 仅供自动化自测隔离宿主机 RETRO_CLOUD_URL 环境变量使用
+    void SetIgnoreEnvEndpointForTests(bool ignore) { ignore_env_for_tests_.store(ignore); }
+    bool IsIgnoringEnvEndpointForTests() const { return ignore_env_for_tests_.load(); }
+
+    // 超时保护配置 (默认 5000ms = 5.0s，兼容跨国 TLS + D1 冷启动且全后台异步零阻塞)
     void SetTimeoutMs(int timeout_ms);
     int GetTimeoutMs() const { return timeout_ms_.load(); }
 
@@ -233,8 +237,12 @@ private:
     std::atomic<bool> syncing_now_{false};
     std::atomic<bool> archive_merged_flag_{false};
     std::atomic<bool> link_in_progress_{false};
-    std::atomic<int> timeout_ms_{2000};
+    std::atomic<bool> ignore_env_for_tests_{false};
+    std::atomic<int> timeout_ms_{5000};
     std::atomic<CloudState> state_{CloudState::Unconfigured};
+#if defined(_WIN32) || defined(_WIN64)
+    void* stop_event_ = nullptr; // Manual-reset Win32 HANDLE signaling Stop() to WINHTTP_FLAG_ASYNC waits
+#endif
 
     mutable std::mutex cv_mutex_;
     std::condition_variable cv_;

@@ -1,8 +1,8 @@
-# 🎮 Terminal Retro Arcade v1.3.0 (极客复古终端街机平台)
+# 🎮 Terminal Retro Arcade v1.3.1 (极客复古终端街机平台)
 
 > **纯终端原生 60 FPS 真彩渲染 · 经典四合一复古矩阵 · 本地优先 + Tier-2 跨设备云存档 & 周/历史榜单 · 一行命令秒级开玩**
 
-[![Release](https://img.shields.io/badge/Release-v1.3.0-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.3.1-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-cyan?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Database](https://img.shields.io/badge/Database-SQLite%20(Local--First)%20%2B%20Cloudflare%20D1%20(Optional)-orange?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
@@ -53,7 +53,7 @@
   - 🕵️ **全局摸鱼老板键（按 `Tab`）**：一键静音冻结游戏，瞬间切换为逼真滚动的 CMake Release 编译日志，再按一次无缝恢复现场。
 - **本地优先持久化 + 可选云端同步**：
   - 内嵌官方 SQLite3 单源文件，开箱即用、零配置断网畅玩；
-  - 可选接入 Cloudflare Workers + D1 Serverless 后端，后台独立线程异步上报 + 2.0s 硬超时看门狗 + 离线脏队列补交，永不阻塞 60 FPS 主循环。
+  - 可选接入 Cloudflare Workers + D1 Serverless 后端，后台独立线程异步上报 + 5.0s 硬超时看门狗 + 离线脏队列补交，永不阻塞 60 FPS 主循环。
 
 ---
 
