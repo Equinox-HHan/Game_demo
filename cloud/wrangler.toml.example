@@ -3,8 +3,10 @@ main = "src/index.ts"
 compatibility_date = "2025-01-01"
 
 # Cloudflare D1 Database Binding (v1.3.0)
-# 首次部署前请先执行: npx wrangler d1 create retro-arcade-db
-# 然后将控制台返回的 database_id 填入下方占位符中（详见 docs/CLOUD_DEPLOY.md）
+# 首次部署前请先复制本模板为 cloud/wrangler.toml（已被 .gitignore 忽略，不会泄露个人 database_id）：
+#   cp cloud/wrangler.toml.example cloud/wrangler.toml
+# 然后执行: npx wrangler d1 create retro-arcade-db
+# 将控制台返回的 database_id 填入 cloud/wrangler.toml 下方占位符中（详见 docs/CLOUD_DEPLOY.md）
 [[d1_databases]]
 binding = "DB"
 database_name = "retro-arcade-db"

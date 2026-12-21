@@ -176,7 +176,8 @@ retro help            # 查看完整命令帮助
 cd cloud
 npm install
 npx wrangler login
-# 1. 创建 Cloudflare D1 数据库，并将输出的 database_id 填入 cloud/wrangler.toml
+# 1. 复制模板配置，创建 Cloudflare D1 数据库，并将输出的 database_id 填入本地 cloud/wrangler.toml（已被 .gitignore 忽略）
+cp wrangler.toml.example wrangler.toml
 npx wrangler d1 create retro-arcade-db
 # 2. 初始化云端 v2 表结构 (accounts / personal_records / weekly_records)
 npm run db:init:remote
@@ -238,7 +239,7 @@ Game_demo/
 ├── cloud/                      # 可选云端 Serverless 后端 (Cloudflare Worker + D1 v2)
 │   ├── package.json
 │   ├── tsconfig.json
-│   ├── wrangler.toml           # Worker 与 D1 绑定模板
+│   ├── wrangler.toml.example   # Worker 与 D1 绑定模板（本地复制为 wrangler.toml，已列入 .gitignore）
 │   ├── schema.sql              # D1 v2 建表脚本 (accounts / personal_records / weekly_records)
 │   └── src/index.ts            # REST API (健康检查 / 同步码认领 / 档案 LWW / 参数成绩 / 方案 A 总榜与周榜)
 ├── docs/

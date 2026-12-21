@@ -70,7 +70,14 @@ database_name = "retro-arcade-db"
 database_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 ```
 
-复制控制台输出的真实 `database_id`（形如 `a1b2c3d4-5678-90ab-cdef-1234567890ab`），打开 `cloud/wrangler.toml`，替换其中的占位符 `REPLACE_WITH_YOUR_D1_DATABASE_ID`：
+复制控制台输出的真实 `database_id`（形如 `a1b2c3d4-5678-90ab-cdef-1234567890ab`）。由于 `cloud/wrangler.toml` 已被 `.gitignore` 忽略以防泄露个人 `database_id`，请先从模板复制生成本地配置：
+
+```bash
+# PowerShell / Bash 均可
+cp wrangler.toml.example wrangler.toml
+```
+
+再打开 `cloud/wrangler.toml`，替换其中的占位符 `REPLACE_WITH_YOUR_D1_DATABASE_ID`：
 
 ```toml
 name = "retro-arcade-cloud"
@@ -88,7 +95,7 @@ database_id = "替换为你刚获得的真实 database_id"
 API_KEY = ""
 ```
 
-> ⚠️ **安全提醒**：`database_id` 属于资源标识而非密码，但如果你不想把个人 Cloudflare 配置提交到公开仓库，请在修改前注意检查 `git diff`。
+> ✅ **安全提示**：`cloud/wrangler.toml` 已列入 `.gitignore`，仓库仅追踪模板文件 `cloud/wrangler.toml.example`，因此你填入的真实 `database_id` 不会进入 Git 提交历史。
 
 ---
 
@@ -153,9 +160,22 @@ npm run typecheck
 npm run deploy
 ```
 
-**预期输出示例：**
+**首次使用 Cloudflare Workers 的额外交互提示（仅第一次部署出现）：**
+如果你的 Cloudflare 账号此前从未部署过 Workers，上传后会出现注册免费子域名的交互提示：
 ```text
-Total Upload: 16.42 KiB / gzip: 4.91 KiB
+▲ [WARNING] You need to register a workers.dev subdomain before publishing to workers.dev
+
+✔ Would you like to register a workers.dev subdomain now? ... yes
+? What would you like your workers.dev subdomain to be? It will be accessible at https://<subdomain>.workers.dev »
+```
+操作方式：
+1. 选择 `yes` 回车；
+2. 输入一个全局唯一的**小写英文 / 数字 / 连字符**子域名（例如 `yourname-arcade`）并回车（若提示已被占用则换一个名称）；
+3. 确认后即完成发布。*(注：若终端顶部出现黄字 `Wrangler ... out-of-date` 版本提醒，属于常规提示，不影响部署，可忽略。)*
+
+**部署成功预期输出示例：**
+```text
+Total Upload: 42.90 KiB / gzip: 8.31 KiB
 Your worker has access to the following bindings:
 - D1 Databases:
   - DB: retro-arcade-db (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)
@@ -340,5 +360,6 @@ Cloudflare 默认的 `*.workers.dev` 域名在部分国内运营商网络下可�
 | `D1_ERROR: no such table: accounts` | 创建 D1 后忘记初始化远端表结构 | 在 `cloud/` 执行 `npm run db:init:remote`（注意必须带 `--remote`） |
 | 客户端返回 `http_401` / `unauthorized` | 服务端设置了 `API_KEY` 但客户端未配置 | 客户端执行 `retro config set-key <口令>`（或取消服务端密钥 `npx wrangler secret delete API_KEY`） |
 | `sync_code_not_found`（404） | 输入的 `RETRO-XXXX-XXXX` 同步码拼写错误，或源设备从未成功连网同步过 | 先在源设备执行一次 `retro sync` 确保账户已上云，再核对同步码（不含 `0/O/1/I`） |
+| `TLS alert: 'HandshakeFailure'`（刚首次部署完立刻请求） | 新注册的 `*.workers.dev` 子域名边缘 SSL 证书正在全球签发同步 | 等待 **1～2 分钟** 后重试 `/api/health` 即可恢复正常 |
 | `request_timeout` / `tls_handshake_failed` / `cannot_connect` | `*.workers.dev` 当前网络不通或系统代理阻断 | 确认浏览器能否打开 `<url>/api/health`；国内建议按第 9 节绑定自定义域名；客户端 2.0s 超时会安全降级为本地模式，绝不卡死游戏 |
 | 本地想不连 Cloudflare 先离线开发 Worker | — | 在 `cloud/` 下执行 `npm run db:init:local && npm run dev`，客户端指向 `http://127.0.0.1:8787` 即可全功能本地开发 |

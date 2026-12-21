@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Terminal Retro Arcade v1.3.0 - Linux / macOS One-Line Bootstrap Launcher
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/main/play.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Equinox-HHan/Game_demo/main/play.sh | bash
 #   ./play.sh [dino|snake|tetris|mario|rank|sync|help]
 
 set -euo pipefail
 
+TARGET_VERSION="v1.3.0"
 INSTALL_DIR="${HOME}/.local/bin"
 INSTALLED_BIN="${INSTALL_DIR}/retro"
+VERSION_FILE="${INSTALL_DIR}/.retro.version"
+INSTALLED_VERSION="$(cat "${VERSION_FILE}" 2>/dev/null | tr -d '[:space:]' || true)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
 
 OS_NAME="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -85,20 +88,30 @@ if [ -x "${SCRIPT_DIR}/retro" ]; then
     echo "[LOCAL] Using local binary: ${SCRIPT_DIR}/retro"
     cp -f "${SCRIPT_DIR}/retro" "${INSTALLED_BIN}"
     chmod +x "${INSTALLED_BIN}"
+    printf '%s\n' "${TARGET_VERSION}" > "${VERSION_FILE}"
 elif [ -f "${SCRIPT_DIR}/src/main.cpp" ] && build_from_source "${SCRIPT_DIR}"; then
-    :
-elif [ ! -x "${INSTALLED_BIN}" ] || [ "${RETRO_FORCE_DOWNLOAD:-0}" = "1" ]; then
-    echo "[FETCH] Downloading prebuilt binary (${OS_NAME}/${ARCH_TAG})..."
+    printf '%s\n' "${TARGET_VERSION}" > "${VERSION_FILE}"
+elif [ ! -x "${INSTALLED_BIN}" ] || [ "${INSTALLED_VERSION}" != "${TARGET_VERSION}" ] || [ "${RETRO_FORCE_DOWNLOAD:-0}" = "1" ]; then
+    if [ -x "${INSTALLED_BIN}" ] && [ "${RETRO_FORCE_DOWNLOAD:-0}" != "1" ]; then
+        OLD_LABEL="${INSTALLED_VERSION:-legacy}"
+        echo "[UPDATE] Upgrading retro (${OLD_LABEL} -> ${TARGET_VERSION})..."
+    else
+        echo "[FETCH] Downloading prebuilt binary (${OS_NAME}/${ARCH_TAG}, ${TARGET_VERSION})..."
+    fi
     echo "        ${RELEASE_URL}"
-    if ! curl -fsSL --connect-timeout 15 --max-time 30 "${RELEASE_URL}" -o "${INSTALLED_BIN}"; then
+    TMP_BIN="${INSTALLED_BIN}.tmp"
+    if ! curl -fsSL --connect-timeout 15 --max-time 30 "${RELEASE_URL}" -o "${TMP_BIN}"; then
+        rm -f "${TMP_BIN}"
         echo "[WARN] Failed to download prebuilt binary."
         echo "       Tip: Clone the repo and run './play.sh' to compile from source, or set RETRO_RELEASE_URL."
         exit 1
     fi
+    mv -f "${TMP_BIN}" "${INSTALLED_BIN}"
     chmod +x "${INSTALLED_BIN}"
-    echo "[OK] Installed to ${INSTALLED_BIN}"
+    printf '%s\n' "${TARGET_VERSION}" > "${VERSION_FILE}"
+    echo "[OK] Installed ${TARGET_VERSION} to ${INSTALLED_BIN}"
 else
-    echo "[CACHE] Using installed binary: ${INSTALLED_BIN}"
+    echo "[CACHE] Using installed binary (${INSTALLED_VERSION}): ${INSTALLED_BIN}"
 fi
 
 export PATH="${INSTALL_DIR}:${PATH}"

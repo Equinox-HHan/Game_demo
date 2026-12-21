@@ -21,8 +21,17 @@ param(
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+$TargetVersion = "v1.3.0"
 $InstallDir = Join-Path $env:LOCALAPPDATA "RetroArcade\bin"
 $InstalledExe = Join-Path $InstallDir "retro.exe"
+$VersionFile = Join-Path $InstallDir "retro.version"
+$InstalledVersion = ""
+if (Test-Path $VersionFile) {
+    $RawVer = Get-Content -Path $VersionFile -Raw -ErrorAction SilentlyContinue
+    if ($null -ne $RawVer) {
+        $InstalledVersion = $RawVer.Trim()
+    }
+}
 $ReleaseUrl = if ($env:RETRO_RELEASE_URL) {
     $env:RETRO_RELEASE_URL
 } else {
@@ -31,7 +40,7 @@ $ReleaseUrl = if ($env:RETRO_RELEASE_URL) {
 
 Write-Host ""
 Write-Host "========================================================" -ForegroundColor Cyan
-Write-Host "   T E R M I N A L   R E T R O   A R C A D E   v1.3.0" -ForegroundColor Green
+Write-Host "   T E R M I N A L   R E T R O   A R C A D E   $TargetVersion" -ForegroundColor Green
 Write-Host "========================================================" -ForegroundColor Cyan
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -43,6 +52,7 @@ $TargetExe = $InstalledExe
 if (-not $ForceDownload -and $LocalExe -and (Test-Path $LocalExe)) {
     Write-Host "[LOCAL] Found compiled binary: $LocalExe" -ForegroundColor Yellow
     Copy-Item -Force $LocalExe $InstalledExe
+    Set-Content -Path $VersionFile -Value $TargetVersion -NoNewline
     $TargetExe = $InstalledExe
 } elseif (-not $ForceDownload -and $LocalBuildBat -and (Test-Path $LocalBuildBat) -and (Get-Command g++ -ErrorAction SilentlyContinue)) {
     Write-Host "[BUILD] Compiling standalone retro.exe from local source..." -ForegroundColor Yellow
@@ -51,24 +61,37 @@ if (-not $ForceDownload -and $LocalExe -and (Test-Path $LocalExe)) {
         & cmd.exe /c build.bat
         if ($LASTEXITCODE -ne 0) { throw "Local build failed with exit code $LASTEXITCODE" }
         Copy-Item -Force $LocalExe $InstalledExe
+        Set-Content -Path $VersionFile -Value $TargetVersion -NoNewline
     } finally {
         Pop-Location
     }
     $TargetExe = $InstalledExe
-} elseif ($ForceDownload -or -not (Test-Path $InstalledExe)) {
-    Write-Host "[FETCH] Downloading prebuilt retro.exe..." -ForegroundColor Yellow
+} elseif ($ForceDownload -or -not (Test-Path $InstalledExe) -or ($InstalledVersion -ne $TargetVersion)) {
+    if ((Test-Path $InstalledExe) -and -not $ForceDownload) {
+        $OldLabel = if ([string]::IsNullOrWhiteSpace($InstalledVersion)) { "legacy" } else { $InstalledVersion }
+        Write-Host "[UPDATE] Upgrading retro.exe ($OldLabel -> $TargetVersion)..." -ForegroundColor Yellow
+    } else {
+        Write-Host "[FETCH] Downloading prebuilt retro.exe ($TargetVersion)..." -ForegroundColor Yellow
+    }
     Write-Host "        $ReleaseUrl" -ForegroundColor DarkGray
+    $TempExe = "$InstalledExe.tmp"
     try {
         $ProgressPreference = "SilentlyContinue"
-        Invoke-WebRequest -Uri $ReleaseUrl -OutFile $InstalledExe -TimeoutSec 20 -UseBasicParsing
-        Write-Host "[OK] Installed to $InstalledExe" -ForegroundColor Green
+        Invoke-WebRequest -Uri $ReleaseUrl -OutFile $TempExe -TimeoutSec 30 -UseBasicParsing
+        if (-not (Test-Path $TempExe) -or (Get-Item $TempExe).Length -lt 100000) {
+            throw "Downloaded file appears incomplete or invalid."
+        }
+        Move-Item -Force $TempExe $InstalledExe
+        Set-Content -Path $VersionFile -Value $TargetVersion -NoNewline
+        Write-Host "[OK] Installed $TargetVersion to $InstalledExe" -ForegroundColor Green
     } catch {
+        if (Test-Path $TempExe) { Remove-Item -Force $TempExe -ErrorAction SilentlyContinue }
         Write-Host "[WARN] Remote download unavailable: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "       Tip: Build locally via '.\build.bat' or set `$env:RETRO_RELEASE_URL." -ForegroundColor Yellow
+        Write-Host "       Tip: Close any running retro.exe first, check network/proxy, build locally via '.\build.bat', or set `$env:RETRO_RELEASE_URL." -ForegroundColor Yellow
         exit 1
     }
 } else {
-    Write-Host "[CACHE] Using installed binary: $InstalledExe" -ForegroundColor Green
+    Write-Host "[CACHE] Using installed binary ($InstalledVersion): $InstalledExe" -ForegroundColor Green
 }
 
 # Add install directory to current terminal PATH so 'retro' can be invoked directly
