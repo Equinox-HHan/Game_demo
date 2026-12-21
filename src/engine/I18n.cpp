@@ -143,7 +143,16 @@ constexpr BilingualEntry kTextTable[static_cast<size_t>(TextId::Count)] = {
     {"Refresh cooldown (3s) - please wait", "刷新冷却中 (3秒防抖)，请稍后再试"},
     {"Refreshing leaderboard from cloud...", "正在向云端强制刷新榜单..."},
     {"[1-6/L/R] Tab  [W] Weekly/All  [R] Refresh  [ESC/L] Close", "[1-6/左右] 切页  [W] 周/历史榜  [R] 强刷  [ESC/L] 关闭"},
-    {"[1-6] Tab  [Up/Down] Game  [M] Map  [</>] Cols  [ESC/L] Close", "[1-6] 切页  [上下] 选游戏  [M] 换地图  [左右] 滚列  [ESC/L] 关闭"}
+    {"[1-6] Tab  [Up/Down] Game  [M] Map  [</>] Cols  [ESC/L] Close", "[1-6] 切页  [上下] 选游戏  [M] 换地图  [左右] 滚列  [ESC/L] 关闭"},
+
+    // v1.4.0 统一视觉排版、分组设置与字体体检
+    {"DISPLAY & TYPOGRAPHY", "外观与排版"},
+    {"GAMEPLAY TUNING", "玩法调优"},
+    {"Border Style", "边框字符风格"},
+    {"Font & Terminal Check", "字体与终端体检"},
+    {"BORDER STYLE -> ", "边框风格已切换 -> "},
+    {"FONT & TERMINAL DIAGNOSTIC", "字体与终端体检"},
+    {"[B] Cycle Border  [ESC / ENTER] Back", "[B] 切换边框风格  [ESC / 回车] 返回"}
 };
 
 } // namespace

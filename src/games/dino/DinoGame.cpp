@@ -4,6 +4,8 @@
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
 #include "engine/I18n.h"
+#include "engine/UiTheme.h"
+#include "ui/UiKit.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -827,15 +829,26 @@ void DinoGame::CheckCollisions() {
 }
 
 void DinoGame::Render(TerminalCanvas& canvas) {
-    // 外围留白采用沉稳暗底色，突出居中固定逻辑游戏画框
-    canvas.Clear(Pixel{6, 8, 12});
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
+    const bool paper_day = (!is_night_mode_ && canvas.GetPalette() == PaletteTheme::Paper);
 
-    Pixel bg_color = is_night_mode_ ? Pixel{12, 16, 24} : colors::Black;
+    // 外围留白与主题协调，突出居中固定逻辑游戏画框
+    canvas.Clear(theme.bg_canvas);
+
+    Pixel bg_color = is_night_mode_
+        ? Pixel{14, 18, 30}
+        : (paper_day ? Pixel{238, 232, 218} : Pixel{10, 12, 18});
     canvas.FillRect(arena_ox_, arena_oy_, arena_w_, arena_h_, bg_color);
 
-    Pixel main_fg = is_night_mode_ ? colors::CyberCyan : colors::White;
-    Pixel accent_color = is_night_mode_ ? Pixel{80, 110, 130} : colors::LightGray;
-    Pixel dino_color = is_game_over_ ? colors::ClassicRed : main_fg;
+    Pixel main_fg = is_night_mode_
+        ? colors::CyberCyan
+        : (paper_day ? Pixel{42, 46, 54} : colors::White);
+    Pixel accent_color = is_night_mode_
+        ? Pixel{80, 110, 130}
+        : (paper_day ? Pixel{128, 120, 106} : colors::LightGray);
+    Pixel dino_color = is_game_over_
+        ? (paper_day ? Pixel{186, 48, 56} : colors::ClassicRed)
+        : main_fg;
 
     // 1. 黑夜模式渲染皎洁月亮与繁星
     if (is_night_mode_) {
@@ -843,7 +856,10 @@ void DinoGame::Render(TerminalCanvas& canvas) {
     }
 
     // 2. 绘制浮云
-    DrawClouds(canvas, is_night_mode_ ? Pixel{40, 50, 65} : Pixel{70, 80, 95});
+    Pixel cloud_col = is_night_mode_
+        ? Pixel{40, 50, 65}
+        : (paper_day ? Pixel{188, 180, 164} : Pixel{70, 80, 95});
+    DrawClouds(canvas, cloud_col);
 
     // 3. 绘制地面 (带分层砂砾质感)
     DrawGround(canvas, accent_color);
@@ -853,9 +869,14 @@ void DinoGame::Render(TerminalCanvas& canvas) {
 
     // 5. 绘制障碍物
     for (const auto& obs : obstacles_) {
-        Pixel obs_col = (obs.type == ObstacleType::BirdLow || obs.type == ObstacleType::BirdHigh)
-                        ? colors::AmberYellow
-                        : (is_night_mode_ ? colors::RetroGreen : Pixel{60, 200, 90});
+        Pixel obs_col;
+        if (obs.type == ObstacleType::BirdLow || obs.type == ObstacleType::BirdHigh) {
+            obs_col = paper_day ? Pixel{184, 102, 18} : colors::AmberYellow;
+        } else {
+            obs_col = is_night_mode_
+                ? colors::RetroGreen
+                : (paper_day ? Pixel{36, 138, 72} : Pixel{60, 200, 90});
+        }
         DrawObstacle(canvas, obs, obs_col);
     }
 
@@ -872,47 +893,56 @@ void DinoGame::Render(TerminalCanvas& canvas) {
     // 7. 绘制场地边框、顶部 HUD 与外围状态栏
     DrawHUD(canvas);
 
-    // 8. 游戏结束弹窗
+    // 8. 游戏结束弹窗（统一 UiKit 圆角语义模态框）
     if (is_game_over_) {
         bool show_path = !exported_ghost_path_.empty() || export_failed_;
-        int popup_w = std::min(show_path ? 70 : 52, canvas_w_ - 4);
-        int popup_h = show_path ? 24 : 18;
-        int popup_x = (canvas_w_ - popup_w) / 2;
-        int popup_y = ((canvas_h_ - popup_h) / 2) & ~1;
+        int popup_w = std::min(show_path ? 70 : 54, canvas_w_ - 4);
+        int popup_h_rows = show_path ? 11 : 7;
+        int term_rows = canvas.GetTerminalRows();
+        if (popup_h_rows > term_rows - 2) popup_h_rows = std::max(5, term_rows - 2);
+        int popup_x = std::max(1, (canvas_w_ - popup_w) / 2);
+        int top_r = std::max(1, (term_rows - popup_h_rows) / 2);
 
-        canvas.FillRect(popup_x, popup_y, popup_w, popup_h, Pixel{25, 20, 30});
-        canvas.DrawRect(popup_x, popup_y, popup_w, popup_h, colors::ClassicRed);
-
-        int tr = popup_y / 2;
-        std::string t1 = Tr(TextId::GameOver);
-        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t1)) / 2), (tr + 2) * 2, t1, colors::ClassicRed);
+        ui::DrawModal(canvas, popup_x, top_r, popup_w, popup_h_rows,
+                      theme, theme.accent_danger, Tr(TextId::GameOver), theme.accent_danger, true);
 
         std::string t2 = is_new_record_
             ? std::string(Tr(TextId::NewRecord))
             : (std::string(TrPick("FINAL SCORE: ", "最终得分: ")) + std::to_string(score_) +
                TrPick("  COINS: ", "  金币: ") + std::to_string(coins_));
-        Pixel c2 = is_new_record_ ? colors::CoinGold : colors::White;
-        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t2)) / 2), (tr + 4) * 2, t2, c2);
+        Pixel c2 = is_new_record_ ? theme.accent_gold : theme.text_primary;
+        std::string t2_trim = TruncateUtf8Cols(t2, popup_w - 4);
+        canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(t2_trim)) / 2),
+                           top_r + 2, t2_trim, c2, theme.bg_panel, false, StyleBold);
+
+        if (popup_h_rows >= 7) {
+            ui::DrawDivider(canvas, popup_x, top_r + 3, popup_w, theme.border_subtle, theme.bg_panel, true);
+        }
 
         const KeyBindings& kb = KeyBindings::Instance();
-        std::string t3 = "[" + kb.GetKeyLabel(ActionId::Restart) + "] " + TrPick("RESTART", "重开") +
-                         " | [" + kb.GetKeyLabel(ActionId::ExportGhost) + "] " + TrPick("EXPORT .rghost", "导出幽灵") +
-                         " | [Q] " + TrPick("QUIT", "退出");
-        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t3)) / 2), (tr + 6) * 2,
-                        TruncateUtf8Cols(t3, popup_w - 4), colors::AmberYellow);
+        std::vector<ui::KeyHintItem> hints = {
+            {kb.GetKeyLabel(ActionId::Restart), TrPick("RESTART", "重开")},
+            {kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT .rghost", "导出幽灵")},
+            {"Q", TrPick("QUIT", "退出")}
+        };
+        ui::DrawKeyHintBar(canvas, popup_x + 2, top_r + 4, popup_w - 4, hints, theme, theme.bg_panel, true);
 
-        if (!exported_ghost_path_.empty()) {
-            std::string saved_hdr = TrPick("SAVED! Locate file at:", "幽灵已导出！请在此路径查找:");
-            canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(saved_hdr)) / 2), (tr + 8) * 2,
-                            TruncateUtf8Cols(saved_hdr, popup_w - 4), colors::RetroGreen);
-            auto path_lines = WrapUtf8ByCols(exported_ghost_path_, std::max(16, popup_w - 4), 2);
-            for (size_t li = 0; li < path_lines.size(); ++li) {
-                canvas.DrawText(popup_x + 2, (tr + 9 + static_cast<int>(li)) * 2, path_lines[li], colors::CyberCyan);
+        if (show_path && popup_h_rows >= 9) {
+            if (!exported_ghost_path_.empty()) {
+                std::string saved_hdr = TrPick("SAVED! Locate file at:", "幽灵已导出！请在此路径查找:");
+                std::string hdr_trim = TruncateUtf8Cols(saved_hdr, popup_w - 4);
+                canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(hdr_trim)) / 2),
+                                   top_r + 6, hdr_trim, theme.accent_success, theme.bg_panel, false, StyleBold);
+                auto path_lines = WrapUtf8ByCols(exported_ghost_path_, std::max(16, popup_w - 4), 2);
+                for (size_t li = 0; li < path_lines.size() && (top_r + 7 + static_cast<int>(li) < top_r + popup_h_rows - 1); ++li) {
+                    canvas.DrawTextRow(popup_x + 2, top_r + 7 + static_cast<int>(li),
+                                       path_lines[li], theme.accent_primary, theme.bg_panel, false);
+                }
+            } else if (export_failed_) {
+                std::string err_msg = TruncateUtf8Cols(Tr(TextId::GhostExportFailed), popup_w - 4);
+                canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(err_msg)) / 2),
+                                   top_r + 6, err_msg, theme.accent_danger, theme.bg_panel, false, StyleBold);
             }
-        } else if (export_failed_) {
-            std::string err_msg = Tr(TextId::GhostExportFailed);
-            canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(err_msg)) / 2), (tr + 8) * 2,
-                            TruncateUtf8Cols(err_msg, popup_w - 4), colors::ClassicRed);
         }
     }
 }
@@ -1112,11 +1142,13 @@ void DinoGame::DrawParticles(TerminalCanvas& canvas) {
 }
 
 void DinoGame::DrawHUD(TerminalCanvas& canvas) {
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
+    const bool paper_day = (!is_night_mode_ && canvas.GetPalette() == PaletteTheme::Paper);
     const KeyBindings& kb = KeyBindings::Instance();
-    Pixel border_col = is_night_mode_ ? Pixel{45, 78, 108} : colors::CyberCyan;
+    Pixel border_col = is_night_mode_ ? theme.border_panel : theme.border_focus;
     if (arena_ox_ >= 1 && arena_oy_ >= 1 &&
         arena_ox_ + arena_w_ + 1 <= canvas_w_ && arena_oy_ + arena_h_ + 1 <= canvas_h_) {
-        canvas.DrawRect(arena_ox_ - 1, arena_oy_ - 1, arena_w_ + 2, arena_h_ + 2, Pixel{20, 32, 46});
+        canvas.DrawRect(arena_ox_ - 1, arena_oy_ - 1, arena_w_ + 2, arena_h_ + 2, theme.border_subtle);
     }
     canvas.DrawRect(arena_ox_, arena_oy_, arena_w_, arena_h_, border_col);
 
@@ -1130,7 +1162,7 @@ void DinoGame::DrawHUD(TerminalCanvas& canvas) {
                    " " + GameplayConfig::DinoMapSizeShortTag(active_map_size_) + "]";
     }
 
-    // 标题与分数面板
+    // 标题与分数面板（确保在深色夜空与浅色 Paper 白昼下均有高对比度）
     std::string title = challenge_cfg_.IsDaily()
         ? (std::string(TrPick("DAILY DINO // ", "每日小恐龙 // ")) + challenge_cfg_.seed_key)
         : (std::string(TrPick("RETRO DINO ", "复古小恐龙 ")) + mode_tag);
@@ -1139,23 +1171,31 @@ void DinoGame::DrawHUD(TerminalCanvas& canvas) {
     while (score_str.length() < 5) score_str = "0" + score_str;
     std::string high_str = std::to_string(high_score_);
     while (high_str.length() < 5) high_str = "0" + high_str;
-    Pixel score_color = (flash_score_timer_ > 0.0f && static_cast<int>(flash_score_timer_ * 8) % 2 == 0)
-                        ? colors::CoinGold
-                        : colors::White;
+    bool flash_gold = (flash_score_timer_ > 0.0f && static_cast<int>(flash_score_timer_ * 8) % 2 == 0);
+    Pixel arena_text_primary = is_night_mode_ ? Pixel{232, 240, 252}
+                             : (paper_day ? theme.text_primary : Pixel{232, 238, 248});
+    Pixel arena_text_sec = is_night_mode_ ? Pixel{158, 174, 200}
+                         : (paper_day ? theme.text_secondary : Pixel{156, 168, 192});
+    Pixel arena_gold = paper_day ? theme.accent_gold : Pixel{250, 214, 112};
+    Pixel arena_accent = paper_day ? theme.accent_primary : Pixel{114, 198, 248};
+    Pixel arena_success = paper_day ? theme.accent_success : Pixel{126, 224, 168};
+    Pixel score_color = flash_gold ? arena_gold : arena_text_primary;
     std::string sc_text = "HI " + high_str + "  " + score_str;
 
     int sc_w = DisplayWidthUtf8(sc_text);
     int max_title_w = std::max(14, arena_w_ - sc_w - 6);
     canvas.DrawText(arena_ox_ + 2, arena_oy_ + 2, TruncateUtf8Cols(title, max_title_w),
-                    challenge_cfg_.IsDaily() ? colors::CoinGold : colors::CyberCyan);
+                    challenge_cfg_.IsDaily() ? arena_gold : arena_accent, true, StyleBold);
     if (arena_w_ >= sc_w + 18) {
-        canvas.DrawText(arena_ox_ + arena_w_ - sc_w - 2, arena_oy_ + 2, sc_text, score_color);
+        canvas.DrawText(arena_ox_ + arena_w_ - sc_w - 2, arena_oy_ + 2, sc_text, score_color, true, StyleBold);
     }
 
+    ui::BoxGlyphs dg = ui::GetBoxGlyphs(canvas.GetResolvedBorderStyle());
+    std::string sep = std::string(" ") + dg.dot + " ";
     std::string ctrl = "[" + kb.GetKeyLabel(ActionId::ActionPrimary) + "] " + TrPick("JUMP", "跳跃") +
-                       " | [" + kb.GetKeyLabel(ActionId::MoveDown) + "] " + TrPick("DUCK", "下蹲") +
-                       " | [" + kb.GetKeyLabel(ActionId::ToggleGhost) + "] " + TrPick("GHOST", "幽灵") +
-                       " | [" + kb.GetKeyLabel(ActionId::OpenSettings) + "] " + TrPick("SET", "设置");
+                       sep + "[" + kb.GetKeyLabel(ActionId::MoveDown) + "] " + TrPick("DUCK", "下蹲") +
+                       sep + "[" + kb.GetKeyLabel(ActionId::ToggleGhost) + "] " + TrPick("GHOST", "幽灵") +
+                       sep + "[" + kb.GetKeyLabel(ActionId::OpenSettings) + "] " + TrPick("SET", "设置");
     std::string spd = std::string(TrPick("SPD ", "速度 ")) + std::to_string(static_cast<int>(current_speed_)) +
                       TrPick("  COINS ", "  金币 ") + std::to_string(coins_);
 
@@ -1164,17 +1204,19 @@ void DinoGame::DrawHUD(TerminalCanvas& canvas) {
     if (arena_h_ >= 48) {
         int spd_w = DisplayWidthUtf8(spd);
         canvas.DrawText(arena_ox_ + 2, arena_oy_ + 4,
-                        TruncateUtf8Cols(ctrl, std::max(14, arena_w_ - spd_w - 6)), colors::LightGray);
+                        TruncateUtf8Cols(ctrl, std::max(14, arena_w_ - spd_w - 6)),
+                        arena_text_sec, true, StyleDim);
         if (arena_w_ >= spd_w + 18) {
-            canvas.DrawText(arena_ox_ + arena_w_ - spd_w - 2, arena_oy_ + 4, spd, colors::AmberYellow);
+            canvas.DrawText(arena_ox_ + arena_w_ - spd_w - 2, arena_oy_ + 4, spd, arena_gold, true, StyleNone);
         }
     } else if (room_below) {
         int footer_y = arena_oy_ + arena_h_ + 2;
         int spd_w = DisplayWidthUtf8(spd);
         canvas.DrawText(arena_ox_ + 1, footer_y,
-                        TruncateUtf8Cols(ctrl, std::max(14, arena_w_ - spd_w - 4)), colors::LightGray);
+                        TruncateUtf8Cols(ctrl, std::max(14, arena_w_ - spd_w - 4)),
+                        theme.text_secondary, true, StyleDim);
         if (arena_w_ >= spd_w + 16) {
-            canvas.DrawText(arena_ox_ + arena_w_ - spd_w - 1, footer_y, spd, colors::AmberYellow);
+            canvas.DrawText(arena_ox_ + arena_w_ - spd_w - 1, footer_y, spd, theme.accent_gold, true, StyleBold);
         }
     }
 
@@ -1182,8 +1224,8 @@ void DinoGame::DrawHUD(TerminalCanvas& canvas) {
     int status_y = (arena_h_ >= 48) ? (arena_oy_ + 6) : (arena_oy_ + 4);
     if (speed_up_popup_timer_ > 0.0f) {
         canvas.DrawText(arena_ox_ + 2, status_y,
-                        TruncateUtf8Cols(TrPick(">> SPEED BOOST! +1 COIN <<", ">> 速度提升！金币 +1 <<"), arena_w_ - 4),
-                        colors::CoinGold);
+                        TruncateUtf8Cols(TrPick("SPEED BOOST! +1 COIN", "速度提升！金币 +1"), arena_w_ - 4),
+                        arena_gold, true, StyleBold);
     } else if (ghost_visible_ && ghost_player_.HasReplay()) {
         GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
         int diff = score_ - gs.score;
@@ -1191,13 +1233,13 @@ void DinoGame::DrawHUD(TerminalCanvas& canvas) {
         std::string pace = "VS [" + TruncateUtf8Cols(ghost_player_.GetReplay().player_name, 12) + "]: " +
                            sign + std::to_string(diff);
         canvas.DrawText(arena_ox_ + 2, status_y, TruncateUtf8Cols(pace, arena_w_ - 4),
-                        diff >= 0 ? colors::RetroGreen : colors::AmberYellow);
+                        diff >= 0 ? arena_success : arena_gold, true, StyleBold);
     } else if (arena_clamped_) {
         DinoMapDims want = GameplayConfig::GetDinoMapDims(active_map_size_);
         std::string warn = std::string(TrPick("[!] Terminal < map (", "[!] 终端小于所选地图 (")) +
                            std::to_string(want.width) + "x" + std::to_string(want.height) +
                            TrPick("), resize larger", ")，建议放大窗口");
-        canvas.DrawText(arena_ox_ + 2, status_y, TruncateUtf8Cols(warn, arena_w_ - 4), colors::AmberYellow);
+        canvas.DrawText(arena_ox_ + 2, status_y, TruncateUtf8Cols(warn, arena_w_ - 4), arena_gold);
     }
 }
 

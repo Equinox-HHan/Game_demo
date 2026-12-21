@@ -4,6 +4,8 @@
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
 #include "engine/I18n.h"
+#include "engine/UiTheme.h"
+#include "ui/UiKit.h"
 #include <iomanip>
 #include <sstream>
 #include <algorithm>
@@ -1245,7 +1247,23 @@ void MarioGame::DrawGhostMario(TerminalCanvas& canvas, int render_offset_y) {
 }
 
 void MarioGame::DrawHUD(TerminalCanvas& canvas) {
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
     const KeyBindings& kb = KeyBindings::Instance();
+
+    // v1.4.0: 顶部 2 终端行半透明深色压暗条，确保白/金色 HUD 与控制指引在蓝天与滚动白云上始终 100% 清晰
+    const Pixel hud_tint{14, 22, 40};
+    for (int py = 0; py < 4 && py < canvas_h_; ++py) {
+        for (int px = 0; px < canvas_w_; ++px) {
+            canvas.BlendPixel(px, py, hud_tint, 78);
+        }
+    }
+    if (canvas_h_ > 4) {
+        for (int px = 0; px < canvas_w_; ++px) {
+            canvas.BlendPixel(px, 4, Pixel{40, 68, 112}, 65);
+        }
+    }
+    canvas.ClearTextRect(0, 0, canvas_w_, 4);
+
     // 原生清晰矢量文本 HUD 看板（中英双语 + 动态快捷键提示）
     std::ostringstream ss_score;
     ss_score << std::setw(6) << std::setfill('0') << score_;
@@ -1262,17 +1280,18 @@ void MarioGame::DrawHUD(TerminalCanvas& canvas) {
         ? (std::string(TrPick("RUN ", "用时 ")) + FormatDurationMs(run_elapsed_ms_))
         : (std::string(TrPick("TIME ", "时间 ")) + std::to_string(std::max(0, static_cast<int>(time_remaining_))));
 
-    canvas.DrawText(3, 2, hud_score, colors::White);
-    int coin_x = std::max(20, static_cast<int>(canvas_w_ * 0.25f));
+    canvas.DrawTextRow(2, 0, hud_score, Pixel{238, 244, 255}, hud_tint, true, StyleBold);
+    int coin_x = std::max(19, static_cast<int>(canvas_w_ * 0.25f));
     int world_x = std::max(coin_x + 9, static_cast<int>(canvas_w_ * 0.43f));
     int time_x = std::max(world_x + DisplayWidthUtf8(hud_world) + 2,
-                          canvas_w_ - DisplayWidthUtf8(hud_time) - 3);
-    canvas.DrawText(coin_x, 2, hud_coins, colors::CoinGold);
+                          canvas_w_ - DisplayWidthUtf8(hud_time) - 2);
+    canvas.DrawTextRow(coin_x, 0, hud_coins, Pixel{252, 216, 108}, hud_tint, true, StyleBold);
     if (world_x + DisplayWidthUtf8(hud_world) < time_x) {
-        Pixel world_col = challenge_cfg_.IsDaily() ? colors::CoinGold : (sprint_active_ ? colors::RetroGreen : colors::White);
-        canvas.DrawText(world_x, 2, hud_world, world_col);
+        Pixel world_col = challenge_cfg_.IsDaily() ? Pixel{252, 216, 108}
+                        : (sprint_active_ ? Pixel{126, 232, 168} : Pixel{238, 244, 255});
+        canvas.DrawTextRow(world_x, 0, hud_world, world_col, hud_tint, true, StyleBold);
     }
-    canvas.DrawText(time_x, 2, hud_time, colors::AmberYellow);
+    canvas.DrawTextRow(time_x, 0, hud_time, Pixel{248, 200, 104}, hud_tint, true, StyleBold);
 
     // 第二行精简操控指引 + 实时幽灵身位差
     std::string tip = "[" + kb.GetKeyLabel(ActionId::MoveLeft) + "/" + kb.GetKeyLabel(ActionId::MoveRight) + "] " + TrPick("Run", "移动") +
@@ -1284,77 +1303,94 @@ void MarioGame::DrawHUD(TerminalCanvas& canvas) {
         int dx_px = static_cast<int>(std::round(mario_box_.x - gs.x));
         std::string pace = "  | VS [" + TruncateUtf8Cols(ghost_player_.GetReplay().player_name, 10) + "]: " +
                            (dx_px >= 0 ? "+" : "") + std::to_string(dx_px) + "px";
-        canvas.DrawText(3, 4, TruncateUtf8Cols(tip + pace, canvas_w_ - 6),
-                        dx_px >= 0 ? colors::RetroGreen : colors::AmberYellow);
+        canvas.DrawTextRow(2, 1, TruncateUtf8Cols(tip + pace, canvas_w_ - 4),
+                           dx_px >= 0 ? Pixel{126, 232, 168} : Pixel{248, 200, 104},
+                           hud_tint, true, StyleBold);
     } else {
-        canvas.DrawText(3, 4, TruncateUtf8Cols(tip, canvas_w_ - 6), Pixel{220, 240, 255});
+        canvas.DrawTextRow(2, 1, TruncateUtf8Cols(tip, canvas_w_ - 4),
+                           Pixel{188, 208, 236}, hud_tint, true, StyleDim);
     }
 
-    auto drawExportLines = [&](int bx, int by, int box_w) {
+    auto drawExportRows = [&](int bx, int start_r, int box_w, int max_r) {
         if (!exported_ghost_path_.empty()) {
-            std::string saved_hdr = TrPick("SAVED! Locate file at:", "幽灵已导出！请在此路径查找:");
-            canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(saved_hdr)) / 2), by,
-                            TruncateUtf8Cols(saved_hdr, box_w - 4), colors::RetroGreen);
-            auto path_lines = WrapUtf8ByCols(exported_ghost_path_, std::max(16, box_w - 4), 2);
-            for (size_t li = 0; li < path_lines.size(); ++li) {
-                canvas.DrawText(bx + 2, by + 2 + static_cast<int>(li) * 2, path_lines[li], colors::CyberCyan);
+            std::string saved_hdr = TruncateUtf8Cols(TrPick("SAVED! Locate file at:", "幽灵已导出！请在此路径查找:"), box_w - 4);
+            if (start_r < max_r) {
+                canvas.DrawTextRow(bx + std::max(2, (box_w - DisplayWidthUtf8(saved_hdr)) / 2),
+                                   start_r, saved_hdr, theme.accent_success, theme.bg_panel, false, StyleBold);
             }
-        } else if (export_failed_) {
-            std::string err_msg = Tr(TextId::GhostExportFailed);
-            canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(err_msg)) / 2), by,
-                            TruncateUtf8Cols(err_msg, box_w - 4), colors::ClassicRed);
+            auto path_lines = WrapUtf8ByCols(exported_ghost_path_, std::max(16, box_w - 4), 2);
+            for (size_t li = 0; li < path_lines.size() && (start_r + 1 + static_cast<int>(li) < max_r); ++li) {
+                canvas.DrawTextRow(bx + 2, start_r + 1 + static_cast<int>(li),
+                                   path_lines[li], theme.accent_primary, theme.bg_panel, false);
+            }
+        } else if (export_failed_ && start_r < max_r) {
+            std::string err_msg = TruncateUtf8Cols(Tr(TextId::GhostExportFailed), box_w - 4);
+            canvas.DrawTextRow(bx + std::max(2, (box_w - DisplayWidthUtf8(err_msg)) / 2),
+                               start_r, err_msg, theme.accent_danger, theme.bg_panel, false, StyleBold);
         }
     };
 
-    // 阵亡结算弹窗
+    int term_rows = canvas.GetTerminalRows();
+    // 阵亡结算弹窗（UiKit 圆角模态框）
     if (state_ == MarioState::Dead && is_game_over_) {
         bool show_path = !exported_ghost_path_.empty() || export_failed_;
         int box_w = std::min(show_path ? 70 : 54, canvas_w_ - 4);
-        int box_h = show_path ? 18 : 11;
-        int bx = (canvas_w_ - box_w) / 2;
-        int by = ((canvas_h_ - box_h) / 2) & ~1;
-        canvas.FillRect(bx, by, box_w, box_h, colors::DarkGray);
-        canvas.DrawRect(bx, by, box_w, box_h, colors::ClassicRed);
-        std::string g1 = Tr(TextId::GameOver);
-        std::string g2 = "[" + kb.GetKeyLabel(ActionId::Restart) + "] " + TrPick("RETRY", "重试") +
-                         " | [" + kb.GetKeyLabel(ActionId::ExportGhost) + "] " + TrPick("EXPORT .rghost", "导出幽灵") +
-                         " | [Q] " + TrPick("QUIT", "退出");
-        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(g1)) / 2), by + 2, g1, colors::ClassicRed);
-        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(g2)) / 2), by + 5,
-                        TruncateUtf8Cols(g2, box_w - 4), colors::White);
-        if (show_path) {
-            drawExportLines(bx, by + 9, box_w);
+        int box_h_rows = show_path ? 10 : 6;
+        if (box_h_rows > term_rows - 2) box_h_rows = std::max(5, term_rows - 2);
+        int bx = std::max(1, (canvas_w_ - box_w) / 2);
+        int top_r = std::max(2, (term_rows - box_h_rows) / 2);
+
+        ui::DrawModal(canvas, bx, top_r, box_w, box_h_rows,
+                      theme, theme.accent_danger, Tr(TextId::GameOver), theme.accent_danger, true);
+
+        std::string sc_line = std::string(TrPick("SCORE: ", "最终得分: ")) + std::to_string(score_) +
+                              TrPick("  COINS: ", "  金币: ") + std::to_string(coins_collected_);
+        canvas.DrawTextRow(bx + std::max(2, (box_w - DisplayWidthUtf8(sc_line)) / 2), top_r + 2,
+                           TruncateUtf8Cols(sc_line, box_w - 4), theme.text_primary, theme.bg_panel, false, StyleBold);
+        if (box_h_rows >= 6) {
+            ui::DrawDivider(canvas, bx, top_r + 3, box_w, theme.border_subtle, theme.bg_panel, true);
+        }
+        std::vector<ui::KeyHintItem> hints = {
+            {kb.GetKeyLabel(ActionId::Restart), TrPick("RETRY", "重试")},
+            {kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT .rghost", "导出幽灵")},
+            {"Q", TrPick("QUIT", "退出")}
+        };
+        ui::DrawKeyHintBar(canvas, bx + 2, top_r + 4, box_w - 4, hints, theme, theme.bg_panel, true);
+        if (show_path && box_h_rows >= 9) {
+            drawExportRows(bx, top_r + 6, box_w, top_r + box_h_rows - 1);
         }
     } else if (state_ == MarioState::LevelClear && is_game_over_) {
-        // Task 5.3 + v1.1.0: 华丽街机通关大结算面板（含速通时间与 .rghost 导出路径提醒）
+        // 通关大结算面板（UiKit 金色圆角模态框）
         bool show_path = !exported_ghost_path_.empty() || export_failed_;
         int box_w = std::min(show_path ? 70 : 56, canvas_w_ - 4);
-        int box_h = show_path ? 21 : 15;
-        int bx = (canvas_w_ - box_w) / 2;
-        int by = (canvas_h_ - box_h) / 2 - 1;
-        canvas.FillRect(bx, by, box_w, box_h, Pixel{25, 25, 30});
-        canvas.DrawRect(bx, by, box_w, box_h, colors::CoinGold);
+        int box_h_rows = show_path ? 11 : 8;
+        if (box_h_rows > term_rows - 2) box_h_rows = std::max(6, term_rows - 2);
+        int bx = std::max(1, (canvas_w_ - box_w) / 2);
+        int top_r = std::max(2, (term_rows - box_h_rows) / 2);
 
-        std::string c1 = Tr(TextId::StageClear);
-        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(c1)) / 2), by + 2, c1, colors::CoinGold);
+        ui::DrawModal(canvas, bx, top_r, box_w, box_h_rows,
+                      theme, theme.accent_gold, Tr(TextId::StageClear), theme.accent_gold, true);
 
         std::string final_score = std::string(TrPick("SCORE: ", "得分: ")) + std::to_string(score_) +
                                   TrPick("  TIME: ", "  用时: ") + FormatDurationMs(run_elapsed_ms_);
-        canvas.DrawText(bx + std::max(2, (box_w - DisplayWidthUtf8(final_score)) / 2), by + 5,
-                        TruncateUtf8Cols(final_score, box_w - 4), colors::White);
+        canvas.DrawTextRow(bx + std::max(2, (box_w - DisplayWidthUtf8(final_score)) / 2), top_r + 2,
+                           TruncateUtf8Cols(final_score, box_w - 4), theme.text_primary, theme.bg_panel, false, StyleBold);
 
         if (is_new_record_) {
-            std::string rec = Tr(TextId::NewRecord);
-            canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(rec)) / 2), by + 8, rec, colors::RetroGreen);
+            std::string rec = TruncateUtf8Cols(Tr(TextId::NewRecord), box_w - 4);
+            canvas.DrawTextRow(bx + std::max(2, (box_w - DisplayWidthUtf8(rec)) / 2), top_r + 3,
+                               rec, theme.accent_success, theme.bg_panel, false, StyleBold);
         }
+        ui::DrawDivider(canvas, bx, top_r + 4, box_w, theme.border_subtle, theme.bg_panel, true);
 
-        std::string c4 = "[" + kb.GetKeyLabel(ActionId::Restart) + "] " + TrPick("AGAIN", "再玩") +
-                         " | [" + kb.GetKeyLabel(ActionId::ExportGhost) + "] " + TrPick("EXPORT .rghost", "导出幽灵") +
-                         " | [Q] " + TrPick("QUIT", "退出");
-        canvas.DrawText(bx + std::max(1, (box_w - DisplayWidthUtf8(c4)) / 2), by + 11,
-                        TruncateUtf8Cols(c4, box_w - 4), colors::CyberCyan);
-        if (show_path) {
-            drawExportLines(bx, by + 14, box_w);
+        std::vector<ui::KeyHintItem> hints = {
+            {kb.GetKeyLabel(ActionId::Restart), TrPick("AGAIN", "再玩")},
+            {kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT .rghost", "导出幽灵")},
+            {"Q", TrPick("QUIT", "退出")}
+        };
+        ui::DrawKeyHintBar(canvas, bx + 2, top_r + 5, box_w - 4, hints, theme, theme.bg_panel, true);
+        if (show_path && box_h_rows >= 10) {
+            drawExportRows(bx, top_r + 7, box_w, top_r + box_h_rows - 1);
         }
     }
 }

@@ -4,6 +4,8 @@
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
 #include "engine/I18n.h"
+#include "engine/UiTheme.h"
+#include "ui/UiKit.h"
 #include <algorithm>
 #include <chrono>
 
@@ -444,19 +446,21 @@ void SnakeGame::SpawnGoldenApple() {
 }
 
 void SnakeGame::Render(TerminalCanvas& canvas) {
-    canvas.Clear(colors::Black);
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
+    canvas.Clear(theme.bg_canvas);
 
-    // 1. 绘制外部金属边框
-    canvas.DrawRect(0, 0, canvas_w_, canvas_h_, colors::DarkGray);
+    // 1. 柔和主题外框
+    canvas.DrawRect(0, 0, canvas_w_, canvas_h_, theme.border_subtle);
 
-    // 2. 绘制棋盘边框 (双重霓虹发光边框)
+    // 2. 绘制棋盘底色与边框（深色游乐盘确保宝石蛇身与金苹果在所有主题下鲜明易辨）
     int bx = board_ox_ - 1;
     int by = board_oy_ - 1;
     int bw = grid_w_ * cell_size_ + 2;
     int bh = grid_h_ * cell_size_ + 2;
 
-    canvas.DrawRect(bx, by, bw, bh, colors::CyberCyan);
-    canvas.DrawRect(bx - 1, by - 1, bw + 2, bh + 2, Pixel{15, 35, 50});
+    canvas.FillRect(board_ox_, board_oy_, grid_w_ * cell_size_, grid_h_ * cell_size_, Pixel{10, 14, 22});
+    canvas.DrawRect(bx, by, bw, bh, theme.border_focus);
+    canvas.DrawRect(bx - 1, by - 1, bw + 2, bh + 2, theme.border_panel);
 
     // 3. 绘制普通食物 (精细 2x2 鲜红苹果带绿叶与高光)
     DrawFood(canvas, food_pos_.x, food_pos_.y, colors::ClassicRed, false);
@@ -473,14 +477,12 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
     size_t len = snake_.size();
     for (size_t i = len - 1; i > 0; --i) {
         float ratio = static_cast<float>(i) / static_cast<float>(len);
-        // 头部青绿 -> 尾部钴蓝
         uint8_t r = static_cast<uint8_t>(10 + ratio * 20);
         uint8_t g = static_cast<uint8_t>(240 - ratio * 150);
         uint8_t b = static_cast<uint8_t>(140 + ratio * 100);
 
         Pixel body_col{r, g, b};
         if (i == len - 1) {
-            // 蛇尾优雅收拢
             DrawSnakeTail(canvas, snake_[i].x, snake_[i].y, current_dir_, body_col);
         } else {
             DrawCell(canvas, snake_[i].x, snake_[i].y, body_col, true);
@@ -496,60 +498,73 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
     // 7. 绘制顶部 HUD 与超清文字
     DrawHUD(canvas);
 
-    // 8. 暂停提示
+    // 8. 暂停提示（UiKit 圆角模态框）
     if (is_paused_ && !is_game_over_) {
-        int pw = 28, ph = 8;
-        int px = (canvas_w_ - pw) / 2;
-        int py = (canvas_h_ - ph) / 2;
-        canvas.FillRect(px, py, pw, ph, Pixel{20, 25, 35});
-        canvas.DrawRect(px, py, pw, ph, colors::CyberCyan);
-        int tr = py / 2;
-        std::string p_str = std::string("** ") + Tr(TextId::Paused) + " **";
-        canvas.DrawText(px + std::max(1, (pw - DisplayWidthUtf8(p_str)) / 2), (tr + 2) * 2, p_str, colors::CoinGold);
+        const KeyBindings& kb = KeyBindings::Instance();
+        int pw = std::min(36, canvas_w_ - 4);
+        int ph_rows = 5;
+        int px = std::max(1, (canvas_w_ - pw) / 2);
+        int top_r = std::max(1, (canvas.GetTerminalRows() - ph_rows) / 2);
+        ui::DrawModal(canvas, px, top_r, pw, ph_rows,
+                      theme, theme.border_focus, Tr(TextId::Paused), theme.accent_gold, true);
+        std::vector<ui::KeyHintItem> hints = {
+            {kb.GetKeyLabel(ActionId::Pause), TrPick("RESUME", "继续")},
+            {"Q", TrPick("QUIT", "退出")}
+        };
+        ui::DrawKeyHintBar(canvas, px + 2, top_r + 2, pw - 4, hints, theme, theme.bg_panel, true);
         return;
     }
 
-    // 9. 游戏结束弹窗
+    // 9. 游戏结束弹窗（UiKit 圆角模态框）
     if (is_game_over_) {
         bool show_path = !exported_ghost_path_.empty() || export_failed_;
-        int popup_w = std::min(show_path ? 70 : 52, canvas_w_ - 4);
-        int popup_h = show_path ? 24 : 18;
-        int popup_x = (canvas_w_ - popup_w) / 2;
-        int popup_y = ((canvas_h_ - popup_h) / 2) & ~1;
+        int popup_w = std::min(show_path ? 70 : 54, canvas_w_ - 4);
+        int popup_h_rows = show_path ? 11 : 7;
+        int term_rows = canvas.GetTerminalRows();
+        if (popup_h_rows > term_rows - 2) popup_h_rows = std::max(5, term_rows - 2);
+        int popup_x = std::max(1, (canvas_w_ - popup_w) / 2);
+        int top_r = std::max(1, (term_rows - popup_h_rows) / 2);
 
-        canvas.FillRect(popup_x, popup_y, popup_w, popup_h, Pixel{25, 20, 30});
-        canvas.DrawRect(popup_x, popup_y, popup_w, popup_h, colors::ClassicRed);
-
-        int tr = popup_y / 2;
-        std::string t1 = Tr(TextId::GameOver);
-        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t1)) / 2), (tr + 2) * 2, t1, colors::ClassicRed);
+        ui::DrawModal(canvas, popup_x, top_r, popup_w, popup_h_rows,
+                      theme, theme.accent_danger, Tr(TextId::GameOver), theme.accent_danger, true);
 
         std::string t2 = is_new_record_
             ? std::string(Tr(TextId::NewRecord))
             : (std::string(TrPick("FINAL SCORE: ", "最终得分: ")) + std::to_string(score_) +
                TrPick("  COINS: ", "  金币: ") + std::to_string(coins_));
-        Pixel c2 = is_new_record_ ? colors::CoinGold : colors::White;
-        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t2)) / 2), (tr + 4) * 2, t2, c2);
+        Pixel c2 = is_new_record_ ? theme.accent_gold : theme.text_primary;
+        std::string t2_trim = TruncateUtf8Cols(t2, popup_w - 4);
+        canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(t2_trim)) / 2),
+                           top_r + 2, t2_trim, c2, theme.bg_panel, false, StyleBold);
+
+        if (popup_h_rows >= 7) {
+            ui::DrawDivider(canvas, popup_x, top_r + 3, popup_w, theme.border_subtle, theme.bg_panel, true);
+        }
 
         const KeyBindings& kb = KeyBindings::Instance();
-        std::string t3 = "[" + kb.GetKeyLabel(ActionId::Restart) + "] " + TrPick("RESTART", "重开") +
-                         " | [" + kb.GetKeyLabel(ActionId::ExportGhost) + "] " + TrPick("EXPORT .rghost", "导出幽灵") +
-                         " | [Q] " + TrPick("QUIT", "退出");
-        canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(t3)) / 2), (tr + 6) * 2,
-                        TruncateUtf8Cols(t3, popup_w - 4), colors::AmberYellow);
+        std::vector<ui::KeyHintItem> hints = {
+            {kb.GetKeyLabel(ActionId::Restart), TrPick("RESTART", "重开")},
+            {kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT .rghost", "导出幽灵")},
+            {"Q", TrPick("QUIT", "退出")}
+        };
+        ui::DrawKeyHintBar(canvas, popup_x + 2, top_r + 4, popup_w - 4, hints, theme, theme.bg_panel, true);
 
-        if (!exported_ghost_path_.empty()) {
-            std::string saved_hdr = TrPick("SAVED! Locate file at:", "幽灵已导出！请在此路径查找:");
-            canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(saved_hdr)) / 2), (tr + 8) * 2,
-                            TruncateUtf8Cols(saved_hdr, popup_w - 4), colors::RetroGreen);
-            auto path_lines = WrapUtf8ByCols(exported_ghost_path_, std::max(16, popup_w - 4), 2);
-            for (size_t li = 0; li < path_lines.size(); ++li) {
-                canvas.DrawText(popup_x + 2, (tr + 9 + static_cast<int>(li)) * 2, path_lines[li], colors::CyberCyan);
+        if (show_path && popup_h_rows >= 9) {
+            if (!exported_ghost_path_.empty()) {
+                std::string saved_hdr = TrPick("SAVED! Locate file at:", "幽灵已导出！请在此路径查找:");
+                std::string hdr_trim = TruncateUtf8Cols(saved_hdr, popup_w - 4);
+                canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(hdr_trim)) / 2),
+                                   top_r + 6, hdr_trim, theme.accent_success, theme.bg_panel, false, StyleBold);
+                auto path_lines = WrapUtf8ByCols(exported_ghost_path_, std::max(16, popup_w - 4), 2);
+                for (size_t li = 0; li < path_lines.size() && (top_r + 7 + static_cast<int>(li) < top_r + popup_h_rows - 1); ++li) {
+                    canvas.DrawTextRow(popup_x + 2, top_r + 7 + static_cast<int>(li),
+                                       path_lines[li], theme.accent_primary, theme.bg_panel, false);
+                }
+            } else if (export_failed_) {
+                std::string err_msg = TruncateUtf8Cols(Tr(TextId::GhostExportFailed), popup_w - 4);
+                canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(err_msg)) / 2),
+                                   top_r + 6, err_msg, theme.accent_danger, theme.bg_panel, false, StyleBold);
             }
-        } else if (export_failed_) {
-            std::string err_msg = Tr(TextId::GhostExportFailed);
-            canvas.DrawText(popup_x + std::max(1, (popup_w - DisplayWidthUtf8(err_msg)) / 2), (tr + 8) * 2,
-                            TruncateUtf8Cols(err_msg, popup_w - 4), colors::ClassicRed);
         }
     }
 }
@@ -656,6 +671,7 @@ void SnakeGame::DrawFood(TerminalCanvas& canvas, int gx, int gy, Pixel color, bo
 }
 
 void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
     const KeyBindings& kb = KeyBindings::Instance();
     std::string mode_tag = challenge_cfg_.IsDaily()
         ? ""
@@ -664,32 +680,36 @@ void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
     std::string title = challenge_cfg_.IsDaily()
         ? (std::string(TrPick("DAILY SNAKE // SEED ", "每日贪吃蛇 // 种子 ")) + challenge_cfg_.seed_key)
         : (std::string(TrPick("RETRO SNAKE", "经典贪吃蛇")) + mode_tag);
-    canvas.DrawText(2, 2, TruncateUtf8Cols(title, std::max(20, canvas_w_ - 30)),
-                    challenge_cfg_.IsDaily() ? colors::CoinGold : colors::RetroGreen);
+    canvas.DrawTextRow(2, 1, TruncateUtf8Cols(title, std::max(20, canvas_w_ - 30)),
+                       challenge_cfg_.IsDaily() ? theme.accent_gold : theme.game_snake,
+                       theme.bg_canvas, false, StyleBold);
+    ui::BoxGlyphs sg = ui::GetBoxGlyphs(canvas.GetResolvedBorderStyle());
+    std::string sep = std::string(" ") + sg.dot + " ";
     std::string ctrl = "[" + kb.GetKeyLabel(ActionId::MoveUp) + kb.GetKeyLabel(ActionId::MoveLeft) +
                        kb.GetKeyLabel(ActionId::MoveDown) + kb.GetKeyLabel(ActionId::MoveRight) + "] " + TrPick("MOVE", "移动") +
-                       " | [" + kb.GetKeyLabel(ActionId::ToggleGhost) + "] " + TrPick("GHOST", "幽灵") +
-                       " | [" + kb.GetKeyLabel(ActionId::OpenManual) + "] " + TrPick("HELP", "说明书");
-    canvas.DrawText(2, 4, TruncateUtf8Cols(ctrl, std::max(20, canvas_w_ - 30)), colors::LightGray);
+                       sep + "[" + kb.GetKeyLabel(ActionId::ToggleGhost) + "] " + TrPick("GHOST", "幽灵") +
+                       sep + "[" + kb.GetKeyLabel(ActionId::OpenManual) + "] " + TrPick("HELP", "说明书");
+    canvas.DrawTextRow(2, 2, TruncateUtf8Cols(ctrl, std::max(20, canvas_w_ - 30)),
+                       theme.text_secondary, theme.bg_canvas, false, StyleDim);
 
-    // 金苹果限时倒计时条 或 实时幽灵配速条
+    // 金苹果限时平滑进度条 或 实时幽灵配速条
     if (golden_apple_.active) {
         float ratio = std::clamp(golden_apple_.timer / golden_apple_.max_timer, 0.0f, 1.0f);
-        int total_bars = 6;
-        int active_bars = static_cast<int>(ratio * total_bars + 0.5f);
-        std::string bar = "[";
-        for (int b = 0; b < total_bars; ++b) {
-            bar += (b < active_bars) ? "=" : "-";
-        }
-        bar += "] " + std::to_string(static_cast<int>(golden_apple_.timer + 0.9f)) + "s";
-        canvas.DrawText(2, 6, std::string(TrPick("GOLD ", "金苹果 ")) + bar, colors::CoinGold);
+        std::string g_lbl = TrPick("GOLD ", "金苹果 ");
+        canvas.DrawTextRow(2, 3, g_lbl, theme.accent_gold, theme.bg_canvas, false, StyleBold);
+        int gx = 2 + DisplayWidthUtf8(g_lbl);
+        ui::DrawProgressBar(canvas, gx, 3, 10, ratio, theme.accent_gold, theme.border_subtle, theme.bg_canvas);
+        std::string sec_s = " " + std::to_string(static_cast<int>(golden_apple_.timer + 0.9f)) + "s";
+        canvas.DrawTextRow(gx + 10, 3, sec_s, theme.accent_gold, theme.bg_canvas, false, StyleBold);
     } else if (ghost_visible_ && ghost_player_.HasReplay()) {
         GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
         int diff = score_ - gs.score;
         std::string sign = (diff >= 0) ? "+" : "";
         std::string pace = "VS [" + TruncateUtf8Cols(ghost_player_.GetReplay().player_name, 12) + "]: " +
                            sign + std::to_string(diff);
-        canvas.DrawText(2, 6, pace, diff >= 0 ? colors::RetroGreen : colors::AmberYellow);
+        canvas.DrawTextRow(2, 3, pace,
+                           diff >= 0 ? theme.accent_success : theme.accent_warning,
+                           theme.bg_canvas, false, StyleBold);
     }
 
     // 右侧积分看板
@@ -701,8 +721,10 @@ void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
     std::string extra = std::string(TrPick("COINS ", "金币 ")) + coins_str + TrPick("  LEN ", "  长度 ") + std::to_string(snake_.size());
 
     if (canvas_w_ >= 55) {
-        canvas.DrawText(canvas_w_ - DisplayWidthUtf8(sc) - 2, 2, sc, colors::White);
-        canvas.DrawText(canvas_w_ - DisplayWidthUtf8(extra) - 2, 4, extra, colors::CoinGold);
+        canvas.DrawTextRow(canvas_w_ - DisplayWidthUtf8(sc) - 2, 1, sc,
+                           theme.text_primary, theme.bg_canvas, false, StyleBold);
+        canvas.DrawTextRow(canvas_w_ - DisplayWidthUtf8(extra) - 2, 2, extra,
+                           theme.accent_gold, theme.bg_canvas, false, StyleNone);
     }
 }
 

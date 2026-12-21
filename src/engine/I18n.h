@@ -139,6 +139,15 @@ enum class TextId {
     LbFooterBoard,
     LbFooterMyData,
 
+    // v1.4.0 统一视觉排版、分组设置与字体体检
+    SettingsSectionDisplay,
+    SettingsSectionTuning,
+    SettingsBorderStyle,
+    SettingsFontCheck,
+    SettingsBorderSwitched,
+    FontCheckTitle,
+    FontCheckFooter,
+
     // 计数哨兵
     Count
 };

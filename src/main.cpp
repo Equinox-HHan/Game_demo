@@ -1,11 +1,15 @@
 #include "engine/TerminalDriver.h"
 #include "engine/TerminalCanvas.h"
 #include "engine/Color.h"
+#include "engine/UiTheme.h"
+#include "engine/TerminalFont.h"
 #include "engine/I18n.h"
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
 #include "engine/GhostReplay.h"
 #include "engine/GameplayConfig.h"
+#include "ui/UiKit.h"
+#include "ui/FontCheckOverlay.h"
 #include "ui/SettingsOverlay.h"
 #include "ui/LeaderboardCenter.h"
 #include "ui/ManualOverlay.h"
@@ -21,6 +25,7 @@
 #include "games/mario/MarioGame.h"
 
 #include <iostream>
+#include <fstream>
 #include <iomanip>
 #include <chrono>
 #include <thread>
@@ -1176,7 +1181,7 @@ void RunGamesSelfTest() {
     std::cout << "========================================" << std::endl;
 }
 
-// 初始化用户偏好（语言、按键绑定、音效、速度/地图调优与 CRT 扫描线）
+// 初始化用户偏好（语言、按键绑定、音效、速度/地图调优、7 主题、设备本机边框风格与 CRT 扫描线）
 void LoadUserPreferences(LocalDatabase& db, TerminalCanvas& canvas) {
     I18n::Instance().LoadFromDatabase();
     KeyBindings::Instance().LoadFromDatabase();
@@ -1184,7 +1189,9 @@ void LoadUserPreferences(LocalDatabase& db, TerminalCanvas& canvas) {
     RetroAudio::Instance().LoadFromDatabase();
     RetroAudio::Instance().Init();
     if (db.IsOpen()) {
-        canvas.SetPalette(PaletteFromString(db.GetConfig("palette", "nes")));
+        // 新装/未配置默认进入 Soft Midnight；已主动保存过旧主题的老用户保持原偏好不变
+        canvas.SetPalette(PaletteFromString(db.GetConfig("palette", "midnight")));
+        canvas.SetBorderStyle(BorderStyleFromString(db.GetConfig("ui_border_style", "auto")));
         canvas.SetScanlines(db.GetConfig("crt_scanlines", "0") == "1");
     }
 }
@@ -1259,8 +1266,6 @@ void RunGameSession(std::unique_ptr<IGame> game,
     SettingsOverlay settings;
     ManualOverlay manual;
     BossScreen boss;
-    PaletteTheme boss_saved_palette = canvas.GetPalette();
-    bool boss_saved_scanlines = canvas.IsScanlinesEnabled();
 
     auto last_frame_time = std::chrono::steady_clock::now();
     int frame_counter = 0;
@@ -1302,16 +1307,12 @@ void RunGameSession(std::unique_ptr<IGame> game,
             while (key != KeyCode::None) {
                 if (!settings.IsCapturingKey() && !settings.IsEditingText() && kb.Matches(key, ActionId::BossKey)) {
                     if (!boss.IsActive()) {
-                        boss_saved_palette = canvas.GetPalette();
-                        boss_saved_scanlines = canvas.IsScanlinesEnabled();
                         RetroAudio::Instance().SilenceAll();
-                        canvas.SetPalette(PaletteTheme::NES);
-                        canvas.SetScanlines(false);
+                        canvas.SetRawPassthrough(true);
                         boss.Activate();
                     } else {
                         boss.Deactivate();
-                        canvas.SetPalette(boss_saved_palette);
-                        canvas.SetScanlines(boss_saved_scanlines);
+                        canvas.SetRawPassthrough(false);
                     }
                     canvas.ForceRedraw();
                     key = driver.PollKey();
@@ -1429,14 +1430,16 @@ void RunGameHost(std::unique_ptr<IGame> game,
     if (!game) return;
     std::string game_id = game->GetGameId();
 
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Open(); // 开启默认用户数据库（先于驱动初始化读取本机 conhost_auto_font 偏好）
+
     TerminalDriver& driver = TerminalDriver::Instance();
+    driver.SetConhostAutoFontEnabled(!db.IsOpen() || db.GetConfig("conhost_auto_font", "1") != "0");
     if (!driver.Init()) {
+        db.Close();
         std::cerr << "Failed to initialize terminal VT100 driver!" << std::endl;
         return;
     }
-
-    LocalDatabase& db = LocalDatabase::Instance();
-    db.Open(); // 开启默认用户数据库
 
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
     cloud.Start();
@@ -1448,6 +1451,7 @@ void RunGameHost(std::unique_ptr<IGame> game,
     int canvas_h = custom_h > 0 ? custom_h : std::max(20, (term_rows - 1) * 2);
 
     TerminalCanvas canvas(canvas_w, canvas_h);
+    canvas.SetAutoUnicodeRounded(DetectAutoUnicodeRoundedSupport());
     LoadUserPreferences(db, canvas);
 
     std::string last_exported_path;
@@ -1470,14 +1474,16 @@ void RunGameHost(std::unique_ptr<IGame> game,
 
 // Day 7: 极客复古交互式 ASCII 艺术大厅宿主循环
 void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Open();
+
     TerminalDriver& driver = TerminalDriver::Instance();
+    driver.SetConhostAutoFontEnabled(!db.IsOpen() || db.GetConfig("conhost_auto_font", "1") != "0");
     if (!driver.Init()) {
+        db.Close();
         std::cerr << "Failed to initialize terminal VT100 driver!" << std::endl;
         return;
     }
-
-    LocalDatabase& db = LocalDatabase::Instance();
-    db.Open();
 
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
     cloud.Start();
@@ -1489,6 +1495,7 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
     int canvas_h = custom_h > 0 ? custom_h : std::max(20, (term_rows - 1) * 2);
 
     TerminalCanvas canvas(canvas_w, canvas_h);
+    canvas.SetAutoUnicodeRounded(DetectAutoUnicodeRoundedSupport());
     LoadUserPreferences(db, canvas);
     driver.ClearScreen();
     canvas.ForceRedraw();
@@ -1500,8 +1507,6 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
     SettingsOverlay settings;
     ManualOverlay manual;
     BossScreen boss;
-    PaletteTheme boss_saved_palette = canvas.GetPalette();
-    bool boss_saved_scanlines = canvas.IsScanlinesEnabled();
 
     auto last_frame_time = std::chrono::steady_clock::now();
     int frame_counter = 0;
@@ -1545,16 +1550,12 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
             while (key != KeyCode::None) {
                 if (!settings.IsCapturingKey() && !settings.IsEditingText() && kb.Matches(key, ActionId::BossKey)) {
                     if (!boss.IsActive()) {
-                        boss_saved_palette = canvas.GetPalette();
-                        boss_saved_scanlines = canvas.IsScanlinesEnabled();
                         RetroAudio::Instance().SilenceAll();
-                        canvas.SetPalette(PaletteTheme::NES);
-                        canvas.SetScanlines(false);
+                        canvas.SetRawPassthrough(true);
                         boss.Activate();
                     } else {
                         boss.Deactivate();
-                        canvas.SetPalette(boss_saved_palette);
-                        canvas.SetScanlines(boss_saved_scanlines);
+                        canvas.SetRawPassthrough(false);
                     }
                     canvas.ForceRedraw();
                     key = driver.PollKey();
@@ -2195,7 +2196,7 @@ int RunSyncCommand() {
     WeekInfo week = GetCurrentUtc8WeekInfo();
 
     std::cout << "\n===============================================================\n";
-    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C  v1.3.1\n";
+    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C  v1.4.0\n";
     std::cout << "===============================================================\n";
     std::cout << "  Player    : " << db.GetNickname() << " (#" << db.GetPublicId() << ")\n";
     std::cout << "  Sync Code : " << MaskSyncCode(db.GetSyncCode(), true) << "\n";
@@ -2702,30 +2703,42 @@ void RunLobbySelfTest() {
     }
     std::cout << "[PASS] Lobby cartridge launch action dispatch verified (LaunchSnake)" << std::endl;
 
-    // 3. 验证 T 键调色盘 4 主题轮播与本地持久化
+    // 3. 验证 T 键调色盘 7 主题完整轮播、新装默认 Midnight 与本地持久化
     PaletteTheme initial_theme = lobby.GetPalette();
-    lobby.HandleInput(KeyCode::KeyT); // -> Matrix
-    lobby.HandleInput(KeyCode::KeyT); // -> GameBoy
-    if (lobby.GetPalette() != PaletteTheme::GameBoy ||
-        db.GetConfig("palette") != "gameboy") {
-        std::cerr << "[FAIL] Palette cycle or SQLite persistence failed! got="
-                  << PaletteToString(lobby.GetPalette()) << std::endl;
+    if (initial_theme != PaletteTheme::Midnight) {
+        std::cerr << "[FAIL] Fresh Lobby should default to Midnight theme! got="
+                  << PaletteToString(initial_theme) << std::endl;
         std::exit(1);
     }
-    // 验证色彩滤镜算法正确映射
+    const PaletteTheme expected_cycle[kPaletteThemeCount] = {
+        PaletteTheme::Warm,
+        PaletteTheme::Paper,
+        PaletteTheme::NES,
+        PaletteTheme::Matrix,
+        PaletteTheme::GameBoy,
+        PaletteTheme::Amber,
+        PaletteTheme::Midnight
+    };
+    for (int step = 0; step < kPaletteThemeCount; ++step) {
+        lobby.HandleInput(KeyCode::KeyT);
+        if (lobby.GetPalette() != expected_cycle[step] ||
+            db.GetConfig("palette") != PaletteToString(expected_cycle[step])) {
+            std::cerr << "[FAIL] 7-theme cycle mismatch at step " << step
+                      << "! expected=" << PaletteToString(expected_cycle[step])
+                      << ", got=" << PaletteToString(lobby.GetPalette()) << std::endl;
+            std::exit(1);
+        }
+        lobby.Update(0.03f);
+        lobby.Render(canvas);
+    }
+    // 验证 GameBoy 色彩滤镜算法正确映射
     Pixel mapped = ApplyPalette(colors::CyberCyan, PaletteTheme::GameBoy);
     if (mapped != colors::GbLight && mapped != colors::GbLightest &&
         mapped != colors::GbDark && mapped != colors::GbDarkest) {
         std::cerr << "[FAIL] GameBoy palette filter returned out-of-palette pixel!" << std::endl;
         std::exit(1);
     }
-    lobby.HandleInput(KeyCode::KeyT); // -> Amber
-    lobby.HandleInput(KeyCode::KeyT); // -> NES (回到原点)
-    if (lobby.GetPalette() != initial_theme) {
-        std::cerr << "[FAIL] Palette 4-step cycle did not wrap back to NES!" << std::endl;
-        std::exit(1);
-    }
-    std::cout << "[PASS] 4-theme palette hot-swap & SQLite persistence verified (NES->Matrix->GameBoy->Amber->NES)" << std::endl;
+    std::cout << "[PASS] 7-theme palette hot-swap, full render & SQLite persistence verified (Midnight->Warm->Paper->NES->Matrix->GameBoy->Amber->Midnight)" << std::endl;
 
     // 4. 验证 L 键排行榜覆盖层开关与宽/窄视口渲染稳定性
     lobby.HandleInput(KeyCode::KeyL);
@@ -2809,10 +2822,62 @@ int RunConfigCommand(int argc, char* argv[]) {
         cloud.SetApiKey(argv[3]);
         std::cout << "[OK] Cloud API key saved.\n";
     } else if (action == "set-theme" && argc >= 4) {
-        PaletteTheme t = PaletteFromString(argv[3]);
+        std::string raw_t = toLowerAscii(argv[3]);
+        bool known = (raw_t == "midnight" || raw_t == "soft" || raw_t == "dark" || raw_t == "default" ||
+                      raw_t == "warm" || raw_t == "gruvbox" || raw_t == "cozy" ||
+                      raw_t == "paper" || raw_t == "light" || raw_t == "day" ||
+                      raw_t == "nes" || raw_t == "classic" ||
+                      raw_t == "matrix" || raw_t == "green" ||
+                      raw_t == "gameboy" || raw_t == "gb" || raw_t == "dmg" ||
+                      raw_t == "amber" || raw_t == "crt");
+        if (!known) {
+            std::cerr << "[ERROR] Invalid theme: " << argv[3]
+                      << " (use: midnight | warm | paper | nes | matrix | gameboy | amber)\n";
+            db.Close();
+            return 1;
+        }
+        PaletteTheme t = PaletteFromString(raw_t);
         db.SetConfig("palette", PaletteToString(t));
         db.MarkProfileDirty();
-        std::cout << "[OK] Retro color theme saved: " << PaletteDisplayName(t) << "\n";
+        std::cout << "[OK] Retro color theme saved: " << PaletteDisplayName(t) << " (" << PaletteToString(t) << ")\n";
+    } else if (action == "set-border" && argc >= 4) {
+        std::string raw_b = toLowerAscii(argv[3]);
+        bool known_b = (raw_b == "auto" || raw_b == "rounded" || raw_b == "round" || raw_b == "unicode" ||
+                        raw_b == "sharp" || raw_b == "box" || raw_b == "square" ||
+                        raw_b == "ascii" || raw_b == "plain" || raw_b == "compat");
+        if (!known_b) {
+            std::cerr << "[ERROR] Invalid border style: " << argv[3]
+                      << " (use: auto | rounded | sharp | ascii)\n";
+            db.Close();
+            return 1;
+        }
+        BorderStyle bs = BorderStyleFromString(raw_b);
+        auto borderAsciiLabel = [](BorderStyle s) -> const char* {
+            switch (s) {
+                case BorderStyle::Auto:    return "AUTO";
+                case BorderStyle::Rounded: return "ROUNDED (Unicode)";
+                case BorderStyle::Sharp:   return "SHARP (Unicode)";
+                case BorderStyle::Ascii:   return "ASCII (+-+)";
+            }
+            return "AUTO";
+        };
+        // 设备本机偏好：仅写 local_inventory，不调用 MarkProfileDirty()
+        db.SetConfig("ui_border_style", BorderStyleToString(bs));
+        std::cout << "[OK] Local terminal border style saved: " << borderAsciiLabel(bs)
+                  << " (" << BorderStyleToString(bs) << ")\n";
+    } else if (action == "set-conhost-font" && argc >= 4) {
+        std::string raw_c = toLowerAscii(argv[3]);
+        if (raw_c == "1" || raw_c == "on" || raw_c == "true") {
+            db.SetConfig("conhost_auto_font", "1");
+            std::cout << "[OK] Legacy conhost auto-font optimization enabled (local-only).\n";
+        } else if (raw_c == "0" || raw_c == "off" || raw_c == "false") {
+            db.SetConfig("conhost_auto_font", "0");
+            std::cout << "[OK] Legacy conhost auto-font optimization disabled (local-only).\n";
+        } else {
+            std::cerr << "[ERROR] Invalid value: " << argv[3] << " (use: on | off | 1 | 0)\n";
+            db.Close();
+            return 1;
+        }
     } else if (action == "set-lang" && argc >= 4) {
         LangPreference lp = I18n::PreferenceFromString(argv[3]);
         I18n::Instance().SetPreference(lp, true);
@@ -2879,7 +2944,9 @@ int RunConfigCommand(int argc, char* argv[]) {
         std::string ep = cloud.GetEndpoint();
         std::string key = cloud.GetApiKey();
         WeekInfo week = GetCurrentUtc8WeekInfo();
-        PaletteTheme theme = PaletteFromString(db.GetConfig("palette", "nes"));
+        PaletteTheme theme = PaletteFromString(db.GetConfig("palette", "midnight"));
+        BorderStyle border_pref = BorderStyleFromString(db.GetConfig("ui_border_style", "auto"));
+        std::string host_label = TerminalHostDisplayName(DetectTerminalHost());
         GameplayConfig::Instance().LoadFromDatabase();
         const GameplayConfig& gc = GameplayConfig::Instance();
         GameSpeedConfig ds = gc.GetSpeedConfig("dino");
@@ -2890,7 +2957,7 @@ int RunConfigCommand(int argc, char* argv[]) {
         SnakeSpeedParams sp = GameplayConfig::GetSnakeSpeedParams(ss.tier);
         TetrisSpeedParams tp = GameplayConfig::GetTetrisSpeedParams(ts.tier);
         std::cout << "\n=======================================================\n";
-        std::cout << "   R E T R O   A R C A D E   //   C O N F I G  v1.3.1\n";
+        std::cout << "   R E T R O   A R C A D E   //   C O N F I G  v1.4.0\n";
         std::cout << "=======================================================\n";
         std::cout << "  DB Path        : " << db.GetDbPath() << "\n";
         std::cout << "  Device ID      : " << db.GetDeviceId() << "\n";
@@ -2900,6 +2967,17 @@ int RunConfigCommand(int argc, char* argv[]) {
         std::cout << "  Active Week    : " << week.week_id << " (Reset in " << FormatWeekCountdown(week.seconds_until_reset, false) << ")\n";
         std::cout << "  Language       : " << I18n::Instance().GetPreferenceAsciiName() << "\n";
         std::cout << "  Color Theme    : " << PaletteDisplayName(theme) << " (" << PaletteToString(theme) << ")\n";
+        auto borderAsciiLabel = [](BorderStyle s) -> const char* {
+            switch (s) {
+                case BorderStyle::Auto:    return "AUTO";
+                case BorderStyle::Rounded: return "ROUNDED (Unicode)";
+                case BorderStyle::Sharp:   return "SHARP (Unicode)";
+                case BorderStyle::Ascii:   return "ASCII (+-+)";
+            }
+            return "AUTO";
+        };
+        std::cout << "  Border Style   : " << borderAsciiLabel(border_pref) << " (" << BorderStyleToString(border_pref) << ", local)\n";
+        std::cout << "  Terminal Host  : " << host_label << "\n";
         std::cout << "  Free PB Ghost  : " << (db.IsFreeModeGhostEnabled() ? "ON" : "OFF") << "\n";
         std::cout << "  Ghost Dir      : " << db.GetGhostExportDirectory() << "\n";
         std::cout << "  -----------------------------------------------------\n";
@@ -2941,7 +3019,9 @@ int RunConfigCommand(int argc, char* argv[]) {
            << "  retro config set-url <https://your-worker.workers.dev>\n"
            << "  retro config clear-url\n"
            << "  retro config set-name <nickname>\n"
-           << "  retro config set-theme <nes|matrix|gameboy|amber>\n"
+           << "  retro config set-theme <midnight|warm|paper|nes|matrix|gameboy|amber>\n"
+           << "  retro config set-border <auto|rounded|sharp|ascii>\n"
+           << "  retro config set-conhost-font <on|off>\n"
            << "  retro config set-lang <auto|zh|en>\n"
            << "  retro config set-key <api-key>\n";
     }
@@ -4385,10 +4465,519 @@ void RunLeaderboardCenterAndSettingsAccountSelfTest() {
     std::cout << "[PASS] LeaderboardCenter 6 tabs, Weekly/AllTime, M/S/F/0 filters & EN/ZH 120x80/80x44/60x26 Matrix verified" << std::endl;
 }
 
+// CLI: retro font [check | setup-wt [--dry-run] | guide [wt|vscode|macos|linux|conhost]]
+int RunFontCommand(int argc, char* argv[]) {
+    std::string sub = (argc >= 3) ? ToLowerAsciiTrimmed(argv[2]) : "check";
+    if (sub == "check") {
+        std::string border = "auto";
+        LocalDatabase& db = LocalDatabase::Instance();
+        if (db.Open()) {
+            border = db.GetConfig("ui_border_style", "auto");
+            db.Close();
+        }
+        return RunFontCheckCli(border);
+    }
+    if (sub == "setup-wt") {
+        bool dry_run = false;
+        for (int i = 3; i < argc; ++i) {
+            std::string a = ToLowerAsciiTrimmed(argv[i]);
+            if (a == "--dry-run" || a == "-n") {
+                dry_run = true;
+            } else {
+                std::cerr << "[ERROR] Unknown option for 'retro font setup-wt': " << argv[i] << "\n";
+                return 1;
+            }
+        }
+        return RunFontSetupWtCli(dry_run, "");
+    }
+    if (sub == "guide") {
+        std::string target = (argc >= 4) ? argv[3] : "";
+        return RunFontGuideCli(target);
+    }
+    if (sub == "help" || sub == "--help" || sub == "-h") {
+        std::cout << "Usage:\n"
+                  << "  retro font [check]                      Inspect terminal host, fonts & alignment\n"
+                  << "  retro font setup-wt [--dry-run]         Back up & add dedicated \"Retro Arcade\" WT profile\n"
+                  << "  retro font guide [wt|vscode|macos|linux|conhost]  Print copy-paste font & lineHeight=1.0 config\n";
+        return 0;
+    }
+    std::cerr << "[ERROR] Unknown 'retro font' subcommand: " << sub << "\n"
+              << "Use: retro font [check | setup-wt [--dry-run] | guide [target]]\n";
+    return 1;
+}
+
+// v1.4.0 自测套件 1: SGR 排版无泄露、7 主题 WCAG 对比度、默认迁移、BossScreen 透传与 UiKit 多视口渲染
+void RunTypographyAndThemeSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.4.0] Running Typography SGR, 7-Theme WCAG & UiKit Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    // 1. SGR 样式位、Bold 优先于 Dim、从样式文本切回 ▀ 半字符像素必发 \033[0m（零样式泄露）
+    {
+        TerminalCanvas c(30, 12);
+        c.Clear(Pixel{17, 21, 33});
+        c.DrawTextRow(1, 0, "B", colors::White, Pixel{17, 21, 33}, false, StyleBold);
+        c.DrawTextRow(3, 0, "D", colors::LightGray, Pixel{17, 21, 33}, false, StyleDim);
+        c.DrawTextRow(5, 0, "BU", colors::CoinGold, Pixel{17, 21, 33}, false,
+                      static_cast<uint8_t>(StyleBold | StyleDim | StyleUnderline));
+        c.SetPixel(7, 0, colors::CyberCyan);
+        c.SetPixel(7, 1, colors::RetroGreen);
+
+        if (c.GetTextGlyph(1, 0).style != StyleBold ||
+            c.GetTextGlyph(3, 0).style != StyleDim ||
+            c.GetTextGlyph(5, 0).style != static_cast<uint8_t>(StyleBold | StyleUnderline)) {
+            std::cerr << "[FAIL] TextGlyph SGR normalization failed!" << std::endl;
+            std::exit(1);
+        }
+
+        std::string ansi = c.RenderToAnsiStringForTest(true);
+        size_t pos_bold = ansi.find("\033[1m");
+        size_t pos_dim = ansi.find("\033[2m");
+        size_t pos_bu = ansi.find("\033[1;4m");
+        if (pos_bold == std::string::npos || pos_dim == std::string::npos || pos_bu == std::string::npos) {
+            std::cerr << "[FAIL] Expected SGR sequences (\\033[1m / \\033[2m / \\033[1;4m) missing!" << std::endl;
+            std::exit(1);
+        }
+        size_t pos_bu_text = ansi.find('U', pos_bu);
+        size_t pos_halfblock = (pos_bu_text != std::string::npos) ? ansi.find("\xE2\x96\x80", pos_bu_text) : std::string::npos;
+        size_t pos_reset = (pos_bu_text != std::string::npos) ? ansi.find("\033[0m", pos_bu_text) : std::string::npos;
+        if (pos_bu_text == std::string::npos || pos_halfblock == std::string::npos ||
+            pos_reset == std::string::npos || pos_reset > pos_halfblock) {
+            std::cerr << "[FAIL] SGR reset (\\033[0m) missing before half-block pixel transition (style bleed)!" << std::endl;
+            std::exit(1);
+        }
+
+        // 部分样式关闭（StyleBold|StyleUnderline -> StyleBold）也必须先发 \033[0m 再重设 \033[1m
+        TerminalCanvas c2(20, 4);
+        c2.Clear(Pixel{17, 21, 33});
+        c2.DrawTextRow(1, 0, "A", colors::CoinGold, Pixel{17, 21, 33}, false,
+                       static_cast<uint8_t>(StyleBold | StyleUnderline));
+        c2.DrawTextRow(2, 0, "B", colors::CoinGold, Pixel{17, 21, 33}, false, StyleBold);
+        std::string ansi2 = c2.RenderToAnsiStringForTest(true);
+        size_t pos_a = ansi2.find('A');
+        size_t pos_b = (pos_a != std::string::npos) ? ansi2.find('B', pos_a) : std::string::npos;
+        size_t pos_rst_ab = (pos_a != std::string::npos) ? ansi2.find("\033[0m", pos_a) : std::string::npos;
+        size_t pos_rebold = (pos_rst_ab != std::string::npos) ? ansi2.find("\033[1m", pos_rst_ab) : std::string::npos;
+        if (pos_a == std::string::npos || pos_b == std::string::npos ||
+            pos_rst_ab == std::string::npos || pos_rst_ab > pos_b ||
+            pos_rebold == std::string::npos || pos_rebold > pos_b) {
+            std::cerr << "[FAIL] Partial SGR style turn-off (Bold+Underline -> Bold) did not emit \\033[0m + \\033[1m!" << std::endl;
+            std::exit(1);
+        }
+
+        // BossScreen 原始 RGB 透传校验
+        c.SetPalette(PaletteTheme::GameBoy);
+        c.SetScanlines(true);
+        c.SetRawPassthrough(true);
+        c.Clear(Pixel{12, 12, 12});
+        c.DrawTextRow(1, 0, "$ cmake", Pixel{110, 210, 130}, Pixel{12, 12, 12}, false);
+        std::string boss_ansi = c.RenderToAnsiStringForTest(true);
+        if (boss_ansi.find("38;2;110;210;130m") == std::string::npos ||
+            boss_ansi.find("48;2;12;12;12m") == std::string::npos) {
+            std::cerr << "[FAIL] SetRawPassthrough(true) did not bypass GameBoy/scanline filter for BossScreen!" << std::endl;
+            std::exit(1);
+        }
+        c.SetRawPassthrough(false);
+    }
+    std::cout << "[PASS] SGR Bold/Dim/Underline emission, zero-bleed \\033[0m reset & BossScreen raw passthrough verified" << std::endl;
+
+    // 2. 7 套主题枚举往返、别名解析、7 步循环、新库默认 Midnight、老库偏好保留与本地配置不上云
+    {
+        if (PaletteFromString("midnight") != PaletteTheme::Midnight ||
+            PaletteFromString("soft") != PaletteTheme::Midnight ||
+            PaletteFromString("gruvbox") != PaletteTheme::Warm ||
+            PaletteFromString("light") != PaletteTheme::Paper ||
+            PaletteFromString("classic") != PaletteTheme::NES ||
+            PaletteFromString("green") != PaletteTheme::Matrix ||
+            PaletteFromString("dmg") != PaletteTheme::GameBoy ||
+            PaletteFromString("crt") != PaletteTheme::Amber ||
+            PaletteFromString("unknown_xyz") != PaletteTheme::Midnight) {
+            std::cerr << "[FAIL] PaletteFromString 7-theme alias/fallback mismatch!" << std::endl;
+            std::exit(1);
+        }
+        PaletteTheme p = PaletteTheme::Midnight;
+        for (int i = 0; i < kPaletteThemeCount; ++i) {
+            if (PaletteFromString(PaletteToString(p)) != p) {
+                std::cerr << "[FAIL] Palette round-trip failed for idx=" << i << std::endl;
+                std::exit(1);
+            }
+            if (PrevPalette(NextPalette(p)) != p) {
+                std::cerr << "[FAIL] PrevPalette(NextPalette) mismatch for idx=" << i << std::endl;
+                std::exit(1);
+            }
+            p = NextPalette(p);
+        }
+        if (p != PaletteTheme::Midnight) {
+            std::cerr << "[FAIL] 7-step NextPalette did not wrap back to Midnight!" << std::endl;
+            std::exit(1);
+        }
+
+        const std::string db_file = "test_v140_theme.db";
+        CleanupSqliteTestFiles(db_file);
+        LocalDatabase& db = LocalDatabase::Instance();
+        db.Close();
+        if (!db.Open(db_file)) {
+            std::cerr << "[FAIL] Failed to open " << db_file << std::endl;
+            std::exit(1);
+        }
+        if (PaletteFromString(db.GetConfig("palette", "midnight")) != PaletteTheme::Midnight) {
+            std::cerr << "[FAIL] Fresh DB did not default palette to Midnight!" << std::endl;
+            std::exit(1);
+        }
+        db.SetConfig("palette", "nes");
+        db.SetConfig("ui_border_style", "ascii");
+        db.SetConfig("conhost_auto_font", "0");
+        if (PaletteFromString(db.GetConfig("palette", "midnight")) != PaletteTheme::NES) {
+            std::cerr << "[FAIL] Explicit saved legacy 'nes' palette was overwritten!" << std::endl;
+            std::exit(1);
+        }
+        ProfileSnapshot snap = db.ExportProfileSnapshot();
+        if (snap.profile_json.find("ui_border_style") != std::string::npos ||
+            snap.profile_json.find("conhost_auto_font") != std::string::npos) {
+            std::cerr << "[FAIL] Device-local terminal keys leaked into cloud profile_json: "
+                      << snap.profile_json << std::endl;
+            std::exit(1);
+        }
+        db.Close();
+        CleanupSqliteTestFiles(db_file);
+    }
+    std::cout << "[PASS] 7-theme round-trip, default=Midnight migration, legacy preservation & local-only isolation verified" << std::endl;
+
+    // 3. 全部 7 套主题 WCAG 2.1 对比度自动化门禁（含单色滤镜映射后实测对比度）
+    for (int i = 0; i < kPaletteThemeCount; ++i) {
+        PaletteTheme pt = static_cast<PaletteTheme>(i);
+        const UiTheme& t = GetUiTheme(pt);
+        Pixel eff_primary = EffectiveThemePixel(t.text_primary, pt);
+        Pixel eff_secondary = EffectiveThemePixel(t.text_secondary, pt);
+        Pixel eff_panel = EffectiveThemePixel(t.bg_panel, pt);
+        Pixel eff_selected = EffectiveThemePixel(t.bg_selected, pt);
+
+        double cr_pri_panel = ContrastRatio(eff_primary, eff_panel);
+        double cr_pri_sel = ContrastRatio(eff_primary, eff_selected);
+        double cr_sec_panel = ContrastRatio(eff_secondary, eff_panel);
+
+        if (cr_pri_panel < 4.5 || cr_pri_sel < 4.5 || cr_sec_panel < 3.0) {
+            std::cerr << "[FAIL] WCAG contrast check failed for theme " << PaletteToString(pt)
+                      << "! pri/panel=" << cr_pri_panel
+                      << ", pri/sel=" << cr_pri_sel
+                      << ", sec/panel=" << cr_sec_panel << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] All 7 UiTheme presets passed WCAG contrast gate (primary>=4.5:1, secondary>=3.0:1 post-filter)" << std::endl;
+
+    // 4. BorderStyle 解析 + UiKit 多视口 (120x80 / 80x44 / 50x24) 渲染回归
+    {
+        TerminalCanvas vc(120, 80);
+        vc.SetBorderStyle(BorderStyle::Auto);
+        vc.SetAutoUnicodeRounded(true);
+        if (vc.GetResolvedBorderStyle() != BorderStyle::Rounded) {
+            std::cerr << "[FAIL] BorderStyle::Auto should resolve to Rounded when unicode supported!" << std::endl;
+            std::exit(1);
+        }
+        vc.SetAutoUnicodeRounded(false);
+        if (vc.GetResolvedBorderStyle() != BorderStyle::Ascii) {
+            std::cerr << "[FAIL] BorderStyle::Auto should resolve to Ascii when unicode unsupported!" << std::endl;
+            std::exit(1);
+        }
+        if (BorderStyleFromString(BorderStyleToString(BorderStyle::Sharp)) != BorderStyle::Sharp ||
+            NextBorderStyle(BorderStyle::Ascii) != BorderStyle::Auto) {
+            std::cerr << "[FAIL] BorderStyle round-trip or cycle failed!" << std::endl;
+            std::exit(1);
+        }
+
+        const int viewports[3][2] = {{120, 80}, {80, 44}, {50, 24}};
+        const BorderStyle styles[3] = {BorderStyle::Rounded, BorderStyle::Sharp, BorderStyle::Ascii};
+        for (const auto& vp : viewports) {
+            for (BorderStyle bs : styles) {
+                TerminalCanvas cv(vp[0], vp[1]);
+                cv.SetPalette(PaletteTheme::Paper);
+                cv.SetBorderStyle(bs);
+                const UiTheme& th = GetUiTheme(cv.GetPalette());
+                ui::DrawCard(cv, 1, 1, vp[0] - 2, cv.GetTerminalRows() - 2,
+                             th.bg_panel, th.border_focus, "卡片测试 Card", th.text_primary, th.bg_panel, false);
+                ui::DrawBannerArt(cv, 2, 2, vp[0] - 4, th, th.bg_panel);
+                ui::DrawDivider(cv, 1, 7, vp[0] - 2, th.border_subtle, th.bg_panel, true);
+                ui::DrawSectionHeader(cv, 3, 8, vp[0] - 6, "分组标题 Section", th.accent_primary, th.border_subtle, th.bg_panel);
+                ui::DrawProgressBar(cv, 3, 9, 12, 0.65f, th.accent_gold, th.border_subtle, th.bg_panel);
+                ui::DrawScrollBar(cv, vp[0] - 3, 3, std::max(3, cv.GetTerminalRows() - 6), 4, 24, th, th.bg_panel);
+                ui::DrawKeyHintBar(cv, 2, cv.GetTerminalRows() - 3, vp[0] - 4,
+                                   {{"ENTER", "开玩"}, {"B", "框线"}, {"ESC", "退出"}}, th, th.bg_panel, true);
+                std::string rendered = cv.RenderToAnsiStringForTest(true);
+                if (rendered.empty()) {
+                    std::cerr << "[FAIL] UiKit rendered empty frame on " << vp[0] << "x" << vp[1] << std::endl;
+                    std::exit(1);
+                }
+            }
+        }
+    }
+    std::cout << "[PASS] BorderStyle auto/manual resolution & UiKit multi-viewport (120x80/80x44/50x24) render verified" << std::endl;
+}
+
+// v1.4.0 自测套件 2: 跨终端宿主识别、JSONC WT Profile 补丁器（备份/幂等/dry-run/不改 defaultProfile）与 FontCheckOverlay
+void RunTerminalFontAdapterSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.4.0] Running Terminal Font Adapter, WT JSONC Patcher & FontCheckOverlay Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    // 1. 全量终端宿主识别校验（含 VSCode 继承 WT_SESSION 优先判别）
+    {
+        TerminalEnvSnapshot e;
+        e.is_windows = true;
+        if (DetectTerminalHost(e) != TerminalHost::WindowsConhost) {
+            std::cerr << "[FAIL] Expected WindowsConhost!" << std::endl;
+            std::exit(1);
+        }
+        e.wt_session = "1234-5678";
+        if (DetectTerminalHost(e) != TerminalHost::WindowsTerminal) {
+            std::cerr << "[FAIL] Expected WindowsTerminal!" << std::endl;
+            std::exit(1);
+        }
+        e.term_program = "vscode";
+        if (DetectTerminalHost(e) != TerminalHost::VSCode) {
+            std::cerr << "[FAIL] Expected VSCode to take priority over inherited WT_SESSION!" << std::endl;
+            std::exit(1);
+        }
+
+        TerminalEnvSnapshot m;
+        m.term_program = "iTerm.app";
+        if (DetectTerminalHost(m) != TerminalHost::ITerm2) std::exit(1);
+        m.term_program = "Apple_Terminal";
+        if (DetectTerminalHost(m) != TerminalHost::AppleTerminal) std::exit(1);
+
+        TerminalEnvSnapshot l;
+        l.kitty_window_id = "1";
+        if (DetectTerminalHost(l) != TerminalHost::Kitty) std::exit(1);
+        l = TerminalEnvSnapshot{};
+        l.alacritty_window_id = "42";
+        if (DetectTerminalHost(l) != TerminalHost::Alacritty) std::exit(1);
+        l = TerminalEnvSnapshot{};
+        l.wezterm_executable = "/usr/bin/wezterm";
+        if (DetectTerminalHost(l) != TerminalHost::WezTerm) std::exit(1);
+        l = TerminalEnvSnapshot{};
+        l.ghostty_resources = "/usr/share/ghostty";
+        if (DetectTerminalHost(l) != TerminalHost::Ghostty) std::exit(1);
+        l = TerminalEnvSnapshot{};
+        l.konsole_version = "240200";
+        if (DetectTerminalHost(l) != TerminalHost::Konsole) std::exit(1);
+        l = TerminalEnvSnapshot{};
+        l.vte_version = "7400";
+        if (DetectTerminalHost(l) != TerminalHost::GnomeTerminal) std::exit(1);
+
+        if (!IsSuboptimalConhostFont("Terminal", 16) ||
+            !IsSuboptimalConhostFont("NSimSun", 18) ||
+            !IsSuboptimalConhostFont("Consolas", 12) ||
+            IsSuboptimalConhostFont("Cascadia Mono", 18)) {
+            std::cerr << "[FAIL] IsSuboptimalConhostFont heuristic mismatch!" << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] All 11 TerminalHost detectors & conhost font quality heuristics verified" << std::endl;
+
+    // 2. Windows Terminal settings.json JSONC 补丁器：标准 JSON、带注释/尾逗号 JSONC、幂等更新与绝不改 defaultProfile
+    {
+        const std::string jsonc_fixture =
+            "{\n"
+            "    // User comment must stay intact\n"
+            "    \"defaultProfile\": \"{61c54bbd-c2c6-5271-96e7-009a87ff44bf}\",\n"
+            "    \"profiles\": {\n"
+            "        /* Block comment with { [ ] } inside */\n"
+            "        \"defaults\": {\n"
+            "            \"font\": { \"face\": \"Consolas\" }\n"
+            "        },\n"
+            "        \"list\": [\n"
+            "            {\n"
+            "                \"guid\": \"{61c54bbd-c2c6-5271-96e7-009a87ff44bf}\",\n"
+            "                \"name\": \"Windows PowerShell\"\n"
+            "            },\n"
+            "        ]\n"
+            "    }\n"
+            "}\n";
+
+        WtPatchResult r1 = PatchWindowsTerminalSettingsJson(jsonc_fixture, "D:\\Games\\retro.exe", "Sarasa Term SC");
+        if (!r1.ok || r1.updated_existing ||
+            r1.patched_content.find(kRetroWtProfileGuid) == std::string::npos ||
+            r1.patched_content.find("\"lineHeight\": 1.0") == std::string::npos ||
+            r1.patched_content.find("\"face\": \"Sarasa Term SC\"") == std::string::npos ||
+            r1.patched_content.find("// User comment must stay intact") == std::string::npos ||
+            r1.patched_content.find("\"defaultProfile\": \"{61c54bbd-c2c6-5271-96e7-009a87ff44bf}\"") == std::string::npos) {
+            std::cerr << "[FAIL] JSONC WT settings first patch failed! err=" << r1.error << std::endl;
+            std::exit(1);
+        }
+
+        WtPatchResult r2 = PatchWindowsTerminalSettingsJson(r1.patched_content, "D:\\Games\\retro.exe", "Cascadia Mono");
+        size_t first_guid = r2.patched_content.find(kRetroWtProfileGuid);
+        size_t second_guid = (first_guid != std::string::npos)
+            ? r2.patched_content.find(kRetroWtProfileGuid, first_guid + 1)
+            : std::string::npos;
+        if (!r2.ok || !r2.updated_existing ||
+            first_guid == std::string::npos || second_guid != std::string::npos ||
+            r2.patched_content.find("\"face\": \"Cascadia Mono\"") == std::string::npos ||
+            r2.patched_content.find("\"defaultProfile\": \"{61c54bbd-c2c6-5271-96e7-009a87ff44bf}\"") == std::string::npos) {
+            std::cerr << "[FAIL] JSONC WT settings idempotent update failed! err=" << r2.error << std::endl;
+            std::exit(1);
+        }
+
+        const std::string std_fixture =
+            "{\n"
+            "  \"defaultProfile\": \"{orig-default}\",\n"
+            "  \"profiles\": {\n"
+            "    \"list\": [\n"
+            "      { \"guid\": \"{orig-default}\", \"name\": \"PowerShell\" }\n"
+            "    ]\n"
+            "  }\n"
+            "}\n";
+        const std::string tmp_settings = "test_v140_wt_settings.json";
+        std::remove(tmp_settings.c_str());
+        {
+            std::ofstream ofs(tmp_settings, std::ios::binary | std::ios::trunc);
+            ofs << std_fixture;
+        }
+        WtPatchResult dry = ApplyWindowsTerminalProfile(tmp_settings, true, "C:\\retro.exe", "Cascadia Mono");
+        std::string after_dry;
+        {
+            std::ifstream ifs(tmp_settings, std::ios::binary);
+            std::ostringstream oss;
+            oss << ifs.rdbuf();
+            after_dry = oss.str();
+        }
+        if (!dry.ok || !dry.dry_run || !dry.backup_path.empty() || after_dry != std_fixture) {
+            std::cerr << "[FAIL] ApplyWindowsTerminalProfile --dry-run unexpectedly modified disk! err=" << dry.error << std::endl;
+            std::remove(tmp_settings.c_str());
+            std::exit(1);
+        }
+
+        WtPatchResult applied = ApplyWindowsTerminalProfile(tmp_settings, false, "C:\\retro.exe", "Cascadia Mono");
+        std::string bak_content, new_content;
+        if (applied.ok && !applied.backup_path.empty()) {
+            std::ifstream bifs(applied.backup_path, std::ios::binary);
+            std::ostringstream boss;
+            boss << bifs.rdbuf();
+            bak_content = boss.str();
+
+            std::ifstream nifs(tmp_settings, std::ios::binary);
+            std::ostringstream noss;
+            noss << nifs.rdbuf();
+            new_content = noss.str();
+        }
+        std::remove(tmp_settings.c_str());
+        if (!applied.backup_path.empty()) std::remove(applied.backup_path.c_str());
+
+        if (!applied.ok || applied.backup_path.find(".retro-bak-") == std::string::npos ||
+            bak_content != std_fixture ||
+            new_content.find(kRetroWtProfileGuid) == std::string::npos ||
+            new_content.find("\"defaultProfile\": \"{orig-default}\"") == std::string::npos ||
+            !ValidateBalancedJsonc(new_content)) {
+            std::cerr << "[FAIL] ApplyWindowsTerminalProfile backup/write validation failed! err=" << applied.error << std::endl;
+            std::exit(1);
+        }
+
+        // 额外 JSONC 边界夹具：UTF-8 BOM、空 list、旧版 profiles 数组、无 list 的 profiles 对象、字符串内嵌引号/花括号/注释
+        const std::string bom_empty_fixture =
+            "\xEF\xBB\xBF{\n"
+            "  \"defaultProfile\": \"{bom-def}\",\n"
+            "  \"profiles\": { \"list\": [] }\n"
+            "}\n";
+        WtPatchResult rb = PatchWindowsTerminalSettingsJson(bom_empty_fixture, "C:\\retro.exe", "Maple Mono CN");
+        if (!rb.ok || rb.patched_content.find(kRetroWtProfileGuid) == std::string::npos ||
+            rb.patched_content.find("\"defaultProfile\": \"{bom-def}\"") == std::string::npos) {
+            std::cerr << "[FAIL] WT JSONC BOM + empty list fixture failed! err=" << rb.error << std::endl;
+            std::exit(1);
+        }
+
+        const std::string legacy_arr_fixture =
+            "{\n"
+            "  \"defaultProfile\": \"{leg-def}\",\n"
+            "  \"profiles\": [\n"
+            "    { \"guid\": \"{leg-def}\", \"name\": \"Edge { // /* \\\" } Name\" }\n"
+            "  ]\n"
+            "}\n";
+        WtPatchResult rl = PatchWindowsTerminalSettingsJson(legacy_arr_fixture, "C:\\retro.exe", "Cascadia Mono");
+        if (!rl.ok || rl.patched_content.find(kRetroWtProfileGuid) == std::string::npos ||
+            rl.patched_content.find("Edge { // /* \\\" } Name") == std::string::npos) {
+            std::cerr << "[FAIL] WT JSONC legacy array + quoted braces fixture failed! err=" << rl.error << std::endl;
+            std::exit(1);
+        }
+
+        const std::string no_list_fixture =
+            "{\n"
+            "  \"defaultProfile\": \"{nolist-def}\",\n"
+            "  \"profiles\": {\n"
+            "    \"defaults\": { \"font\": { \"face\": \"Consolas\" } }\n"
+            "  }\n"
+            "}\n";
+        WtPatchResult rnl = PatchWindowsTerminalSettingsJson(no_list_fixture, "C:\\retro.exe", "JetBrains Mono");
+        if (!rnl.ok || rnl.patched_content.find("\"list\"") == std::string::npos ||
+            rnl.patched_content.find(kRetroWtProfileGuid) == std::string::npos) {
+            std::cerr << "[FAIL] WT JSONC missing list under profiles fixture failed! err=" << rnl.error << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] WT JSONC patcher (comments, trailing commas, BOM, legacy array, idempotency, dry-run & backup) verified" << std::endl;
+
+    // 3. SettingsOverlay 分组行 (RowBorderStyle + RowFontCheck) 与 FontCheckOverlay 实时 [B] 切框线 + 多视口渲染
+    {
+        const std::string db_file = "test_v140_font_overlay.db";
+        CleanupSqliteTestFiles(db_file);
+        LocalDatabase& db = LocalDatabase::Instance();
+        db.Close();
+        if (!db.Open(db_file)) {
+            std::cerr << "[FAIL] Failed to open " << db_file << std::endl;
+            std::exit(1);
+        }
+        CloudSyncWorker::Instance().SetEndpoint("offline");
+
+        TerminalCanvas canvas(120, 80);
+        SettingsOverlay settings;
+        settings.Open();
+
+        settings.SelectRow(SettingsOverlay::RowBorderStyle);
+        settings.HandleInput(KeyCode::Right, canvas);
+        if (canvas.GetBorderStyle() != BorderStyle::Rounded || db.GetConfig("ui_border_style") != "rounded") {
+            std::cerr << "[FAIL] SettingsOverlay RowBorderStyle did not switch/persist locally!" << std::endl;
+            std::exit(1);
+        }
+        settings.Close();
+        if (settings.ConsumeProfilePushedOnClose()) {
+            std::cerr << "[FAIL] Local-only ui_border_style change should NOT trigger cloud profile push!" << std::endl;
+            std::exit(1);
+        }
+
+        settings.Open();
+        settings.SelectRow(SettingsOverlay::RowFontCheck);
+        settings.HandleInput(KeyCode::Enter, canvas);
+        if (!settings.IsFontCheckOpen()) {
+            std::cerr << "[FAIL] RowFontCheck Enter did not open FontCheckOverlay!" << std::endl;
+            std::exit(1);
+        }
+        BorderStyle before_b = canvas.GetBorderStyle();
+        settings.HandleInput(KeyCode::KeyB, canvas);
+        if (canvas.GetBorderStyle() != NextBorderStyle(before_b)) {
+            std::cerr << "[FAIL] [B] inside FontCheckOverlay did not live-cycle BorderStyle!" << std::endl;
+            std::exit(1);
+        }
+        const int sizes[3][2] = {{120, 80}, {80, 44}, {54, 24}};
+        for (const auto& sz : sizes) {
+            TerminalCanvas vc(sz[0], sz[1]);
+            vc.SetBorderStyle(canvas.GetBorderStyle());
+            settings.Render(vc);
+        }
+        settings.HandleInput(KeyCode::Escape, canvas);
+        if (settings.IsFontCheckOpen() || !settings.IsOpen()) {
+            std::cerr << "[FAIL] Escape inside FontCheckOverlay should close overlay and keep Settings open!" << std::endl;
+            std::exit(1);
+        }
+        settings.Close();
+        db.Close();
+        CleanupSqliteTestFiles(db_file);
+    }
+    std::cout << "[PASS] SettingsOverlay grouped rows, local-only border toggle & FontCheckOverlay multi-viewport verified" << std::endl;
+}
+
 // CLI 帮助手册
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.3.1\n";
+    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.4.0\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Interactive Lobby & Direct Game Dispatch:\n";
     std::cout << "    retro                 Launch Interactive ASCII Art Lobby\n";
@@ -4397,6 +4986,12 @@ void ShowRetroGuide() {
     std::cout << "    retro tetris          Launch Classic Retro Tetris\n";
     std::cout << "    retro mario           Launch Retro Pixel Mario Platformer\n";
     std::cout << "    retro demo            Launch Day 1 Bouncy Ball Engine Demo\n\n";
+    std::cout << "  Terminal Font, Line-Height & Appearance Tools (v1.4.0):\n";
+    std::cout << "    retro font [check]    Inspect terminal host, fonts, CJK 2:1 & half-block seams\n";
+    std::cout << "    retro font setup-wt [--dry-run]  Back up & add dedicated \"Retro Arcade\" WT profile\n";
+    std::cout << "    retro font guide [wt|vscode|macos|linux|conhost]  Print font & lineHeight=1.0 config\n";
+    std::cout << "    retro config set-theme <midnight|warm|paper|nes|matrix|gameboy|amber>\n";
+    std::cout << "    retro config set-border <auto|rounded|sharp|ascii>  (Local terminal frame style)\n\n";
     std::cout << "  Cloud Archive, Weekly Leaderboards & Personal Data Center (v1.3.0):\n";
     std::cout << "    retro rank [overall|dino|snake|tetris|mario] [--scope weekly|alltime]\n";
     std::cout << "               [--map small|medium|large] [--speed <tier>] [--accel <alpha>]\n";
@@ -4404,7 +4999,7 @@ void ShowRetroGuide() {
     std::cout << "    retro account show [--reveal]      Inspect profile & masked Sync Code\n";
     std::cout << "    retro account link <RETRO-XXXX-XXXX>  Recover & merge cloud archive\n";
     std::cout << "    retro sync            Bidirectional sync (pull+merge & push records)\n";
-    std::cout << "    retro config          Configure cloud URL, nickname, theme & tuning\n";
+    std::cout << "    retro config          Configure cloud URL, nickname, theme, border & tuning\n";
     std::cout << "    retro help            Display this command reference\n\n";
     std::cout << "  Per-Game Speed Tiers, Accel Alpha & Dino Map Size (v1.2.0):\n";
     std::cout << "    retro <dino|snake|tetris> --speed <low|medium|high|extra_high>\n";
@@ -4415,23 +5010,23 @@ void ShowRetroGuide() {
     std::cout << "    retro <game> --ghost <file.rghost>   Auto-match ghost's seed & race\n";
     std::cout << "    retro ghost info <file.rghost>       Inspect .rghost metadata & CRC32\n\n";
     std::cout << "  Automated Verification:\n";
-    std::cout << "    retro --test-all      Run full offline automated suite (v1.3.0 + All)\n";
+    std::cout << "    retro --test-all      Run full offline automated suite (v1.4.0 + All)\n";
     std::cout << "    retro --test-cloud [url]  Run cloud sync & E2E mock HTTP tests\n";
     std::cout << "    retro --test-games    Run headless automated tests for all 4 games\n";
-    std::cout << "    retro --test-lobby    Run ASCII lobby & 4-theme palette tests\n";
+    std::cout << "    retro --test-lobby    Run ASCII lobby & 7-theme palette tests\n";
     std::cout << "    retro --test-db       Run SQLite3 automated integration tests\n";
     std::cout << "    retro --test-render   Run 60 FPS delta rendering benchmark\n\n";
     std::cout << "  Global & Lobby Hotkeys (Customizable via [O]):\n";
     std::cout << "    [L]       Lobby: Open 6-Tab Leaderboard & Personal Data Center\n";
-    std::cout << "    [O / F1]  Open Settings (Account, Cloud Sync Code, Tuning & Keybinds)\n";
+    std::cout << "    [O / F1]  Open Grouped Settings (Account, Theme/Border/Font Check, Tuning, Keys)\n";
     std::cout << "    [D]       Lobby: Toggle Free Play / Daily Seed Challenge\n";
     std::cout << "    [V]       In-Game: Show / Hide Trajectory Ghost Overlay\n";
     std::cout << "    [X]       Settlement: Export .rghost (shows full saved file path)\n";
     std::cout << "    [H / ?]   Open Dynamic Bilingual Controls Manual\n";
     std::cout << "    [G / F2]  Quick Switch Language (EN / ZH, default: OS locale)\n";
-    std::cout << "    [T]       Hot-swap Retro Theme (NES / Matrix / GameBoy / Amber)\n";
+    std::cout << "    [T]       Hot-swap 7 Themes (Midnight/Warm/Paper/NES/Matrix/GameBoy/Amber)\n";
     std::cout << "    [M]       Toggle 8-Bit Chiptune Sound Effects\n";
-    std::cout << "    [Tab]     Boss Key (Instant CMake Build-Log Stealth Disguise)\n";
+    std::cout << "    [Tab]     Boss Key (Instant Raw-RGB CMake Build-Log Stealth Disguise)\n";
     std::cout << "    [Q / Esc] Exit Game / Return to Lobby\n";
     std::cout << "=======================================================\n";
 }
@@ -4474,6 +5069,8 @@ int main(int argc, char* argv[]) {
         return RunAccountCommand(argc, argv);
     } else if (command == "config") {
         return RunConfigCommand(argc, argv);
+    } else if (command == "font") {
+        return RunFontCommand(argc, argv);
     } else if (command == "--test-all") {
         ScopedIgnoreEnvEndpoint env_guard(true);
         RunCanvasUtf8SelfTest();
@@ -4489,11 +5086,13 @@ int main(int argc, char* argv[]) {
         RunCloudTypesAndWeekSelfTest();
         RunPersonalMatrixAndProfileMergeSelfTest();
         RunLeaderboardCenterAndSettingsAccountSelfTest();
+        RunTypographyAndThemeSelfTest();
+        RunTerminalFontAdapterSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();
         RunCloudSelfTest("");
-        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.3.1 SELF-TEST SUITE PASSED 100%!\n";
+        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.4.0 SELF-TEST SUITE PASSED 100%!\n";
         return 0;
     } else if (command == "--test-games") {
         RunGamesSelfTest();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -97,7 +98,12 @@ public:
     void MoveCursor(int row, int col);
     bool GetTerminalSize(int& cols, int& rows);
 
-    bool IsInitialized() const { return initialized_; }
+    bool IsInitialized() const { return initialized_.load(std::memory_order_acquire); }
+
+    // v1.4.0: 传统 Windows conhost 启动期自动优选字体（默认开启，退出时 100% 还原原字体）
+    void SetConhostAutoFontEnabled(bool enabled) { conhost_auto_font_enabled_ = enabled; }
+    bool IsConhostAutoFontEnabled() const { return conhost_auto_font_enabled_; }
+    bool WasConhostFontModified() const { return conhost_font_modified_.load(std::memory_order_acquire); }
 
     ~TerminalDriver();
 
@@ -106,15 +112,27 @@ private:
     TerminalDriver(const TerminalDriver&) = delete;
     TerminalDriver& operator=(const TerminalDriver&) = delete;
 
-    bool initialized_ = false;
+    std::atomic<bool> initialized_{false};
+    bool conhost_auto_font_enabled_ = true;
+    std::atomic<bool> conhost_font_modified_{false};
 
 #if defined(_WIN32) || defined(_WIN64)
+    struct SavedConhostFont {
+        unsigned long n_font = 0;
+        short size_x = 0;
+        short size_y = 0;
+        unsigned int font_family = 0;
+        unsigned int font_weight = 0;
+        wchar_t face_name[32] = {};
+    };
     unsigned long original_out_mode_ = 0;
     unsigned long original_in_mode_ = 0;
     unsigned int original_cp_ = 0;
     unsigned int original_output_cp_ = 0;
     void* active_terminal_fg_wnd_ = nullptr; // 最近接收到 PollKey 输入的前台宿主窗口，防 ConPTY/IDE 终端误拦截
     uint16_t pending_high_surrogate_ = 0;    // Win32 UTF-16 代理对高位缓存（支持完整 UTF-8 字符）
+    bool has_saved_conhost_font_ = false;
+    SavedConhostFont saved_conhost_font_{};
 #else
     void* orig_termios_ = nullptr;
 #endif

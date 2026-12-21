@@ -3,6 +3,8 @@
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
 #include "engine/I18n.h"
+#include "engine/UiTheme.h"
+#include "ui/UiKit.h"
 #include <algorithm>
 #include <chrono>
 
@@ -690,69 +692,80 @@ void TetrisGame::DrawMiniTetromino(TerminalCanvas& canvas, int box_x, int box_y,
 }
 
 void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
     int board_pixel_w = kBoardWidth * cell_size_;
     int board_pixel_h = kBoardHeight * cell_size_;
 
-    // 1. 左侧 HOLD 视窗与动态双语控制指引
+    // 1. 左侧 HOLD 视窗与高可读性双语控制指引（修复旧版 DarkGray 在深色底不可辨认问题）
     int left_x = std::max(2, board_ox_ - 18);
     int hold_box_y = board_oy_;
     const KeyBindings& kb = KeyBindings::Instance();
 
-    canvas.DrawText(left_x, hold_box_y, TrPick("HOLD", "暂存 HOLD"), colors::CyberCyan);
-    canvas.DrawRect(left_x, hold_box_y + 4, 14, 12, can_hold_ ? colors::CyberCyan : colors::DarkGray);
+    canvas.DrawTextRow(left_x, hold_box_y / 2, TrPick("HOLD", "暂存 HOLD"),
+                       theme.accent_primary, theme.bg_canvas, false, StyleBold);
+    canvas.FillRect(left_x, hold_box_y + 4, 14, 12, Pixel{12, 16, 26});
+    canvas.DrawRect(left_x, hold_box_y + 4, 14, 12, can_hold_ ? theme.border_focus : theme.border_subtle);
 
     if (hold_piece_ != TetrominoType::None) {
         DrawMiniTetromino(canvas, left_x + 1, hold_box_y + 5, hold_piece_);
     }
 
-    // 控制指引文本（实时反映自定义按键）
     int guide_y = hold_box_y + 20;
     if (guide_y + 30 <= canvas_h_) {
-        canvas.DrawText(left_x, guide_y,      TrPick("CTRLS:", "按键:"), colors::LightGray);
-        canvas.DrawText(left_x, guide_y + 4,  kb.GetKeyLabel(ActionId::MoveLeft) + "/" + kb.GetKeyLabel(ActionId::MoveRight) + TrPick(" : Move", " : 平移"), colors::DarkGray);
-        canvas.DrawText(left_x, guide_y + 8,  kb.GetKeyLabel(ActionId::MoveUp) + "/" + kb.GetKeyLabel(ActionId::ActionSecondary) + TrPick(" : Turn", " : 旋转"), colors::DarkGray);
-        canvas.DrawText(left_x, guide_y + 12, kb.GetKeyLabel(ActionId::MoveDown) + TrPick(" : Soft", " : 软降"), colors::DarkGray);
-        canvas.DrawText(left_x, guide_y + 16, kb.GetKeyLabel(ActionId::ActionPrimary) + TrPick(" : Hard", " : 硬降"), colors::DarkGray);
-        canvas.DrawText(left_x, guide_y + 20, kb.GetKeyLabel(ActionId::ActionHold) + TrPick(" : Hold", " : 暂存"), colors::DarkGray);
-        canvas.DrawText(left_x, guide_y + 24, kb.GetKeyLabel(ActionId::OpenManual) + TrPick(" : Help", " : 说明书"), colors::CyberCyan);
-        canvas.DrawText(left_x, guide_y + 28, TrPick("Q   : Quit", "Q   : 退出"), colors::DarkGray);
+        auto drawCtrlLine = [&](int py, const std::string& key_s, const std::string& desc_s, Pixel kcol) {
+            int tr = py / 2;
+            canvas.DrawTextRow(left_x, tr, key_s, kcol, theme.bg_canvas, false, StyleBold);
+            canvas.DrawTextRow(left_x + DisplayWidthUtf8(key_s), tr, desc_s,
+                               theme.text_secondary, theme.bg_canvas, false, StyleNone);
+        };
+        canvas.DrawTextRow(left_x, guide_y / 2, TrPick("CONTROLS", "键位操作"),
+                           theme.text_primary, theme.bg_canvas, false, StyleBold);
+        drawCtrlLine(guide_y + 4,  kb.GetKeyLabel(ActionId::MoveLeft) + "/" + kb.GetKeyLabel(ActionId::MoveRight), TrPick(" Move", " 平移"), theme.accent_primary);
+        drawCtrlLine(guide_y + 8,  kb.GetKeyLabel(ActionId::MoveUp) + "/" + kb.GetKeyLabel(ActionId::ActionSecondary), TrPick(" Turn", " 旋转"), theme.accent_primary);
+        drawCtrlLine(guide_y + 12, kb.GetKeyLabel(ActionId::MoveDown), TrPick(" Soft", " 软降"), theme.accent_primary);
+        drawCtrlLine(guide_y + 16, kb.GetKeyLabel(ActionId::ActionPrimary), TrPick(" Hard", " 硬降"), theme.accent_gold);
+        drawCtrlLine(guide_y + 20, kb.GetKeyLabel(ActionId::ActionHold), TrPick(" Hold", " 暂存"), theme.accent_special);
+        drawCtrlLine(guide_y + 24, kb.GetKeyLabel(ActionId::OpenManual), TrPick(" Help", " 说明书"), theme.accent_success);
+        drawCtrlLine(guide_y + 28, "Q", TrPick("   Quit", "   退出"), theme.text_muted);
     }
 
-    // 2. 右侧 NEXT 预览视窗与战绩面板
+    // 2. 右侧 NEXT 预览视窗与语义层级战绩面板
     int right_x = board_ox_ + board_pixel_w + 5;
     int next_box_y = board_oy_;
 
-    canvas.DrawText(right_x, next_box_y, TrPick("NEXT", "下一方块"), colors::NeonPink);
-    canvas.DrawRect(right_x, next_box_y + 4, 14, 12, colors::NeonPink);
+    canvas.DrawTextRow(right_x, next_box_y / 2, TrPick("NEXT", "下一方块"),
+                       theme.accent_special, theme.bg_canvas, false, StyleBold);
+    canvas.FillRect(right_x, next_box_y + 4, 14, 12, Pixel{12, 16, 26});
+    canvas.DrawRect(right_x, next_box_y + 4, 14, 12, theme.accent_special);
 
     if (!next_queue_.empty()) {
         DrawMiniTetromino(canvas, right_x + 1, next_box_y + 5, next_queue_[0]);
     }
 
-    // 紧随其后的第 2、3 块预览
     if (next_queue_.size() >= 3 && board_pixel_h >= 50) {
-        canvas.DrawRect(right_x, next_box_y + 18, 14, 10, colors::DarkGray);
+        canvas.FillRect(right_x, next_box_y + 18, 14, 10, Pixel{12, 16, 26});
+        canvas.DrawRect(right_x, next_box_y + 18, 14, 10, theme.border_panel);
         DrawMiniTetromino(canvas, right_x + 1, next_box_y + 18, next_queue_[1]);
 
-        canvas.DrawRect(right_x, next_box_y + 30, 14, 10, colors::DarkGray);
+        canvas.FillRect(right_x, next_box_y + 30, 14, 10, Pixel{12, 16, 26});
+        canvas.DrawRect(right_x, next_box_y + 30, 14, 10, theme.border_subtle);
         DrawMiniTetromino(canvas, right_x + 1, next_box_y + 30, next_queue_[2]);
     }
 
-    // 战绩看板
     int stats_y = next_box_y + (next_queue_.size() >= 3 && board_pixel_h >= 50 ? 43 : 20);
     if (stats_y + 24 <= canvas_h_) {
-        canvas.DrawText(right_x, stats_y,      TrPick("SCORE", "当前得分"), colors::LightGray);
-        canvas.DrawText(right_x, stats_y + 4,  std::to_string(score_), colors::RetroGreen);
+        canvas.DrawTextRow(right_x, stats_y / 2,       TrPick("SCORE", "当前得分"), theme.text_muted, theme.bg_canvas, false, StyleDim);
+        canvas.DrawTextRow(right_x, (stats_y + 4) / 2, std::to_string(score_), theme.accent_success, theme.bg_canvas, false, StyleBold);
 
-        canvas.DrawText(right_x, stats_y + 9,  TrPick("HIGH", "最高纪录"), colors::LightGray);
-        canvas.DrawText(right_x, stats_y + 13, std::to_string(high_score_), colors::AmberYellow);
+        canvas.DrawTextRow(right_x, (stats_y + 9) / 2,  TrPick("HIGH", "最高纪录"), theme.text_muted, theme.bg_canvas, false, StyleDim);
+        canvas.DrawTextRow(right_x, (stats_y + 13) / 2, std::to_string(high_score_), theme.accent_gold, theme.bg_canvas, false, StyleBold);
 
-        canvas.DrawText(right_x, stats_y + 18, std::string(TrPick("LEVEL: ", "等级: ")) + std::to_string(level_), colors::CyberCyan);
-        canvas.DrawText(right_x, stats_y + 22, std::string(TrPick("LINES: ", "消行: ")) + std::to_string(lines_cleared_), colors::White);
-        canvas.DrawText(right_x, stats_y + 26, std::string(TrPick("COINS: ", "金币: ")) + std::to_string(coins_), colors::CoinGold);
+        canvas.DrawTextRow(right_x, (stats_y + 18) / 2, std::string(TrPick("LEVEL ", "等级 ")) + std::to_string(level_), theme.accent_primary, theme.bg_canvas, false, StyleBold);
+        canvas.DrawTextRow(right_x, (stats_y + 22) / 2, std::string(TrPick("LINES ", "消行 ")) + std::to_string(lines_cleared_), theme.text_primary, theme.bg_canvas, false, StyleNone);
+        canvas.DrawTextRow(right_x, (stats_y + 26) / 2, std::string(TrPick("COINS ", "金币 ")) + std::to_string(coins_), theme.accent_gold, theme.bg_canvas, false, StyleNone);
     }
 
-    // 3. 顶部街机霓虹标题（每日模式下显示当日种子）与常驻幽灵配速条（兼容 80x50 与 120x80）
+    // 3. 顶部标题与常驻幽灵配速条（保持 80x50 与 120x80 可见）
     std::string mode_tag = challenge_cfg_.IsDaily()
         ? ""
         : (" [" + GameplayConfig::SpeedTierShortTag(active_speed_tier_) +
@@ -760,8 +773,10 @@ void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
     std::string hdr = challenge_cfg_.IsDaily()
         ? (std::string(TrPick("DAILY TETRIS // ", "每日方块 // ")) + challenge_cfg_.seed_key)
         : (std::string(TrPick("RETRO TETRIS", "俄罗斯方块")) + mode_tag);
-    canvas.DrawText(board_ox_ - 2, std::max(2, board_oy_ - 3), TruncateUtf8Cols(hdr, std::max(16, canvas_w_ - board_ox_)),
-                    challenge_cfg_.IsDaily() ? colors::CoinGold : colors::RetroGreen);
+    canvas.DrawTextRow(board_ox_ - 2, std::max(1, (board_oy_ - 3) / 2),
+                       TruncateUtf8Cols(hdr, std::max(16, canvas_w_ - board_ox_)),
+                       challenge_cfg_.IsDaily() ? theme.accent_gold : theme.game_tetris,
+                       theme.bg_canvas, false, StyleBold);
 
     if (ghost_visible_ && ghost_player_.HasReplay()) {
         GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
@@ -770,83 +785,106 @@ void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
         std::string pace = "VS [" + TruncateUtf8Cols(ghost_player_.GetReplay().player_name, 10) + "]: " +
                            sign + std::to_string(diff);
         int pace_x = std::max(2, canvas_w_ - DisplayWidthUtf8(pace) - 2);
-        canvas.DrawText(pace_x, 2, TruncateUtf8Cols(pace, std::max(12, canvas_w_ - pace_x - 1)),
-                        diff >= 0 ? colors::RetroGreen : colors::AmberYellow);
+        canvas.DrawTextRow(pace_x, 1, TruncateUtf8Cols(pace, std::max(12, canvas_w_ - pace_x - 1)),
+                           diff >= 0 ? theme.accent_success : theme.accent_warning,
+                           theme.bg_canvas, false, StyleBold);
     }
 
-    // 4. TETRIS 4-Line Clear 爆裂特效
+    // 4. TETRIS 4-Line Clear 爆裂特效（UiKit 圆角卡片）
     if (tetris_splash_timer_ > 0.0f) {
-        std::string splash_msg = "* TETRIS! +" + std::to_string(last_tetris_points_) + " *";
-        int splash_w = std::max(28, DisplayWidthUtf8(splash_msg) + 6);
-        int splash_x = board_ox_ + (board_pixel_w - splash_w) / 2;
-        int splash_y = board_oy_ + board_pixel_h / 2 - 4;
-        canvas.DrawRect(splash_x - 2, splash_y - 2, splash_w + 4, 8, colors::NeonPink);
-        canvas.FillRect(splash_x - 1, splash_y - 1, splash_w + 2, 6, colors::GbDarkest);
-        canvas.DrawText(splash_x + (splash_w - DisplayWidthUtf8(splash_msg)) / 2, splash_y, splash_msg, colors::CoinGold);
+        std::string splash_msg = "TETRIS! +" + std::to_string(last_tetris_points_);
+        int splash_w = std::clamp(DisplayWidthUtf8(splash_msg) + 8, 26, canvas_w_ - 4);
+        int splash_x = std::max(1, board_ox_ + (board_pixel_w - splash_w) / 2);
+        int splash_r = std::max(1, (board_oy_ + board_pixel_h / 2) / 2 - 1);
+        ui::DrawCard(canvas, splash_x, splash_r, splash_w, 3,
+                     theme.bg_panel, theme.accent_special);
+        canvas.DrawTextRow(splash_x + std::max(2, (splash_w - DisplayWidthUtf8(splash_msg)) / 2),
+                           splash_r + 1, splash_msg, theme.accent_gold, theme.bg_panel, false, StyleBold);
     }
 
-    // 5. 暂停弹窗
+    // 5. 暂停弹窗（UiKit 圆角模态框）
     if (is_paused_) {
-        int pw = 30;
-        int ph = 8;
-        int px = board_ox_ + (board_pixel_w - pw) / 2;
-        int py = board_oy_ + (board_pixel_h - ph) / 2;
-        canvas.FillRect(px, py, pw, ph, colors::Black);
-        canvas.DrawRect(px, py, pw, ph, colors::AmberYellow);
-        std::string p1 = Tr(TextId::Paused);
-        std::string p2 = std::string(TrPick("PRESS [", "按 [")) + kb.GetKeyLabel(ActionId::Pause) + TrPick("] RESUME", "] 继续");
-        canvas.DrawText(px + std::max(1, (pw - DisplayWidthUtf8(p1)) / 2), py + 2, p1, colors::AmberYellow);
-        canvas.DrawText(px + std::max(1, (pw - DisplayWidthUtf8(p2)) / 2), py + 5, p2, colors::LightGray);
+        int pw = std::min(34, canvas_w_ - 4);
+        int ph_rows = 5;
+        int px = std::max(1, board_ox_ + (board_pixel_w - pw) / 2);
+        if (px + pw >= canvas_w_) px = std::max(1, (canvas_w_ - pw) / 2);
+        int top_r = std::max(1, (board_oy_ + board_pixel_h / 2) / 2 - 2);
+        ui::DrawModal(canvas, px, top_r, pw, ph_rows,
+                      theme, theme.accent_warning, Tr(TextId::Paused), theme.accent_warning, true);
+        std::vector<ui::KeyHintItem> hints = {
+            {kb.GetKeyLabel(ActionId::Pause), TrPick("RESUME", "继续")},
+            {"Q", TrPick("QUIT", "退出")}
+        };
+        ui::DrawKeyHintBar(canvas, px + 2, top_r + 2, pw - 4, hints, theme, theme.bg_panel, true);
     }
 
-    // 6. Game Over 结算弹窗
+    // 6. Game Over 结算弹窗（UiKit 圆角模态框）
     if (is_game_over_) {
         bool show_path = !exported_ghost_path_.empty() || export_failed_;
-        int gw = std::min(show_path ? 68 : 44, canvas_w_ - 4);
-        int gh = show_path ? 24 : 16;
-        int gx = (canvas_w_ - gw) / 2;
-        int gy = ((canvas_h_ - gh) / 2) & ~1;
-        canvas.FillRect(gx, gy, gw, gh, colors::GbDarkest);
-        canvas.DrawRect(gx, gy, gw, gh, colors::ClassicRed);
+        int gw = std::min(show_path ? 68 : 48, canvas_w_ - 4);
+        int gh_rows = show_path ? 11 : 8;
+        int term_rows = canvas.GetTerminalRows();
+        if (gh_rows > term_rows - 2) gh_rows = std::max(6, term_rows - 2);
+        int gx = std::max(1, (canvas_w_ - gw) / 2);
+        int top_r = std::max(1, (term_rows - gh_rows) / 2);
 
-        std::string g1 = Tr(TextId::GameOver);
-        canvas.DrawText(gx + std::max(1, (gw - DisplayWidthUtf8(g1)) / 2), gy + 2, g1, colors::ClassicRed);
-        canvas.DrawText(gx + 3, gy + 5, std::string(TrPick("SCORE: ", "最终得分: ")) + std::to_string(score_), colors::White);
-        canvas.DrawText(gx + 3, gy + 8, is_new_record_ ? std::string(Tr(TextId::NewRecord)) : (std::string(TrPick("BEST:  ", "历史最高: ")) + std::to_string(high_score_)),
-                        is_new_record_ ? colors::CoinGold : colors::AmberYellow);
-        std::string g4 = "[" + kb.GetKeyLabel(ActionId::Restart) + "] " + TrPick("REPLAY", "重开") +
-                         " | [" + kb.GetKeyLabel(ActionId::ExportGhost) + "] " + TrPick("EXPORT .rghost", "导出幽灵") +
-                         " | [Q] " + TrPick("QUIT", "退出");
-        canvas.DrawText(gx + std::max(1, (gw - DisplayWidthUtf8(g4)) / 2), gy + 11,
-                        TruncateUtf8Cols(g4, gw - 4), colors::CyberCyan);
+        ui::DrawModal(canvas, gx, top_r, gw, gh_rows,
+                      theme, theme.accent_danger, Tr(TextId::GameOver), theme.accent_danger, true);
 
-        if (!exported_ghost_path_.empty()) {
-            std::string saved_hdr = TrPick("SAVED! Locate file at:", "幽灵已导出！请在此路径查找:");
-            canvas.DrawText(gx + std::max(1, (gw - DisplayWidthUtf8(saved_hdr)) / 2), gy + 14,
-                            TruncateUtf8Cols(saved_hdr, gw - 4), colors::RetroGreen);
-            auto path_lines = WrapUtf8ByCols(exported_ghost_path_, std::max(16, gw - 4), 2);
-            for (size_t li = 0; li < path_lines.size(); ++li) {
-                canvas.DrawText(gx + 2, gy + 16 + static_cast<int>(li) * 2, path_lines[li], colors::CyberCyan);
+        std::string s_line = std::string(TrPick("SCORE: ", "最终得分: ")) + std::to_string(score_) +
+                             TrPick("   LINES: ", "   消行: ") + std::to_string(lines_cleared_);
+        std::string b_line = is_new_record_
+            ? std::string(Tr(TextId::NewRecord))
+            : (std::string(TrPick("BEST: ", "历史最高: ")) + std::to_string(high_score_));
+
+        canvas.DrawTextRow(gx + std::max(2, (gw - DisplayWidthUtf8(s_line)) / 2), top_r + 2,
+                           TruncateUtf8Cols(s_line, gw - 4), theme.text_primary, theme.bg_panel, false, StyleBold);
+        canvas.DrawTextRow(gx + std::max(2, (gw - DisplayWidthUtf8(b_line)) / 2), top_r + 3,
+                           TruncateUtf8Cols(b_line, gw - 4),
+                           is_new_record_ ? theme.accent_gold : theme.accent_warning,
+                           theme.bg_panel, false, StyleBold);
+        ui::DrawDivider(canvas, gx, top_r + 4, gw, theme.border_subtle, theme.bg_panel, true);
+
+        std::vector<ui::KeyHintItem> hints = {
+            {kb.GetKeyLabel(ActionId::Restart), TrPick("REPLAY", "重开")},
+            {kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT .rghost", "导出幽灵")},
+            {"Q", TrPick("QUIT", "退出")}
+        };
+        ui::DrawKeyHintBar(canvas, gx + 2, top_r + 5, gw - 4, hints, theme, theme.bg_panel, true);
+
+        if (show_path && gh_rows >= 10) {
+            if (!exported_ghost_path_.empty()) {
+                std::string saved_hdr = TrPick("SAVED! Locate file at:", "幽灵已导出！请在此路径查找:");
+                std::string hdr_trim = TruncateUtf8Cols(saved_hdr, gw - 4);
+                canvas.DrawTextRow(gx + std::max(2, (gw - DisplayWidthUtf8(hdr_trim)) / 2),
+                                   top_r + 7, hdr_trim, theme.accent_success, theme.bg_panel, false, StyleBold);
+                auto path_lines = WrapUtf8ByCols(exported_ghost_path_, std::max(16, gw - 4), 2);
+                for (size_t li = 0; li < path_lines.size() && (top_r + 8 + static_cast<int>(li) < top_r + gh_rows - 1); ++li) {
+                    canvas.DrawTextRow(gx + 2, top_r + 8 + static_cast<int>(li),
+                                       path_lines[li], theme.accent_primary, theme.bg_panel, false);
+                }
+            } else if (export_failed_) {
+                std::string err_msg = TruncateUtf8Cols(Tr(TextId::GhostExportFailed), gw - 4);
+                canvas.DrawTextRow(gx + std::max(2, (gw - DisplayWidthUtf8(err_msg)) / 2),
+                                   top_r + 7, err_msg, theme.accent_danger, theme.bg_panel, false, StyleBold);
             }
-        } else if (export_failed_) {
-            std::string err_msg = Tr(TextId::GhostExportFailed);
-            canvas.DrawText(gx + std::max(1, (gw - DisplayWidthUtf8(err_msg)) / 2), gy + 14,
-                            TruncateUtf8Cols(err_msg, gw - 4), colors::ClassicRed);
         }
     }
 }
 
 void TetrisGame::Render(TerminalCanvas& canvas) {
-    canvas.Clear(colors::Black);
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
+    canvas.Clear(theme.bg_canvas);
 
     int board_pixel_w = kBoardWidth * cell_size_;
     int board_pixel_h = kBoardHeight * cell_size_;
 
-    // 1. 绘制棋盘边框 (赛博霓虹双线质感)
-    canvas.DrawRect(board_ox_ - 1, board_oy_ - 1, board_pixel_w + 2, board_pixel_h + 2, colors::DarkGray);
-    canvas.DrawLine(board_ox_ - 1, board_oy_ - 1, board_ox_ - 1, board_oy_ + board_pixel_h, colors::CyberCyan);
-    canvas.DrawLine(board_ox_ + board_pixel_w, board_oy_ - 1, board_ox_ + board_pixel_w, board_oy_ + board_pixel_h, colors::CyberCyan);
-    canvas.DrawLine(board_ox_ - 1, board_oy_ + board_pixel_h, board_ox_ + board_pixel_w, board_oy_ + board_pixel_h, colors::CyberCyan);
+    // 1. 深色棋盘底与主题化双线井框（保证 7 色宝石方块在含 Soft Paper 的所有主题下均清晰鲜明）
+    canvas.FillRect(board_ox_, board_oy_, board_pixel_w, board_pixel_h, Pixel{10, 13, 22});
+    canvas.DrawRect(board_ox_ - 1, board_oy_ - 1, board_pixel_w + 2, board_pixel_h + 2, theme.border_subtle);
+    canvas.DrawLine(board_ox_ - 1, board_oy_ - 1, board_ox_ - 1, board_oy_ + board_pixel_h, theme.border_focus);
+    canvas.DrawLine(board_ox_ + board_pixel_w, board_oy_ - 1, board_ox_ + board_pixel_w, board_oy_ + board_pixel_h, theme.border_focus);
+    canvas.DrawLine(board_ox_ - 1, board_oy_ + board_pixel_h, board_ox_ + board_pixel_w, board_oy_ + board_pixel_h, theme.border_focus);
 
     // 2. 绘制容器网格内像素底纹
     for (int y = 0; y < kBoardHeight; ++y) {

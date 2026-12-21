@@ -5,6 +5,8 @@
 #include "engine/I18n.h"
 #include "engine/KeyBindings.h"
 #include "engine/RetroAudio.h"
+#include "engine/UiTheme.h"
+#include "ui/UiKit.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -82,32 +84,20 @@ std::string FormatLastSyncShort(int64_t last_sync_at, bool zh) {
     }
     int64_t now = static_cast<int64_t>(std::time(nullptr));
     int64_t diff = std::max<int64_t>(0, now - last_sync_at);
-    if (diff < 60) {
-        return std::to_string(diff) + (zh ? "秒前" : "s ago");
-    }
-    if (diff < 3600) {
-        return std::to_string(diff / 60) + (zh ? "分前" : "m ago");
-    }
-    if (diff < 86400) {
-        return std::to_string(diff / 3600) + (zh ? "时前" : "h ago");
-    }
+    if (diff < 60) return std::to_string(diff) + (zh ? "秒前" : "s ago");
+    if (diff < 3600) return std::to_string(diff / 60) + (zh ? "分前" : "m ago");
+    if (diff < 86400) return std::to_string(diff / 3600) + (zh ? "时前" : "h ago");
     return std::to_string(diff / 86400) + (zh ? "天前" : "d ago");
 }
 
 std::string FormatCacheStatus(bool configured, bool is_loading, int age_sec, const std::string& err, bool zh) {
-    if (!configured) {
-        return zh ? "纯本地模式" : "Local-Only";
-    }
-    if (is_loading) {
-        return zh ? "同步中..." : "Syncing...";
-    }
+    if (!configured) return zh ? "纯本地模式" : "Local-Only";
+    if (is_loading) return zh ? "同步中..." : "Syncing...";
     if (age_sec >= 0) {
         return zh ? ("缓存 " + std::to_string(age_sec) + "s 前")
                   : ("Cached " + std::to_string(age_sec) + "s ago");
     }
-    if (!err.empty()) {
-        return zh ? "离线降级" : "Offline";
-    }
+    if (!err.empty()) return zh ? "离线降级" : "Offline";
     return zh ? "待拉取" : "Ready";
 }
 
@@ -263,14 +253,12 @@ bool LeaderboardCenter::HandleInput(KeyCode key) {
 
     RetroAudio& audio = RetroAudio::Instance();
 
-    // Exit keys
     if (key == KeyCode::Escape || key == KeyCode::KeyL || key == KeyCode::KeyQ) {
         Close();
         audio.Play(SfxId::MenuMove);
         return true;
     }
 
-    // Direct 1..6 tab selection
     if (key >= KeyCode::Key1 && key <= KeyCode::Key6) {
         int idx = static_cast<int>(key) - static_cast<int>(KeyCode::Key1);
         SetActiveTab(static_cast<LeaderboardTab>(idx));
@@ -278,7 +266,6 @@ bool LeaderboardCenter::HandleInput(KeyCode key) {
         return true;
     }
 
-    // Scope toggle [W] (plus [Tab] only when BossKey is not bound to Tab)
     bool tab_toggle_allowed = (key == KeyCode::Tab &&
                                KeyBindings::Instance().GetKey(ActionId::BossKey) != KeyCode::Tab);
     if (key == KeyCode::KeyW || tab_toggle_allowed) {
@@ -297,14 +284,12 @@ bool LeaderboardCenter::HandleInput(KeyCode key) {
         return true;
     }
 
-    // Force refresh [R]
     if (key == KeyCode::KeyR && active_tab_ != LeaderboardTab::MyData) {
         RequestCurrentTabFetch(true);
         audio.Play(SfxId::MenuSelect);
         return true;
     }
 
-    // Tab-specific navigation & filters
     if (active_tab_ == LeaderboardTab::MyData) {
         if (key == KeyCode::Up) {
             my_data_game_idx_ = (my_data_game_idx_ + 3) % 4;
@@ -349,7 +334,6 @@ bool LeaderboardCenter::HandleInput(KeyCode key) {
         return true;
     }
 
-    // Left / Right tab switching on Leaderboard tabs (0..4)
     if (key == KeyCode::Left || key == KeyCode::KeyA) {
         int next = (static_cast<int>(active_tab_) - 1 + static_cast<int>(LeaderboardTab::Count))
                    % static_cast<int>(LeaderboardTab::Count);
@@ -364,7 +348,6 @@ bool LeaderboardCenter::HandleInput(KeyCode key) {
         return true;
     }
 
-    // Per-game parameter filters (Tabs 1..4)
     if (active_tab_ >= LeaderboardTab::Dino && active_tab_ <= LeaderboardTab::Mario) {
         std::string gid = TabToGameId(active_tab_);
         int fidx = GameIdToFilterIndex(gid);
@@ -387,7 +370,6 @@ bool LeaderboardCenter::HandleInput(KeyCode key) {
             return true;
         }
         if (key == KeyCode::KeyS && gid != "mario") {
-            // Medium -> Low -> High -> Extra High -> Medium
             if (f.speed_tier == "medium") f.speed_tier = "low";
             else if (f.speed_tier == "low") f.speed_tier = "high";
             else if (f.speed_tier == "high") f.speed_tier = "extra_high";
@@ -433,44 +415,52 @@ void LeaderboardCenter::Update(float dt) {
 }
 
 void LeaderboardCenter::RenderHeaderAndTabs(TerminalCanvas& canvas, int ox, int /*oy*/, int ow, int top_row) {
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
+    ui::BoxGlyphs g = ui::GetBoxGlyphs(canvas.GetResolvedBorderStyle());
     bool zh = I18n::Instance().IsZh();
     WeekInfo week = GetCurrentUtc8WeekInfo();
 
-    std::string week_str = week.week_id + (zh ? " · 重置 " : " · Reset ") +
+    std::string week_str = week.week_id + " " + g.dot + (zh ? " 重置 " : " Reset ") +
                            FormatWeekCountdown(week.seconds_until_reset, zh);
-    int week_w = DisplayWidthUtf8(week_str);
+    int week_badge_w = DisplayWidthUtf8(week_str) + 2;
 
     std::string title = Tr(TextId::LbTitle);
-    int max_title_w = std::max(12, ow - 6 - week_w - 2);
+    int max_title_w = std::max(12, ow - 6 - week_badge_w - 2);
     std::string drawn_title = TruncateUtf8Cols(title, max_title_w);
-    canvas.DrawTextRow(ox + 3, top_row, drawn_title, colors::CoinGold);
-    if (ox + ow - 3 - week_w > ox + 3 + DisplayWidthUtf8(drawn_title) + 1) {
-        canvas.DrawTextRow(ox + ow - 3 - week_w, top_row, week_str, colors::CyberCyan);
+    canvas.DrawTextRow(ox + 2, top_row, drawn_title, theme.accent_gold, theme.bg_panel, false, StyleBold);
+    if (ox + ow - 2 - week_badge_w > ox + 2 + DisplayWidthUtf8(drawn_title) + 1) {
+        ui::DrawBadge(canvas, ox + ow - 2 - week_badge_w, top_row, week_str,
+                      theme.accent_primary, theme.bg_badge, StyleBold);
     }
 
-    // Tab bar row
+    // 现代胶囊标签栏 (Row top_row + 1)
     int tab_row = top_row + 1;
-    canvas.FillRect(ox + 2, tab_row * 2, ow - 4, 2, Pixel{14, 22, 40});
-    bool compact_tabs = (ow < 72);
-    int cur_x = ox + 3;
+    ui::FillRows(canvas, ox + 1, tab_row, ow - 2, 1, theme.bg_card);
+    bool compact_tabs = (ow < 74);
+    int cur_x = ox + 2;
     for (int i = 0; i < static_cast<int>(LeaderboardTab::Count); ++i) {
         LeaderboardTab tab = static_cast<LeaderboardTab>(i);
         bool active = (tab == active_tab_);
         std::string label = "[" + std::to_string(i + 1) + "]" + LocalizedGameTabName(tab, compact_tabs);
         int lw = DisplayWidthUtf8(label);
-        if (cur_x + lw >= ox + ow - 2) break;
+        int pill_w = lw + (active ? 2 : 0);
+        if (cur_x + pill_w >= ox + ow - 1) break;
 
         if (active) {
-            canvas.FillRect(cur_x - 1, tab_row * 2, lw + 2, 2, Pixel{34, 62, 108});
-            canvas.DrawTextRow(cur_x, tab_row, label, colors::CoinGold);
+            cur_x += ui::DrawBadge(canvas, cur_x, tab_row, label,
+                                   theme.text_on_accent, theme.accent_primary,
+                                   static_cast<uint8_t>(StyleBold | StyleUnderline));
+            cur_x += 1;
         } else {
-            canvas.DrawTextRow(cur_x, tab_row, label, colors::LightGray);
+            canvas.DrawTextRow(cur_x, tab_row, label, theme.text_secondary, theme.bg_card, false, StyleNone);
+            cur_x += lw + (compact_tabs ? 1 : 2);
         }
-        cur_x += lw + (compact_tabs ? 1 : 2);
     }
 }
 
 void LeaderboardCenter::RenderOverallTab(TerminalCanvas& canvas, int ox, int ow, int start_row, int end_row) {
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
+    ui::BoxGlyphs g = ui::GetBoxGlyphs(canvas.GetResolvedBorderStyle());
     bool zh = I18n::Instance().IsZh();
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
     bool configured = cloud.IsConfigured();
@@ -479,60 +469,65 @@ void LeaderboardCenter::RenderOverallTab(TerminalCanvas& canvas, int ox, int ow,
     bool has_slot = cloud.GetOverallLeaderboardCached(scope_, snap);
     int age_sec = cloud.GetOverallCacheAgeSec(scope_);
 
-    // Sub-header row
     std::string scope_tag = std::string("[ ") +
                             (scope_ == LeaderboardScope::Weekly ? Tr(TextId::LbScopeWeekly) : Tr(TextId::LbScopeAllTime)) +
                             " ]";
     std::string formula_tag = (ow >= 82)
-        ? (zh ? " 方案A总榜 (0..1000 · 四游戏各25% · 标准排位)" : " Plan-A Overall (0..1000 · 25%/game · Std)")
+        ? (std::string(zh ? " 方案A总榜 (0..1000 " : " Plan-A Overall (0..1000 ") + g.dot +
+           (zh ? " 四游戏各25% " : " 25%/game ") + g.dot + (zh ? " 标准排位)" : " Std)"))
         : (zh ? " 方案A (0..1000)" : " Plan-A (0..1000)");
     std::string cache_tag = FormatCacheStatus(configured, snap.is_loading, age_sec, snap.error, zh);
     int cache_w = DisplayWidthUtf8(cache_tag);
 
-    canvas.DrawTextRow(ox + 3, start_row,
-                       TruncateUtf8Cols(scope_tag + formula_tag, std::max(12, ow - 6 - cache_w - 1)),
-                       scope_ == LeaderboardScope::Weekly ? colors::RetroGreen : colors::CoinGold);
-    canvas.DrawTextRow(ox + ow - 3 - cache_w, start_row, cache_tag,
-                       configured ? colors::CyberCyan : colors::Gray);
+    canvas.DrawTextRow(ox + 2, start_row,
+                       TruncateUtf8Cols(scope_tag + formula_tag, std::max(12, ow - 5 - cache_w - 1)),
+                       scope_ == LeaderboardScope::Weekly ? theme.accent_success : theme.accent_gold,
+                       theme.bg_panel, false, StyleBold);
+    canvas.DrawTextRow(ox + ow - 2 - cache_w, start_row, cache_tag,
+                       configured ? theme.accent_primary : theme.text_muted,
+                       theme.bg_panel, false, StyleDim);
 
     int row = start_row + 1;
     if (row > end_row) return;
 
-    // Offline / Unconfigured / Loading / Error fallback
     if (!configured || !has_slot || !snap.ok) {
         std::string msg;
-        Pixel msg_col = colors::AmberYellow;
+        Pixel msg_col = theme.accent_warning;
         if (!configured) {
             msg = Tr(TextId::LbOfflineHint);
         } else if (snap.is_loading) {
             msg = Tr(TextId::LbSyncingHint);
-            msg_col = colors::CyberCyan;
+            msg_col = theme.accent_primary;
         } else if (!snap.error.empty()) {
             msg = (zh ? "云端暂不可用 (" : "Cloud unavailable (") + snap.error +
                   (zh ? ") — 显示本地标准排位成绩" : ") — showing local standard records");
         } else {
             msg = Tr(TextId::LbSyncingHint);
-            msg_col = colors::CyberCyan;
+            msg_col = theme.accent_primary;
         }
 
-        auto lines = WrapUtf8ByCols(msg, std::max(20, ow - 8), 2);
+        auto lines = WrapUtf8ByCols(msg, std::max(20, ow - 6), 2);
         for (const auto& l : lines) {
             if (row > end_row) break;
-            canvas.DrawTextRow(ox + 4, row++, l, msg_col);
+            canvas.DrawTextRow(ox + 3, row++, l, msg_col, theme.bg_panel, false);
         }
 
-        // Local standard PB summary (from cached snapshot, zero SQLite queries in Render)
         if (row + 2 <= end_row) {
             row++;
-            std::string loc_hdr = zh ? "[ 本地标准排位最高分 (切至 [6] 我的数据 看完整参数矩阵) ]"
-                                     : "[ Local Standard High Scores (Press [6] MY DATA for full matrix) ]";
-            canvas.DrawTextRow(ox + 4, row++, TruncateUtf8Cols(loc_hdr, ow - 8), colors::CyberCyan);
+            ui::DrawSectionHeader(canvas, ox + 2, row++, ow - 4,
+                                  zh ? "本地标准排位最高分 ([6] 我的数据查看完整矩阵)"
+                                     : "Local Standard High Scores ([6] MY DATA for full matrix)",
+                                  theme.accent_primary, theme.border_subtle, theme.bg_panel);
             for (int i = 0; i < 4 && row <= end_row; ++i) {
                 std::string gid = kGameIds[i];
                 int pb = cached_std_pbs_[static_cast<size_t>(i)];
+                Pixel stripe = (i % 2 == 1) ? theme.bg_card : theme.bg_panel;
+                ui::FillRows(canvas, ox + 2, row, ow - 4, 1, stripe);
                 std::ostringstream oss;
-                oss << "  " << PadCols(gid, 8) << "  PB: " << pb;
-                canvas.DrawTextRow(ox + 4, row++, TruncateUtf8Cols(oss.str(), ow - 8), colors::LightGray);
+                oss << "  " << PadCols(gid, 10) << "PB: " << pb;
+                canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(oss.str(), ow - 6),
+                                   pb > 0 ? theme.text_primary : theme.text_muted, stripe, false,
+                                   pb > 0 ? StyleBold : StyleDim);
             }
         }
         return;
@@ -540,14 +535,14 @@ void LeaderboardCenter::RenderOverallTab(TerminalCanvas& canvas, int ox, int ow,
 
     if (snap.entries.empty()) {
         int msg_row = std::min(row + 1, end_row);
-        canvas.DrawTextRow(ox + 4, msg_row, TruncateUtf8Cols(Tr(TextId::LbEmptyHint), ow - 8), colors::LightGray);
+        canvas.DrawTextRow(ox + 3, msg_row, TruncateUtf8Cols(Tr(TextId::LbEmptyHint), ow - 6),
+                           theme.text_secondary, theme.bg_panel, false);
         return;
     }
 
-    // Table header
     bool wide = (ow >= 84);
     bool medium = (!wide && ow >= 64);
-    int inner_w = ow - 6;
+    int inner_w = ow - 4;
     std::string hdr;
     if (wide) {
         hdr = PadCols("RANK", 6) + PadCols(zh ? "玩家" : "PLAYER", 18) +
@@ -563,7 +558,11 @@ void LeaderboardCenter::RenderOverallTab(TerminalCanvas& canvas, int ox, int ow,
         hdr = PadCols("RNK", 5) + PadCols(zh ? "玩家" : "PLAYER", std::max(10, inner_w - 20)) +
               PadColsLeft("OVR", 7) + PadColsLeft("PLAY", 6);
     }
-    canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(hdr, inner_w), colors::AmberYellow);
+    canvas.DrawTextRow(ox + 2, row++, TruncateUtf8Cols(hdr, inner_w),
+                       theme.accent_warning, theme.bg_panel, false, StyleBold);
+    if (row < end_row) {
+        ui::DrawDivider(canvas, ox, row++, ow, theme.border_subtle, theme.bg_panel, true);
+    }
 
     const std::string& my_pid = cached_public_id_;
     bool my_row_visible = false;
@@ -599,18 +598,21 @@ void LeaderboardCenter::RenderOverallTab(TerminalCanvas& canvas, int ox, int ow,
     for (size_t i = 0; i < snap.entries.size() && static_cast<int>(i) < list_cap; ++i) {
         const auto& e = snap.entries[i];
         bool is_me = (!my_pid.empty() && e.public_id == my_pid);
-        if (is_me) {
-            my_row_visible = true;
-            canvas.FillRect(ox + 2, row * 2, ow - 4, 2, Pixel{24, 48, 68});
+        Pixel row_bg = is_me ? theme.bg_selected : ((i % 2 == 1) ? theme.bg_card : theme.bg_panel);
+        if (is_me) my_row_visible = true;
+        if (row_bg != theme.bg_panel) {
+            ui::FillRows(canvas, ox + 1, row, ow - 2, 1, row_bg);
         }
-        Pixel col = is_me ? colors::CoinGold
-                  : (e.rank == 1 ? colors::RetroGreen : (e.rank <= 3 ? colors::CyberCyan : colors::White));
-        canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(format_overall_row(e), inner_w), col);
+        Pixel col = is_me ? theme.accent_gold
+                  : (e.rank == 1 ? theme.accent_success : (e.rank <= 3 ? theme.accent_primary : theme.text_primary));
+        uint8_t st = (is_me || e.rank == 1) ? StyleBold : StyleNone;
+        canvas.DrawTextRow(ox + 2, row++, TruncateUtf8Cols(format_overall_row(e), inner_w), col, row_bg, false, st);
     }
 
     if (snap.has_my_entry && !my_row_visible && row <= end_row) {
-        canvas.FillRect(ox + 2, end_row * 2, ow - 4, 2, Pixel{26, 44, 72});
-        canvas.DrawTextRow(ox + 3, end_row, TruncateUtf8Cols(format_overall_row(snap.my_entry), inner_w), colors::CoinGold);
+        ui::FillRows(canvas, ox + 1, end_row, ow - 2, 1, theme.bg_selected);
+        canvas.DrawTextRow(ox + 2, end_row, TruncateUtf8Cols(format_overall_row(snap.my_entry), inner_w),
+                           theme.accent_gold, theme.bg_selected, false, StyleBold);
     }
 }
 
@@ -620,6 +622,7 @@ void LeaderboardCenter::RenderGameTab(TerminalCanvas& canvas,
                                       int ow,
                                       int start_row,
                                       int end_row) {
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
     bool zh = I18n::Instance().IsZh();
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
     bool configured = cloud.IsConfigured();
@@ -631,7 +634,6 @@ void LeaderboardCenter::RenderGameTab(TerminalCanvas& canvas,
     bool has_slot = cloud.GetGameLeaderboardCached(game_id, scope_, filter, snap);
     int age_sec = cloud.GetGameCacheAgeSec(game_id, scope_, filter);
 
-    // Filter + Scope sub-header
     std::string scope_tag = (scope_ == LeaderboardScope::Weekly) ? Tr(TextId::LbScopeWeekly) : Tr(TextId::LbScopeAllTime);
     std::string param_desc;
     if (game_id == "mario") {
@@ -652,52 +654,56 @@ void LeaderboardCenter::RenderGameTab(TerminalCanvas& canvas,
     int cache_w = DisplayWidthUtf8(cache_tag);
 
     std::string left_meta = (ow >= 80) ? (badge + filter_keys) : badge;
-    canvas.DrawTextRow(ox + 3, start_row,
-                       TruncateUtf8Cols(left_meta, std::max(12, ow - 6 - cache_w - 1)),
-                       is_std ? colors::RetroGreen : colors::AmberYellow);
-    canvas.DrawTextRow(ox + ow - 3 - cache_w, start_row, cache_tag,
-                       configured ? colors::CyberCyan : colors::Gray);
+    canvas.DrawTextRow(ox + 2, start_row,
+                       TruncateUtf8Cols(left_meta, std::max(12, ow - 5 - cache_w - 1)),
+                       is_std ? theme.accent_success : theme.accent_warning,
+                       theme.bg_panel, false, StyleBold);
+    canvas.DrawTextRow(ox + ow - 2 - cache_w, start_row, cache_tag,
+                       configured ? theme.accent_primary : theme.text_muted,
+                       theme.bg_panel, false, StyleDim);
 
     int row = start_row + 1;
     if (row > end_row) return;
 
     if (!configured || !has_slot || !snap.ok) {
         std::string msg;
-        Pixel msg_col = colors::AmberYellow;
+        Pixel msg_col = theme.accent_warning;
         if (!configured) {
             msg = Tr(TextId::LbOfflineHint);
         } else if (snap.is_loading) {
             msg = Tr(TextId::LbSyncingHint);
-            msg_col = colors::CyberCyan;
+            msg_col = theme.accent_primary;
         } else if (!snap.error.empty()) {
             msg = (zh ? "云端暂不可用 (" : "Cloud unavailable (") + snap.error + ")";
         } else {
             msg = Tr(TextId::LbSyncingHint);
-            msg_col = colors::CyberCyan;
+            msg_col = theme.accent_primary;
         }
 
-        auto lines = WrapUtf8ByCols(msg, std::max(20, ow - 8), 2);
+        auto lines = WrapUtf8ByCols(msg, std::max(20, ow - 6), 2);
         for (const auto& l : lines) {
             if (row > end_row) break;
-            canvas.DrawTextRow(ox + 4, row++, l, msg_col);
+            canvas.DrawTextRow(ox + 3, row++, l, msg_col, theme.bg_panel, false);
         }
 
         if (row + 1 <= end_row) {
             int local_pb = cached_active_game_pb_;
             std::string pb_line = (zh ? "本地该参数最佳成绩: " : "Local PB for this filter: ") +
                                   (local_pb > 0 ? std::to_string(local_pb) : "-");
-            canvas.DrawTextRow(ox + 4, row + 1, TruncateUtf8Cols(pb_line, ow - 8), colors::CoinGold);
+            canvas.DrawTextRow(ox + 3, row + 1, TruncateUtf8Cols(pb_line, ow - 6),
+                               theme.accent_gold, theme.bg_panel, false, StyleBold);
         }
         return;
     }
 
     if (snap.entries.empty()) {
         int msg_row = std::min(row + 1, end_row);
-        canvas.DrawTextRow(ox + 4, msg_row, TruncateUtf8Cols(Tr(TextId::LbEmptyHint), ow - 8), colors::LightGray);
+        canvas.DrawTextRow(ox + 3, msg_row, TruncateUtf8Cols(Tr(TextId::LbEmptyHint), ow - 6),
+                           theme.text_secondary, theme.bg_panel, false);
         return;
     }
 
-    int inner_w = ow - 6;
+    int inner_w = ow - 4;
     bool wide = (ow >= 68);
     bool is_mario = (game_id == "mario");
     std::string hdr;
@@ -711,7 +717,11 @@ void LeaderboardCenter::RenderGameTab(TerminalCanvas& canvas,
         hdr = PadCols("RNK", 5) + PadCols(zh ? "玩家" : "PLAYER", std::max(10, inner_w - 22)) +
               PadColsLeft("SCORE", 9) + PadColsLeft("PLY", 6);
     }
-    canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(hdr, inner_w), colors::AmberYellow);
+    canvas.DrawTextRow(ox + 2, row++, TruncateUtf8Cols(hdr, inner_w),
+                       theme.accent_warning, theme.bg_panel, false, StyleBold);
+    if (row < end_row) {
+        ui::DrawDivider(canvas, ox, row++, ow, theme.border_subtle, theme.bg_panel, true);
+    }
 
     const std::string& my_pid = cached_public_id_;
     bool my_row_visible = false;
@@ -738,81 +748,81 @@ void LeaderboardCenter::RenderGameTab(TerminalCanvas& canvas,
     for (size_t i = 0; i < snap.entries.size() && static_cast<int>(i) < list_cap; ++i) {
         const auto& e = snap.entries[i];
         bool is_me = (!my_pid.empty() && e.public_id == my_pid);
-        if (is_me) {
-            my_row_visible = true;
-            canvas.FillRect(ox + 2, row * 2, ow - 4, 2, Pixel{24, 48, 68});
+        Pixel row_bg = is_me ? theme.bg_selected : ((i % 2 == 1) ? theme.bg_card : theme.bg_panel);
+        if (is_me) my_row_visible = true;
+        if (row_bg != theme.bg_panel) {
+            ui::FillRows(canvas, ox + 1, row, ow - 2, 1, row_bg);
         }
-        Pixel col = is_me ? colors::CoinGold
-                  : (e.rank == 1 ? colors::RetroGreen : (e.rank <= 3 ? colors::CyberCyan : colors::White));
-        canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(format_game_row(e), inner_w), col);
+        Pixel col = is_me ? theme.accent_gold
+                  : (e.rank == 1 ? theme.accent_success : (e.rank <= 3 ? theme.accent_primary : theme.text_primary));
+        uint8_t st = (is_me || e.rank == 1) ? StyleBold : StyleNone;
+        canvas.DrawTextRow(ox + 2, row++, TruncateUtf8Cols(format_game_row(e), inner_w), col, row_bg, false, st);
     }
 
     if (snap.has_my_entry && !my_row_visible && row <= end_row) {
-        canvas.FillRect(ox + 2, end_row * 2, ow - 4, 2, Pixel{26, 44, 72});
-        canvas.DrawTextRow(ox + 3, end_row, TruncateUtf8Cols(format_game_row(snap.my_entry), inner_w), colors::CoinGold);
+        ui::FillRows(canvas, ox + 1, end_row, ow - 2, 1, theme.bg_selected);
+        canvas.DrawTextRow(ox + 2, end_row, TruncateUtf8Cols(format_game_row(snap.my_entry), inner_w),
+                           theme.accent_gold, theme.bg_selected, false, StyleBold);
     }
 }
 
 void LeaderboardCenter::RenderMyDataTab(TerminalCanvas& canvas, int ox, int ow, int start_row, int end_row) {
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
+    ui::BoxGlyphs g = ui::GetBoxGlyphs(canvas.GetResolvedBorderStyle());
     bool zh = I18n::Instance().IsZh();
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
 
-    int inner_w = ow - 6;
+    int inner_w = ow - 4;
     int row = start_row;
 
-    // 1. Top Profile Card (uses cached local snapshot — zero SQLite queries in Render!)
     const std::string& nick = cached_nickname_;
     const std::string& pid = cached_public_id_;
     std::string state_lbl = cloud.GetStateLabel();
     std::string sync_ago = FormatLastSyncShort(cached_last_sync_at_, zh);
 
-    int life_plays = cached_life_plays_;
-    int life_coins = cached_life_coins_;
-    int wk_plays = cached_wk_plays_;
-    int wk_coins = cached_wk_coins_;
-
     std::string line1 = (zh ? "玩家: " : "Player: ") + nick + " (#" + pid + ")  [" + state_lbl + "]";
-    std::string line1_r = (zh ? "上次同步: " : "Sync: ") + sync_ago;
+    std::string line1_r = (zh ? "同步: " : "Sync: ") + sync_ago;
     int r1w = DisplayWidthUtf8(line1_r);
-    canvas.DrawTextRow(ox + 3, row, TruncateUtf8Cols(line1, std::max(14, inner_w - r1w - 1)), colors::CoinGold);
-    if (ox + ow - 3 - r1w > ox + 3 + 16) {
-        canvas.DrawTextRow(ox + ow - 3 - r1w, row, line1_r, colors::CyberCyan);
+    canvas.DrawTextRow(ox + 2, row, TruncateUtf8Cols(line1, std::max(14, inner_w - r1w - 1)),
+                       theme.accent_gold, theme.bg_panel, false, StyleBold);
+    if (ox + ow - 2 - r1w > ox + 2 + 16) {
+        canvas.DrawTextRow(ox + ow - 2 - r1w, row, line1_r, theme.accent_primary, theme.bg_panel, false, StyleDim);
     }
     row++;
     if (row > end_row) return;
 
-    std::string line2 = (zh ? "生涯: " : "Life: ") + std::to_string(life_plays) +
-                        (zh ? "局 / " : "P / ") + std::to_string(life_coins) +
-                        (zh ? "币  |  本周: " : "C  |  Week: ") + std::to_string(wk_plays) +
-                        (zh ? "局 / " : "P / ") + std::to_string(wk_coins) + (zh ? "币" : "C");
-    canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(line2, inner_w), colors::LightGray);
+    std::string line2 = (zh ? "生涯: " : "Life: ") + std::to_string(cached_life_plays_) +
+                        (zh ? "局 / " : "P / ") + std::to_string(cached_life_coins_) +
+                        (zh ? "币  " : "C  ") + g.dot + (zh ? "  本周: " : "  Week: ") +
+                        std::to_string(cached_wk_plays_) + (zh ? "局 / " : "P / ") +
+                        std::to_string(cached_wk_coins_) + (zh ? "币" : "C");
+    canvas.DrawTextRow(ox + 2, row++, TruncateUtf8Cols(line2, inner_w),
+                       theme.text_secondary, theme.bg_panel, false);
     if (row > end_row) return;
 
-    // 2. Game & Map Selector Row
+    // 2. Game & Map Selector Bar
     std::string sel_gid = kGameIds[std::clamp(my_data_game_idx_, 0, 3)];
     std::ostringstream gbar;
     gbar << (zh ? "游戏: " : "Game: ");
     for (int i = 0; i < 4; ++i) {
         std::string gname = LocalizedGameTabName(static_cast<LeaderboardTab>(i + 1), ow < 68);
-        if (i == my_data_game_idx_) {
-            gbar << "[" << gname << "] ";
-        } else {
-            gbar << gname << " ";
-        }
+        if (i == my_data_game_idx_) gbar << "[" << gname << "] ";
+        else gbar << gname << " ";
     }
     if (sel_gid == "dino") {
-        gbar << (zh ? " | [M]地图:" : " | [M]Map:") << ShortMapLabel(my_data_dino_map_, zh);
+        gbar << "| " << (zh ? "[M]地图:" : "[M]Map:") << ShortMapLabel(my_data_dino_map_, zh);
     }
     std::string scope_s = (my_data_scope_ == LeaderboardScope::Weekly)
         ? (zh ? "[本周]" : "[WK]") : (zh ? "[历史]" : "[ALL]");
     int sw = DisplayWidthUtf8(scope_s);
-    canvas.FillRect(ox + 2, row * 2, ow - 4, 2, Pixel{18, 30, 52});
-    canvas.DrawTextRow(ox + 3, row, TruncateUtf8Cols(gbar.str(), std::max(14, inner_w - sw - 1)), colors::RetroGreen);
-    canvas.DrawTextRow(ox + ow - 3 - sw, row, scope_s, colors::AmberYellow);
+    ui::FillRows(canvas, ox + 1, row, ow - 2, 1, theme.bg_card);
+    canvas.DrawTextRow(ox + 2, row, TruncateUtf8Cols(gbar.str(), std::max(14, inner_w - sw - 1)),
+                       theme.accent_success, theme.bg_card, false, StyleBold);
+    canvas.DrawTextRow(ox + ow - 2 - sw, row, scope_s, theme.accent_warning, theme.bg_card, false, StyleBold);
     row++;
     if (row > end_row) return;
 
-    // 3A. Mario Dedicated Summary Card (uses cached snapshot)
+    // 3A. Mario Dedicated Summary Card
     if (sel_gid == "mario") {
         last_max_col_offset_ = 0;
         my_data_col_offset_ = 0;
@@ -822,36 +832,42 @@ void LeaderboardCenter::RenderMyDataTab(TerminalCanvas& canvas, int ox, int ow, 
 
         row++;
         if (row <= end_row) {
-            std::string h = zh ? "  [ 像素马里奥 1-1 个人档案 (标准固定物理) ]"
-                               : "  [ PIXEL MARIO 1-1 CAREER & WEEKLY CARD ]";
-            canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(h, inner_w), colors::CyberCyan);
+            ui::DrawSectionHeader(canvas, ox + 2, row++, inner_w,
+                                  zh ? "像素马里奥 1-1 个人档案 (标准固定物理)"
+                                     : "PIXEL MARIO 1-1 CAREER & WEEKLY CARD",
+                                  theme.accent_primary, theme.border_subtle, theme.bg_panel);
         }
         if (row <= end_row) {
             std::string l = (zh ? "  历史最高分 : " : "  All-Time Best : ") +
                             (life_m.high_score > 0 ? std::to_string(life_m.high_score) : "-") +
                             (zh ? "   |   本周最高分 : " : "   |   Weekly Best : ") +
                             (wk_m.high_score > 0 ? std::to_string(wk_m.high_score) : "-");
-            canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(l, inner_w), colors::CoinGold);
+            canvas.DrawTextRow(ox + 2, row++, TruncateUtf8Cols(l, inner_w),
+                               theme.accent_gold, theme.bg_panel, false, StyleBold);
         }
         if (row <= end_row) {
-            std::string clr = life_m.best_cleared ? (zh ? "已通关 ★" : "CLEARED *") : (zh ? "未通关" : "NOT YET");
+            std::string clr = life_m.best_cleared ? (std::string(zh ? "已通关 " : "CLEARED ") + g.check)
+                                                  : (zh ? "未通关" : "NOT YET");
             std::string l = (zh ? "  1-1 通关状态: " : "  Stage Cleared : ") + clr;
-            canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(l, inner_w),
-                               life_m.best_cleared ? colors::RetroGreen : colors::LightGray);
+            canvas.DrawTextRow(ox + 2, row++, TruncateUtf8Cols(l, inner_w),
+                               life_m.best_cleared ? theme.accent_success : theme.text_secondary,
+                               theme.bg_panel, false,
+                               life_m.best_cleared ? StyleBold : StyleNone);
         }
         if (row <= end_row) {
             std::string l = (zh ? "  累计局数/金币: " : "  Lifetime P/C  : ") +
                             std::to_string(life_m.play_count) + " / " + std::to_string(life_m.total_coins) +
                             (zh ? "   |   本周: " : "   |   Weekly: ") +
                             std::to_string(wk_m.play_count) + " / " + std::to_string(wk_m.total_coins);
-            canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(l, inner_w), colors::White);
+            canvas.DrawTextRow(ox + 2, row++, TruncateUtf8Cols(l, inner_w),
+                               theme.text_primary, theme.bg_panel, false);
         }
         return;
     }
 
-    // 3B. 2D Parameter High-Score Matrix (4 Speed Tiers x 9 Preset Accel a + Non-Preset Overflow)
+    // 3B. 2D Parameter High-Score Matrix
     std::string target_map = (sel_gid == "dino") ? my_data_dino_map_ : "default";
-    std::map<std::string, int> grid_pb; // "speed|bps" -> high_score
+    std::map<std::string, int> grid_pb;
     std::vector<ParamRecord> custom_overflow;
 
     for (const auto& rec : cached_my_data_recs_) {
@@ -864,15 +880,14 @@ void LeaderboardCenter::RenderMyDataTab(TerminalCanvas& canvas, int ox, int ow, 
         }
     }
 
-    const int label_w = 6; // "LOW  "
+    const int label_w = 6;
     const int col_w = (ow >= 82) ? 7 : 6;
-    const int total_cols = static_cast<int>(kPresetAccelBps.size()); // 9
+    const int total_cols = static_cast<int>(kPresetAccelBps.size());
     int avail_for_cols = std::max(col_w, inner_w - label_w - 4);
     int vis_cols = std::clamp(avail_for_cols / col_w, 1, total_cols);
     last_max_col_offset_ = std::max(0, total_cols - vis_cols);
     my_data_col_offset_ = std::clamp(my_data_col_offset_, 0, last_max_col_offset_);
 
-    // Matrix column header row
     if (row <= end_row) {
         std::string hdr = PadCols(zh ? "速度\\α" : "SPD\\a", label_w);
         hdr += (my_data_col_offset_ > 0) ? "<" : " ";
@@ -882,17 +897,23 @@ void LeaderboardCenter::RenderMyDataTab(TerminalCanvas& canvas, int ox, int ow, 
             hdr += PadColsLeft(tmp.FormatAccelLabel(), col_w);
         }
         if (my_data_col_offset_ < last_max_col_offset_) hdr += " >";
-        canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(hdr, inner_w), colors::AmberYellow);
+        canvas.DrawTextRow(ox + 2, row++, TruncateUtf8Cols(hdr, inner_w),
+                           theme.accent_warning, theme.bg_panel, false, StyleBold);
     }
 
-    // 4 Speed rows
     bool std_map_match = (sel_gid != "dino") || (target_map == "medium");
     for (int s = 0; s < 4 && row <= end_row; ++s) {
         std::string speed_key = kSpeedOrder[s];
+        Pixel stripe = (s % 2 == 1) ? theme.bg_card : theme.bg_panel;
+        if (stripe != theme.bg_panel) {
+            ui::FillRows(canvas, ox + 1, row, ow - 2, 1, stripe);
+        }
         std::string line_prefix = PadCols(kSpeedShort[s], label_w) + " ";
-        canvas.DrawTextRow(ox + 3, row, line_prefix, (s == 1) ? colors::CoinGold : colors::CyberCyan);
+        canvas.DrawTextRow(ox + 2, row, line_prefix,
+                           (s == 1) ? theme.accent_gold : theme.accent_primary, stripe, false,
+                           (s == 1) ? StyleBold : StyleNone);
 
-        int cx = ox + 3 + label_w + 1;
+        int cx = ox + 2 + label_w + 1;
         for (int c = 0; c < vis_cols; ++c) {
             int bps = kPresetAccelBps[static_cast<size_t>(my_data_col_offset_ + c)];
             bool is_std_cell = std_map_match && (s == 1) && (bps == 100);
@@ -903,19 +924,20 @@ void LeaderboardCenter::RenderMyDataTab(TerminalCanvas& canvas, int ox, int ow, 
             std::string cell_txt = (val > 0)
                 ? (is_std_cell ? ("*" + std::to_string(val)) : std::to_string(val))
                 : (is_std_cell ? "*-" : "-");
+            Pixel cell_bg = is_std_cell ? theme.bg_selected : stripe;
             Pixel cell_col = is_std_cell
-                ? colors::CoinGold
-                : (val > 0 ? colors::White : colors::DarkGray);
+                ? theme.accent_gold
+                : (val > 0 ? theme.text_primary : theme.text_muted);
+            uint8_t cell_style = is_std_cell ? StyleBold : (val > 0 ? StyleNone : StyleDim);
             if (is_std_cell) {
-                canvas.FillRect(cx, row * 2, col_w, 2, Pixel{34, 46, 26});
+                ui::FillRows(canvas, cx, row, col_w, 1, cell_bg);
             }
-            canvas.DrawTextRow(cx, row, PadColsLeft(cell_txt, col_w), cell_col);
+            canvas.DrawTextRow(cx, row, PadColsLeft(cell_txt, col_w), cell_col, cell_bg, false, cell_style);
             cx += col_w;
         }
         row++;
     }
 
-    // Standard legend & Non-preset CLI alpha overflow line
     if (row <= end_row) {
         if (!custom_overflow.empty()) {
             std::ostringstream ov;
@@ -926,11 +948,13 @@ void LeaderboardCenter::RenderMyDataTab(TerminalCanvas& canvas, int ox, int ow, 
                    << custom_overflow[i].params.FormatAccelLabel() << "="
                    << custom_overflow[i].high_score;
             }
-            canvas.DrawTextRow(ox + 3, row++, TruncateUtf8Cols(ov.str(), inner_w), colors::CyberCyan);
+            canvas.DrawTextRow(ox + 2, row++, TruncateUtf8Cols(ov.str(), inner_w),
+                               theme.accent_primary, theme.bg_panel, false);
         } else if (row + 1 <= end_row) {
             std::string legend = zh ? "注: * 标记为标准排位配置 (参与总榜归一化)，按 [W] 切换历史/本周矩阵"
                                     : "Note: * marks Standard Ranked config (counts for Overall); [W] toggles All/Week";
-            canvas.DrawTextRow(ox + 3, row + 1, TruncateUtf8Cols(legend, inner_w), colors::Gray);
+            canvas.DrawTextRow(ox + 2, row + 1, TruncateUtf8Cols(legend, inner_w),
+                               theme.text_muted, theme.bg_panel, false, StyleDim);
         }
     }
 }
@@ -938,29 +962,34 @@ void LeaderboardCenter::RenderMyDataTab(TerminalCanvas& canvas, int ox, int ow, 
 void LeaderboardCenter::Render(TerminalCanvas& canvas) {
     if (!open_) return;
 
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
     int cw = canvas.GetWidth();
-    int ch = canvas.GetHeight();
+    int term_rows = canvas.GetTerminalRows();
     int ox = (cw >= 68) ? 2 : 0;
-    int oy = (ch >= 28) ? 2 : 0;
+    int top_frame_row = (term_rows >= 14) ? 1 : 0;
     int ow = cw - ox * 2;
-    int oh = (ch - oy * 2) & ~1;
-    if (ow < 36 || oh < 16) return;
+    int oh_rows = term_rows - top_frame_row * 2;
+    if (ow < 36 || oh_rows < 8) return;
 
-    canvas.FillRect(ox, oy, ow, oh, Pixel{8, 12, 24});
-    canvas.DrawRect(ox, oy, ow, oh, colors::CyberCyan);
-    if (ow >= 44 && oh >= 20) {
-        canvas.DrawRect(ox + 1, oy + 1, ow - 2, oh - 2, Pixel{28, 52, 90});
-    }
+    ui::DrawCard(canvas, ox, top_frame_row, ow, oh_rows,
+                 theme.bg_panel, theme.border_focus);
 
-    int top_row = oy / 2 + 1;
-    int bottom_row = (oy + oh) / 2 - 2;
-    if (bottom_row <= top_row + 3) return;
+    int top_row = top_frame_row + 1;
+    int footer_row = top_frame_row + oh_rows - 2;
+    if (footer_row <= top_row + 3) return;
 
-    RenderHeaderAndTabs(canvas, ox, oy, ow, top_row);
+    RenderHeaderAndTabs(canvas, ox, top_frame_row * 2, ow, top_row);
 
     int body_start = top_row + 2;
-    int toast_row = (!toast_msg_.empty() && bottom_row - 1 > body_start + 2) ? (bottom_row - 1) : -1;
-    int body_end = (toast_row > 0) ? (toast_row - 1) : (bottom_row - 1);
+    if (footer_row - body_start >= 5) {
+        ui::DrawDivider(canvas, ox, body_start, ow, theme.border_subtle, theme.bg_panel, true);
+        body_start++;
+    }
+
+    bool show_foot_div = (footer_row - body_start >= 4);
+    int div_row = show_foot_div ? (footer_row - 1) : footer_row;
+    int toast_row = (!toast_msg_.empty() && div_row - 1 > body_start + 1) ? (div_row - 1) : -1;
+    int body_end = (toast_row > 0) ? (toast_row - 1) : (div_row - 1);
 
     if (active_tab_ == LeaderboardTab::Overall) {
         RenderOverallTab(canvas, ox, ow, body_start, body_end);
@@ -971,16 +1000,36 @@ void LeaderboardCenter::Render(TerminalCanvas& canvas) {
     }
 
     if (toast_row > 0) {
-        int tw = DisplayWidthUtf8(toast_msg_);
-        int tx = ox + std::max(3, (ow - tw) / 2);
-        canvas.DrawTextRow(tx, toast_row, TruncateUtf8Cols(toast_msg_, ow - 6), toast_color_);
+        Pixel tcol = (toast_color_ == colors::AmberYellow) ? theme.accent_warning : theme.accent_primary;
+        std::string trimmed = TruncateUtf8Cols(toast_msg_, ow - 4);
+        int tx = ox + std::max(2, (ow - DisplayWidthUtf8(trimmed)) / 2);
+        canvas.DrawTextRow(tx, toast_row, trimmed, tcol, theme.bg_panel, false, StyleBold);
     }
 
-    std::string foot = (active_tab_ == LeaderboardTab::MyData)
-        ? Tr(TextId::LbFooterMyData)
-        : Tr(TextId::LbFooterBoard);
-    int fcol = ox + std::max(2, (ow - DisplayWidthUtf8(foot)) / 2);
-    canvas.DrawTextRow(fcol, bottom_row, TruncateUtf8Cols(foot, ow - 4), colors::LightGray);
+    if (show_foot_div) {
+        ui::DrawDivider(canvas, ox, div_row, ow, theme.border_subtle, theme.bg_panel, true);
+    }
+
+    bool zh = I18n::Instance().IsZh();
+    std::vector<ui::KeyHintItem> hints;
+    if (active_tab_ == LeaderboardTab::MyData) {
+        hints = {
+            {"1-6", zh ? "切页" : "Tab"},
+            {"UP/DOWN", zh ? "游戏" : "Game"},
+            {"M", zh ? "地图" : "Map"},
+            {"W", zh ? "历史/本周" : "All/Wk"},
+            {"L/R", zh ? "滚列" : "Cols"},
+            {"ESC/L", zh ? "关闭" : "Close"}
+        };
+    } else {
+        hints = {
+            {"1-6/L/R", zh ? "切页" : "Tab"},
+            {"W", zh ? "周/历史" : "Wk/All"},
+            {"R", zh ? "强刷" : "Refresh"},
+            {"ESC/L", zh ? "关闭" : "Close"}
+        };
+    }
+    ui::DrawKeyHintBar(canvas, ox + 2, footer_row, ow - 4, hints, theme, theme.bg_panel, true);
 }
 
 } // namespace retro

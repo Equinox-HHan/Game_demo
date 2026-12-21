@@ -88,7 +88,7 @@ private:
     std::vector<LobbyStar> stars_;
 
     int selected_index_ = 0;
-    PaletteTheme palette_ = PaletteTheme::NES;
+    PaletteTheme palette_ = PaletteTheme::Midnight;
     LobbyAction pending_action_ = LobbyAction::None;
     LeaderboardCenter leaderboard_center_;
     bool daily_mode_ = false;
