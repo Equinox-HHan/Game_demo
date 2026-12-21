@@ -7,10 +7,12 @@
 #include "engine/GhostReplay.h"
 #include "engine/GameplayConfig.h"
 #include "ui/SettingsOverlay.h"
+#include "ui/LeaderboardCenter.h"
 #include "ui/ManualOverlay.h"
 #include "ui/BossScreen.h"
 #include "db/LocalDatabase.h"
 #include "db/CloudSyncWorker.h"
+#include "db/sqlite3.h"
 #include "lobby/AsciiLobby.h"
 #include "games/IGame.h"
 #include "games/dino/DinoGame.h"
@@ -23,6 +25,7 @@
 #include <chrono>
 #include <thread>
 #include <cmath>
+#include <map>
 #include <vector>
 #include <string>
 #include <algorithm>
@@ -311,7 +314,7 @@ void RunOverlaysSelfTest() {
     // 1. SettingsOverlay 改键、CRT 切换与渲染验证
     SettingsOverlay settings;
     settings.Open();
-    settings.SelectRow(3); // CRT Scanlines 行
+    settings.SelectRow(SettingsOverlay::RowScanlines); // CRT Scanlines 行
     settings.HandleInput(KeyCode::Enter, canvas);
     if (!canvas.IsScanlinesEnabled() || db.GetConfig("crt_scanlines") != "1") {
         std::cerr << "[FAIL] SettingsOverlay CRT scanlines toggle failed!" << std::endl;
@@ -1273,73 +1276,99 @@ void RunGameSession(std::unique_ptr<IGame> game,
             }
         }
 
-        // 2. 轮询并分发输入 (最高优先级：老板键 -> 设置/说明书覆盖层 -> 全局热键 -> 游戏逻辑)
+        // 2. 轮询并分发输入 (最高优先级：内联文本编辑 -> 老板键 -> 设置/说明书覆盖层 -> 全局热键 -> 游戏逻辑)
         const KeyBindings& kb = KeyBindings::Instance();
-        KeyCode key = driver.PollKey();
-        while (key != KeyCode::None) {
-            if (!settings.IsCapturingKey() && kb.Matches(key, ActionId::BossKey)) {
-                if (!boss.IsActive()) {
-                    boss_saved_palette = canvas.GetPalette();
-                    boss_saved_scanlines = canvas.IsScanlinesEnabled();
-                    RetroAudio::Instance().SilenceAll();
-                    canvas.SetPalette(PaletteTheme::NES);
-                    canvas.SetScanlines(false);
-                    boss.Activate();
-                } else {
-                    boss.Deactivate();
-                    canvas.SetPalette(boss_saved_palette);
-                    canvas.SetScanlines(boss_saved_scanlines);
-                }
-                canvas.ForceRedraw();
-                key = driver.PollKey();
-                continue;
+        if (settings.IsOpen() && settings.IsEditingText()) {
+            TextInputEvent tev;
+            int text_events = 0;
+            while (text_events < 64 && driver.PollTextEvent(tev)) {
+                ++text_events;
+                settings.HandleTextEvent(tev, canvas);
+                if (!settings.IsEditingText()) break;
             }
-
-            if (boss.IsActive()) {
-                key = driver.PollKey();
-                continue;
-            }
-
-            if (settings.IsOpen()) {
-                settings.HandleInput(key, canvas);
-                if (settings.ConsumeTuningChanged()) {
-                    game->RefreshGameplayConfig();
+        } else {
+            KeyCode key = driver.PollKey();
+            while (key != KeyCode::None) {
+                if (!settings.IsCapturingKey() && !settings.IsEditingText() && kb.Matches(key, ActionId::BossKey)) {
+                    if (!boss.IsActive()) {
+                        boss_saved_palette = canvas.GetPalette();
+                        boss_saved_scanlines = canvas.IsScanlinesEnabled();
+                        RetroAudio::Instance().SilenceAll();
+                        canvas.SetPalette(PaletteTheme::NES);
+                        canvas.SetScanlines(false);
+                        boss.Activate();
+                    } else {
+                        boss.Deactivate();
+                        canvas.SetPalette(boss_saved_palette);
+                        canvas.SetScanlines(boss_saved_scanlines);
+                    }
                     canvas.ForceRedraw();
+                    key = driver.PollKey();
+                    continue;
                 }
-            } else if (manual.IsOpen()) {
-                manual.HandleInput(key);
-                if (manual.ConsumeOpenSettingsRequest()) {
-                    settings.Open();
-                }
-            } else if (kb.Matches(key, ActionId::OpenSettings)) {
-                settings.Open();
-                RetroAudio::Instance().Play(SfxId::MenuSelect);
-            } else if (kb.Matches(key, ActionId::OpenManual)) {
-                manual.Open(game->GetGameId());
-                RetroAudio::Instance().Play(SfxId::MenuSelect);
-            } else if (kb.Matches(key, ActionId::ToggleTheme)) {
-                PaletteTheme next_theme = NextPalette(canvas.GetPalette());
-                canvas.SetPalette(next_theme);
-                if (LocalDatabase::Instance().IsOpen()) {
-                    LocalDatabase::Instance().SetConfig("palette", PaletteToString(next_theme));
-                }
-                RetroAudio::Instance().Play(SfxId::MenuSelect);
-            } else if (kb.Matches(key, ActionId::ToggleLang)) {
-                I18n::Instance().ToggleLanguage(true);
-                RetroAudio::Instance().Play(SfxId::MenuSelect);
-            } else if (kb.Matches(key, ActionId::ToggleMute)) {
-                RetroAudio::Instance().ToggleMute(true);
-                if (!RetroAudio::Instance().IsMuted()) {
-                    RetroAudio::Instance().Play(SfxId::MenuSelect);
-                }
-            } else {
-                game->HandleInput(key);
-            }
 
-            if (game->ShouldExit()) break;
-            key = driver.PollKey();
+                if (boss.IsActive()) {
+                    key = driver.PollKey();
+                    continue;
+                }
+
+                if (settings.IsOpen()) {
+                    settings.HandleInput(key, canvas);
+                    if (settings.ConsumeTuningChanged()) {
+                        game->RefreshGameplayConfig();
+                        canvas.ForceRedraw();
+                    }
+                    if (settings.IsEditingText()) break;
+                } else if (manual.IsOpen()) {
+                    manual.HandleInput(key);
+                    if (manual.ConsumeOpenSettingsRequest()) {
+                        settings.Open();
+                    }
+                } else if (kb.Matches(key, ActionId::OpenSettings)) {
+                    settings.Open();
+                    RetroAudio::Instance().Play(SfxId::MenuSelect);
+                } else if (kb.Matches(key, ActionId::OpenManual)) {
+                    manual.Open(game->GetGameId());
+                    RetroAudio::Instance().Play(SfxId::MenuSelect);
+                } else if (kb.Matches(key, ActionId::ToggleTheme)) {
+                    PaletteTheme next_theme = NextPalette(canvas.GetPalette());
+                    canvas.SetPalette(next_theme);
+                    if (LocalDatabase::Instance().IsOpen()) {
+                        LocalDatabase::Instance().SetConfig("palette", PaletteToString(next_theme));
+                        LocalDatabase::Instance().MarkProfileDirty();
+                    }
+                    RetroAudio::Instance().Play(SfxId::MenuSelect);
+                } else if (kb.Matches(key, ActionId::ToggleLang)) {
+                    I18n::Instance().ToggleLanguage(true);
+                    if (LocalDatabase::Instance().IsOpen()) {
+                        LocalDatabase::Instance().MarkProfileDirty();
+                    }
+                    RetroAudio::Instance().Play(SfxId::MenuSelect);
+                } else if (kb.Matches(key, ActionId::ToggleMute)) {
+                    RetroAudio::Instance().ToggleMute(true);
+                    if (LocalDatabase::Instance().IsOpen()) {
+                        LocalDatabase::Instance().MarkProfileDirty();
+                    }
+                    if (!RetroAudio::Instance().IsMuted()) {
+                        RetroAudio::Instance().Play(SfxId::MenuSelect);
+                    }
+                } else {
+                    game->HandleInput(key);
+                }
+
+                if (game->ShouldExit()) break;
+                key = driver.PollKey();
+            }
         }
         if (game->ShouldExit()) break;
+
+        // 后台云端存档合并或设置账户认领完成时，在主线程帧间安全重载内存偏好（老板键伪装期间延后，避免覆盖伪装主题）
+        if (!boss.IsActive() &&
+            (CloudSyncWorker::Instance().ConsumeArchiveMergedFlag() || settings.ConsumeAccountChanged())) {
+            LoadUserPreferences(LocalDatabase::Instance(), canvas);
+            game->RefreshGameplayConfig();
+            canvas.ForceRedraw();
+        }
 
         // 3. 状态与物理更新（老板键/设置/说明书打开时自动冻结游戏逻辑）
         if (boss.IsActive()) {
@@ -1421,7 +1450,7 @@ void RunGameHost(std::unique_ptr<IGame> game,
     driver.Restore();
     std::cout << "\n[Retro Arcade] Exited " << game_id
               << " cleanly. Screen restored. [Cloud: " << cloud.GetStateLabel()
-              << ", Pending: " << db.GetPendingSyncCount() << "]\n";
+              << ", Pending: " << std::max(db.GetPendingParamSyncCount(), db.GetPendingSyncCount()) << "]\n";
     if (!last_exported_path.empty()) {
         std::cout << "[Retro Arcade] Exported Ghost (.rghost): " << last_exported_path << "\n";
     }
@@ -1490,51 +1519,70 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
             }
         }
 
-        // 轮询输入
+        // 轮询输入（内联文本编辑时独占 PollTextEvent，严禁泄漏至全局热键）
         const KeyBindings& kb = KeyBindings::Instance();
-        KeyCode key = driver.PollKey();
-        while (key != KeyCode::None) {
-            if (!settings.IsCapturingKey() && kb.Matches(key, ActionId::BossKey)) {
-                if (!boss.IsActive()) {
-                    boss_saved_palette = canvas.GetPalette();
-                    boss_saved_scanlines = canvas.IsScanlinesEnabled();
-                    RetroAudio::Instance().SilenceAll();
-                    canvas.SetPalette(PaletteTheme::NES);
-                    canvas.SetScanlines(false);
-                    boss.Activate();
-                } else {
-                    boss.Deactivate();
-                    canvas.SetPalette(boss_saved_palette);
-                    canvas.SetScanlines(boss_saved_scanlines);
+        if (settings.IsOpen() && settings.IsEditingText()) {
+            TextInputEvent tev;
+            int text_events = 0;
+            while (text_events < 64 && driver.PollTextEvent(tev)) {
+                ++text_events;
+                settings.HandleTextEvent(tev, canvas);
+                if (!settings.IsEditingText()) break;
+            }
+        } else {
+            KeyCode key = driver.PollKey();
+            while (key != KeyCode::None) {
+                if (!settings.IsCapturingKey() && !settings.IsEditingText() && kb.Matches(key, ActionId::BossKey)) {
+                    if (!boss.IsActive()) {
+                        boss_saved_palette = canvas.GetPalette();
+                        boss_saved_scanlines = canvas.IsScanlinesEnabled();
+                        RetroAudio::Instance().SilenceAll();
+                        canvas.SetPalette(PaletteTheme::NES);
+                        canvas.SetScanlines(false);
+                        boss.Activate();
+                    } else {
+                        boss.Deactivate();
+                        canvas.SetPalette(boss_saved_palette);
+                        canvas.SetScanlines(boss_saved_scanlines);
+                    }
+                    canvas.ForceRedraw();
+                    key = driver.PollKey();
+                    continue;
                 }
-                canvas.ForceRedraw();
-                key = driver.PollKey();
-                continue;
-            }
 
-            if (boss.IsActive()) {
-                key = driver.PollKey();
-                continue;
-            }
+                if (boss.IsActive()) {
+                    key = driver.PollKey();
+                    continue;
+                }
 
-            if (settings.IsOpen()) {
-                settings.HandleInput(key, canvas);
-                lobby.SetPalette(canvas.GetPalette(), false);
-            } else if (manual.IsOpen()) {
-                manual.HandleInput(key);
-                if (manual.ConsumeOpenSettingsRequest()) {
+                if (settings.IsOpen()) {
+                    settings.HandleInput(key, canvas);
+                    lobby.SetPalette(canvas.GetPalette(), false);
+                    if (settings.IsEditingText()) break;
+                } else if (manual.IsOpen()) {
+                    manual.HandleInput(key);
+                    if (manual.ConsumeOpenSettingsRequest()) {
+                        settings.Open();
+                    }
+                } else if (!lobby.IsLeaderboardOpen() && kb.Matches(key, ActionId::OpenSettings)) {
                     settings.Open();
+                    RetroAudio::Instance().Play(SfxId::MenuSelect);
+                } else if (!lobby.IsLeaderboardOpen() && kb.Matches(key, ActionId::OpenManual)) {
+                    manual.Open("lobby");
+                    RetroAudio::Instance().Play(SfxId::MenuSelect);
+                } else {
+                    lobby.HandleInput(key);
                 }
-            } else if (!lobby.IsLeaderboardOpen() && kb.Matches(key, ActionId::OpenSettings)) {
-                settings.Open();
-                RetroAudio::Instance().Play(SfxId::MenuSelect);
-            } else if (!lobby.IsLeaderboardOpen() && kb.Matches(key, ActionId::OpenManual)) {
-                manual.Open("lobby");
-                RetroAudio::Instance().Play(SfxId::MenuSelect);
-            } else {
-                lobby.HandleInput(key);
+                key = driver.PollKey();
             }
-            key = driver.PollKey();
+        }
+
+        // 启动静默云端拉取合并或跨设备账户认领后，在主线程帧间安全重载配置与大厅战绩（老板键期间延后）
+        if (!boss.IsActive() && (cloud.ConsumeArchiveMergedFlag() || settings.ConsumeAccountChanged())) {
+            LoadUserPreferences(db, canvas);
+            lobby.SetPalette(canvas.GetPalette(), false);
+            lobby.RefreshStats();
+            canvas.ForceRedraw();
         }
 
         LobbyAction action = lobby.ConsumeAction();
@@ -1607,7 +1655,7 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
               << PaletteDisplayName(lobby.GetPalette())
               << ", Lang: " << I18n::Instance().GetPreferenceAsciiName()
               << ", Cloud: " << cloud.GetStateLabel()
-              << ", Pending: " << db.GetPendingSyncCount() << "]\n";
+              << ", Pending: " << std::max(db.GetPendingParamSyncCount(), db.GetPendingSyncCount()) << "]\n";
     if (!last_lobby_exported_path.empty()) {
         std::cout << "[Retro Arcade] Last Exported Ghost (.rghost): " << last_lobby_exported_path << "\n";
     }
@@ -1905,16 +1953,196 @@ void RunCloudSelfTest(const std::string& mock_url = "") {
         }
         std::cout << "  [PASS] Strict timeout guard verified (aborted in " << slow_ms
                   << "ms, err=" << slow_err << ")" << std::endl;
+
+        // 3.6 v1.3.0 方案 A 总榜归一化精确数值 + 周榜/历史榜 + 参数筛选 + 零 sync_code 泄露验证
+        cloud.SetEndpoint(mock_url);
+        cloud.SetTimeoutMs(2000);
+
+        const std::string code_a = GenerateSyncCode();
+        const std::string code_b = GenerateSyncCode();
+        const std::string db_a = "test_v130_devA.db";
+        const std::string db_b = "test_v130_devB.db";
+        const std::string db_a2 = "test_v130_devA2.db";
+        CleanupSqliteTestFiles(db_a);
+        CleanupSqliteTestFiles(db_b);
+        CleanupSqliteTestFiles(db_a2);
+
+        // Player A: Standard Dino=2000 (top1), Custom Dino (small/high/137)=9999, Profile ts=1800000500
+        db.Close();
+        db.Open(db_a);
+        cloud.SetEndpoint(mock_url);
+        db.SetSyncCode(code_a);
+        db.SetNickname("Alpha");
+        db.SetConfig("palette", "matrix");
+        db.SetConfig("lang", "zh");
+        db.MarkProfileDirty(1800000500LL);
+        std::string prof_err;
+        if (!cloud.PushProfileBlocking(prof_err)) {
+            std::cerr << "[FAIL] POST /api/profile for Alpha failed: " << prof_err << std::endl;
+            std::exit(1);
+        }
+        db.SaveRunRecord("dino", RunParamKey{"medium", "medium", 100}, 2000, 10, false);
+        db.SaveRunRecord("dino", RunParamKey{"small", "high", 137}, 9999, 5, false);
+        SyncSummary sa = cloud.SyncAllBlocking(false);
+        if (sa.failed != 0 || sa.succeeded < 2) {
+            std::cerr << "[FAIL] Alpha score sync failed! ok=" << sa.succeeded << ", fail=" << sa.failed << std::endl;
+            std::exit(1);
+        }
+        std::string pid_a = db.GetPublicId();
+
+        // Player B: Standard Dino=1000, Standard Mario=20000 (top1, cleared=true)
+        db.Close();
+        db.Open(db_b);
+        cloud.SetEndpoint(mock_url);
+        db.SetSyncCode(code_b);
+        db.SetNickname("Beta");
+        db.MarkProfileDirty(1800000400LL);
+        cloud.PushProfileBlocking(prof_err);
+        db.SaveRunRecord("dino", RunParamKey{"medium", "medium", 100}, 1000, 4, false);
+        db.SaveRunRecord("mario", RunParamKey{"default", "medium", 100}, 20000, 20, true);
+        SyncSummary sb = cloud.SyncAllBlocking(false);
+        if (sb.failed != 0 || sb.succeeded < 2) {
+            std::cerr << "[FAIL] Beta score sync failed!" << std::endl;
+            std::exit(1);
+        }
+        std::string pid_b = db.GetPublicId();
+
+        // Verify Plan-A Overall math:
+        // Alpha: dino=2000/2000 -> norm=1000, others=0 => overall = round(1000 * 0.25) = 250
+        // Beta : dino=1000/2000 -> norm=500, mario=20000/20000 -> norm=1000 => overall = round(1500 * 0.25) = 375
+        OverallBoardSnapshot ov_weekly;
+        if (!cloud.FetchOverallLeaderboardBlocking(LeaderboardScope::Weekly, 15, ov_weekly) || !ov_weekly.ok) {
+            std::cerr << "[FAIL] GET /api/leaderboard/overall failed: " << ov_weekly.error << std::endl;
+            std::exit(1);
+        }
+        int alpha_overall = -1, beta_overall = -1;
+        for (const auto& e : ov_weekly.entries) {
+            if (e.public_id == pid_a) alpha_overall = e.overall_score;
+            if (e.public_id == pid_b) beta_overall = e.overall_score;
+            if (e.public_id.find("RETRO-") != std::string::npos || e.nickname.find("RETRO-") != std::string::npos) {
+                std::cerr << "[FAIL] sync_code leaked into overall leaderboard!" << std::endl;
+                std::exit(1);
+            }
+        }
+        if (alpha_overall != 250 || beta_overall != 375) {
+            std::cerr << "[FAIL] Plan-A overall math mismatch! Expected Alpha=250 & Beta=375, got Alpha="
+                      << alpha_overall << ", Beta=" << beta_overall << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Plan-A Overall normalization exact math verified (Alpha=250, Beta=375, top1_dino="
+                  << ov_weekly.top1_dino << ", top1_mario=" << ov_weekly.top1_mario << ")" << std::endl;
+
+        // Verify parameter isolation: standard Dino top is 2000 (NOT 9999), custom (small/high/137) top is 9999
+        GameBoardSnapshot dino_std, dino_custom;
+        if (!cloud.FetchGameLeaderboardBlocking("dino", LeaderboardScope::Weekly, StandardParamKeyForGame("dino"), 10, dino_std) ||
+            !cloud.FetchGameLeaderboardBlocking("dino", LeaderboardScope::AllTime, RunParamKey{"small", "high", 137}, 10, dino_custom)) {
+            std::cerr << "[FAIL] GET /api/leaderboard/game failed!" << std::endl;
+            std::exit(1);
+        }
+        if (dino_std.entries.empty() || dino_std.entries[0].high_score != 2000 ||
+            dino_custom.entries.empty() || dino_custom.entries[0].high_score != 9999 || dino_custom.is_standard) {
+            std::cerr << "[FAIL] Parameter bucket isolation failed! std_top="
+                      << (dino_std.entries.empty() ? -1 : dino_std.entries[0].high_score)
+                      << ", custom_top=" << (dino_custom.entries.empty() ? -1 : dino_custom.entries[0].high_score) << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Per-game Weekly/AllTime & param bucket isolation verified (std=2000, custom 1.37x=9999)" << std::endl;
+
+        // 3.7 跨设备 Sync Code 认领合并 + 404 不覆盖原码 + 服务端 LWW 防旧覆盖
+        db.Close();
+        db.Open(db_a2);
+        cloud.SetEndpoint(mock_url);
+        std::string dev2_orig_code = db.GetSyncCode();
+        db.SetNickname("Device2Old");
+        db.SetConfig("palette", "amber");
+        db.MarkProfileDirty(1800000100LL); // older than Alpha's 1800000500
+        db.SaveRunRecord("tetris", RunParamKey{"default", "medium", 100}, 5500, 11, false); // superior local score
+
+        // 404 test: bad sync code must NOT overwrite dev2_orig_code
+        LinkAccountResult bad_link;
+        if (cloud.LinkAccountBlocking("RETRO-ZZZZ-ZZZZ", bad_link) ||
+            bad_link.error != "sync_code_not_found" ||
+            db.GetSyncCode() != dev2_orig_code) {
+            std::cerr << "[FAIL] 404 sync_code_not_found guard failed! err=" << bad_link.error << std::endl;
+            std::exit(1);
+        }
+
+        // Valid link to Alpha: merges Dino=2000 & 9999, applies newer Alpha profile (matrix/zh), pushes Tetris=5500 back up!
+        LinkAccountResult ok_link;
+        if (!cloud.LinkAccountBlocking(code_a, ok_link) || !ok_link.ok ||
+            db.GetSyncCode() != code_a ||
+            db.GetNickname() != "Alpha" ||
+            db.GetConfig("palette") != "matrix" ||
+            db.GetParamHighScore("dino", StandardParamKeyForGame("dino")) != 2000 ||
+            db.GetParamHighScore("dino", RunParamKey{"small", "high", 137}) != 9999 ||
+            db.GetParamHighScore("tetris", StandardParamKeyForGame("tetris")) != 5500) {
+            std::cerr << "[FAIL] Cross-device SyncCode link & bidirectional merge failed! err=" << ok_link.error << std::endl;
+            std::exit(1);
+        }
+
+        // Verify Device 2's Tetris=5500 was pushed back to cloud
+        GameBoardSnapshot tetris_board;
+        if (!cloud.FetchGameLeaderboardBlocking("tetris", LeaderboardScope::AllTime, StandardParamKeyForGame("tetris"), 10, tetris_board) ||
+            tetris_board.entries.empty() || tetris_board.entries[0].high_score != 5500) {
+            std::cerr << "[FAIL] Local-ahead Tetris=5500 was not pushed back to cloud on link!" << std::endl;
+            std::exit(1);
+        }
+
+        // Verify server LWW rejects stale profile push (ts=1800000001 < 1800000500)
+        db.SetNickname("StaleOverwrite");
+        db.SetProfileUpdatedAt(1800000001LL);
+        cloud.PushProfileBlocking(prof_err);
+        if (db.GetNickname() != "Alpha") {
+            std::cerr << "[FAIL] Server LWW did not protect newer profile from stale overwrite! got=" << db.GetNickname() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Cross-device SyncCode link, 404 guard, bidirectional MAX merge & LWW verified" << std::endl;
+
+        // 3.8 30 秒 TTL 缓存命中 + 3 秒强刷冷却 + 后台工作线程异步缓存拉取验证
+        cloud.InvalidateLeaderboardCache();
+        bool cd_blocked = false;
+        bool first_req = cloud.RequestOverallLeaderboardRefresh(LeaderboardScope::Weekly, false, &cd_blocked);
+        bool second_cached = cloud.RequestOverallLeaderboardRefresh(LeaderboardScope::Weekly, false, &cd_blocked);
+        bool force_too_soon = cloud.RequestOverallLeaderboardRefresh(LeaderboardScope::Weekly, true, &cd_blocked);
+        if (!first_req || second_cached || force_too_soon || !cd_blocked) {
+            std::cerr << "[FAIL] 30s TTL cache / 3s cooldown failed! first=" << first_req
+                      << ", cached=" << second_cached << ", force=" << force_too_soon
+                      << ", cd=" << cd_blocked << std::endl;
+            std::exit(1);
+        }
+
+        cloud.InvalidateLeaderboardCache();
+        cloud.Start(false);
+        RunParamKey std_dino_key = StandardParamKeyForGame("dino");
+        cloud.RequestGameLeaderboardRefresh("dino", LeaderboardScope::Weekly, std_dino_key, true);
+        if (!cloud.WaitForIdle(4000)) {
+            std::cerr << "[FAIL] Async worker leaderboard refresh timed out!" << std::endl;
+            std::exit(1);
+        }
+        GameBoardSnapshot async_dino;
+        if (!cloud.GetGameLeaderboardCached("dino", LeaderboardScope::Weekly, std_dino_key, async_dino) ||
+            !async_dino.ok || async_dino.is_loading ||
+            async_dino.entries.empty() || async_dino.entries[0].high_score != 2000) {
+            std::cerr << "[FAIL] Async worker leaderboard cache did not populate expected Dino board!" << std::endl;
+            std::exit(1);
+        }
+        cloud.Stop();
+        std::cout << "  [PASS] 30s TTL cache, 3s cooldown & async worker leaderboard refresh verified" << std::endl;
+
+        db.Close();
+        CleanupSqliteTestFiles(db_a);
+        CleanupSqliteTestFiles(db_b);
+        CleanupSqliteTestFiles(db_a2);
     }
 
     db.Close();
-    std::remove("test_cloud_arcade.db");
+    CleanupSqliteTestFiles("test_cloud_arcade.db");
     std::cout << "----------------------------------------" << std::endl;
     std::cout << "[SUCCESS] ALL Day 6 Cloud Sync Tests Passed!" << std::endl;
     std::cout << "========================================" << std::endl;
 }
 
-// CLI: retro sync — 手动触发本地未同步分数的云端强行补交
+// CLI: retro sync — v1.3.0 完整双向同步 (云端拉取合并 + 个人偏好推送 + 参数战绩补交)
 int RunSyncCommand() {
     LocalDatabase& db = LocalDatabase::Instance();
     if (!db.Open()) {
@@ -1924,62 +2152,394 @@ int RunSyncCommand() {
 
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
     std::string endpoint = cloud.GetEndpoint();
+    WeekInfo week = GetCurrentUtc8WeekInfo();
 
-    std::cout << "\n=======================================================\n";
-    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C\n";
-    std::cout << "=======================================================\n";
-    std::cout << "  Device ID : " << db.GetDeviceId() << "\n";
-    std::cout << "  Nickname  : " << db.GetNickname() << "\n";
-    std::cout << "  Endpoint  : " << (endpoint.empty() ? "(not configured)" : endpoint) << "\n";
-    std::cout << "-------------------------------------------------------\n";
+    std::cout << "\n===============================================================\n";
+    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C  v1.3.0\n";
+    std::cout << "===============================================================\n";
+    std::cout << "  Player    : " << db.GetNickname() << " (#" << db.GetPublicId() << ")\n";
+    std::cout << "  Sync Code : " << MaskSyncCode(db.GetSyncCode(), true) << "\n";
+    std::cout << "  Week      : " << week.week_id << " (Reset in " << FormatWeekCountdown(week.seconds_until_reset, false) << ")\n";
+    std::cout << "  Endpoint  : " << (endpoint.empty() ? "(not configured / local-only)" : endpoint) << "\n";
+    std::cout << "---------------------------------------------------------------\n";
 
     if (!cloud.IsConfigured()) {
-        int pending = db.GetPendingSyncCount();
+        int pending = std::max(db.GetPendingParamSyncCount(), db.GetPendingSyncCount());
         std::cout << "  [LOCAL-ONLY] Cloud endpoint is not configured yet.\n";
         std::cout << "  Pending local records waiting for sync: " << pending << "\n\n";
         std::cout << "  Bind your Cloudflare Worker URL via:\n";
         std::cout << "    retro config set-url https://retro-arcade-cloud.<subdomain>.workers.dev\n";
-        std::cout << "  Or set environment variable RETRO_CLOUD_URL.\n";
-        std::cout << "=======================================================\n\n";
+        std::cout << "  Or configure inline in Lobby [O] Settings -> Cloud Endpoint.\n";
+        std::cout << "===============================================================\n\n";
         db.Close();
         return 0;
     }
 
     SyncSummary summary = cloud.SyncAllBlocking(true);
+    std::cout << "  Pull/Merge: " << (summary.pulled_archive ? "OK" : "SKIPPED/OFFLINE")
+              << " (personal=" << summary.personal_merged
+              << ", weekly=" << summary.weekly_merged
+              << (summary.preferences_updated ? ", prefs updated" : "") << ")\n";
+    std::cout << "  Profile   : " << (summary.profile_synced ? "SYNCED" : "PENDING/OFFLINE") << "\n";
+    std::cout << "---------------------------------------------------------------\n";
+
     if (summary.attempted == 0) {
-        std::cout << "  No local game scores recorded yet. Play a game first!\n";
+        std::cout << "  No local parameter records recorded yet. Play a game first!\n";
     } else {
-        std::cout << "  " << std::left << std::setw(10) << "GAME"
-                  << std::setw(10) << "HIGH"
-                  << std::setw(8) << "PLAYS"
-                  << std::setw(8) << "COINS"
+        std::cout << "  " << std::left << std::setw(8) << "GAME"
+                  << std::setw(18) << "PARAMS"
+                  << std::setw(9) << "HIGH"
+                  << std::setw(7) << "PLAYS"
+                  << std::setw(7) << "COINS"
                   << "STATUS\n";
-        std::cout << "  ---------------------------------------------------\n";
+        std::cout << "  -----------------------------------------------------------\n";
         for (const auto& item : summary.items) {
-            std::cout << "  " << std::left << std::setw(10) << item.game_id
-                      << std::setw(10) << item.high_score
-                      << std::setw(8) << item.play_count
-                      << std::setw(8) << item.total_coins;
+            std::string ptag = (item.game_id == "mario")
+                ? "std"
+                : ((item.game_id == "dino" ? (item.params.map_size.substr(0, 1) + "/") : "") +
+                   item.params.speed_tier + "/" + item.params.FormatAccelLabel());
+            std::cout << "  " << std::left << std::setw(8) << item.game_id
+                      << std::setw(18) << ptag
+                      << std::setw(9) << item.high_score
+                      << std::setw(7) << item.play_count
+                      << std::setw(7) << item.total_coins;
             if (item.success) {
                 std::cout << "SYNCED";
-                if (item.cloud_rank > 0) std::cout << " (Global #" << item.cloud_rank << ")";
+                if (item.cloud_rank > 0) std::cout << " (#" << item.cloud_rank << ")";
             } else {
-                std::cout << "OFFLINE-QUEUED (" << item.error_message << ")";
+                std::cout << "OFFLINE (" << item.error_message << ")";
             }
             std::cout << "\n";
         }
-        std::cout << "-------------------------------------------------------\n";
+        std::cout << "---------------------------------------------------------------\n";
         std::cout << "  Summary   : " << summary.succeeded << "/" << summary.attempted
                   << " synced, " << summary.failed << " pending (" << summary.elapsed_ms << "ms)\n";
     }
 
-    std::cout << "=======================================================\n\n";
+    std::cout << "===============================================================\n\n";
     db.Close();
     return summary.failed == 0 ? 0 : 2;
 }
 
-// CLI: retro rank [game] — 展示本地最高分与云端全球 Top 10 榜单
-int RunRankCommand(const std::string& filter_game = "") {
+// CLI: retro rank [overall|dino|snake|tetris|mario] [--scope weekly|alltime] [--map <s|m|l>] [--speed <tier>] [--accel <alpha>]
+int RunRankCommand(int argc, char* argv[]) {
+    LocalDatabase& db = LocalDatabase::Instance();
+    if (!db.Open()) {
+        std::cerr << "[ERROR] Failed to open local SQLite database.\n";
+        return 1;
+    }
+
+    std::string target = "";
+    LeaderboardScope scope = LeaderboardScope::Weekly;
+    bool has_map = false, has_speed = false, has_accel = false;
+    std::string map_arg = "medium";
+    std::string speed_arg = "medium";
+    int accel_bps_arg = 100;
+
+    for (int i = 2; i < argc; ++i) {
+        std::string a = argv[i];
+        std::string al = ToLowerAsciiTrimmed(a);
+        if (al == "--scope" && i + 1 < argc) {
+            std::string sv = ToLowerAsciiTrimmed(argv[++i]);
+            if (sv == "alltime" || sv == "all" || sv == "history") {
+                scope = LeaderboardScope::AllTime;
+            } else if (sv == "weekly" || sv == "week") {
+                scope = LeaderboardScope::Weekly;
+            } else {
+                std::cerr << "[ERROR] Invalid --scope value (use: weekly | alltime)\n";
+                db.Close();
+                return 1;
+            }
+        } else if (al == "--map" && i + 1 < argc) {
+            DinoMapSize ms = DinoMapSize::Medium;
+            if (!GameplayConfig::TryParseDinoMapSize(argv[++i], ms)) {
+                std::cerr << "[ERROR] Invalid --map value (use: small | medium | large)\n";
+                db.Close();
+                return 1;
+            }
+            map_arg = GameplayConfig::DinoMapSizeToString(ms);
+            has_map = true;
+        } else if (al == "--speed" && i + 1 < argc) {
+            SpeedTier st = SpeedTier::Medium;
+            if (!GameplayConfig::TryParseSpeedTier(argv[++i], st)) {
+                std::cerr << "[ERROR] Invalid --speed value (use: low | medium | high | extra_high)\n";
+                db.Close();
+                return 1;
+            }
+            speed_arg = GameplayConfig::SpeedTierToString(st);
+            has_speed = true;
+        } else if (al == "--accel" && i + 1 < argc) {
+            float alpha = 1.0f;
+            if (!GameplayConfig::TryParseAccelAlpha(argv[++i], alpha)) {
+                std::cerr << "[ERROR] Invalid --accel value (use 0.0 .. 3.0)\n";
+                db.Close();
+                return 1;
+            }
+            accel_bps_arg = AccelAlphaToBps(alpha);
+            has_accel = true;
+        } else if (a.rfind("--", 0) == 0) {
+            std::cerr << "[ERROR] Unknown option: " << a << "\n";
+            db.Close();
+            return 1;
+        } else if (target.empty()) {
+            target = al;
+        }
+    }
+
+    const std::vector<std::string> all_games = {"dino", "snake", "tetris", "mario"};
+    bool show_overall = (target.empty() || target == "overall" || target == "all");
+    std::vector<std::string> target_games;
+
+    if (target.empty() || target == "all") {
+        target_games = all_games;
+    } else if (target == "overall") {
+        // overall only
+    } else if (std::find(all_games.begin(), all_games.end(), target) != all_games.end()) {
+        target_games.push_back(target);
+    } else {
+        std::cerr << "[ERROR] Unknown rank target: " << target
+                  << " (use: overall | dino | snake | tetris | mario)\n";
+        db.Close();
+        return 1;
+    }
+
+    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    WeekInfo week = GetCurrentUtc8WeekInfo();
+    std::string scope_label = (scope == LeaderboardScope::Weekly) ? "WEEKLY" : "ALL-TIME";
+    std::string my_pid = db.GetPublicId();
+
+    std::cout << "\n=======================================================================\n";
+    std::cout << "   R E T R O   A R C A D E   //   L E A D E R B O A R D  [" << scope_label << "]\n";
+    std::cout << "=======================================================================\n";
+    std::cout << "  Player    : " << db.GetNickname() << " (#" << my_pid << ")\n";
+    std::cout << "  Week      : " << week.week_id << " (Reset in " << FormatWeekCountdown(week.seconds_until_reset, false) << ")\n";
+    std::cout << "-----------------------------------------------------------------------\n";
+
+    std::cout << "  [LOCAL STANDARD RANKED PERSONAL BESTS]\n";
+    std::cout << "  " << std::left << std::setw(10) << "GAME"
+              << std::setw(12) << "ALL-TIME"
+              << std::setw(10) << "PLAYS"
+              << std::setw(10) << "COINS"
+              << "CLOUD SYNC\n";
+    std::cout << "  -------------------------------------------------------------------\n";
+    for (const auto& g : (target_games.empty() ? all_games : target_games)) {
+        GameStats s = db.GetGameStats(g);
+        int std_pb = db.GetParamHighScore(g, StandardParamKeyForGame(g));
+        std::string sync_tag = (s.play_count == 0) ? "-" : (db.IsGameSynced(g) ? "SYNCED" : "PENDING");
+        std::cout << "  " << std::left << std::setw(10) << g
+                  << std::setw(12) << std_pb
+                  << std::setw(10) << s.play_count
+                  << std::setw(10) << s.total_coins
+                  << sync_tag << "\n";
+    }
+
+    std::cout << "-----------------------------------------------------------------------\n";
+    if (!cloud.IsConfigured()) {
+        std::cout << "  [LOCAL-ONLY] Cloud endpoint not configured.\n";
+        std::cout << "  Configure via: retro config set-url <your-worker-url>\n";
+        std::cout << "  Or inspect local parameter matrix: retro stats\n";
+        std::cout << "=======================================================================\n\n";
+        db.Close();
+        return 0;
+    }
+
+    bool cloud_offline = false;
+    if (show_overall) {
+        OverallBoardSnapshot snap;
+        std::cout << "  [CLOUD OVERALL LEADERBOARD — PLAN A (0..1000, 25%/GAME, " << scope_label << ")]\n";
+        if (!cloud.FetchOverallLeaderboardBlocking(scope, 15, snap)) {
+            std::cout << "  [OFFLINE] Cloud unavailable (" << snap.error << ").\n";
+            if (cloud.GetState() == CloudState::Offline) {
+                cloud_offline = true;
+            }
+        } else if (snap.entries.empty()) {
+            std::cout << "  (No cloud scores submitted yet in this scope)\n";
+        } else {
+            std::cout << "  " << std::left << std::setw(6) << "RANK"
+                      << std::setw(18) << "PLAYER"
+                      << std::setw(9) << "OVERALL"
+                      << std::setw(8) << "DINO"
+                      << std::setw(8) << "SNAKE"
+                      << std::setw(8) << "TETRIS"
+                      << "MARIO\n";
+            for (const auto& e : snap.entries) {
+                std::string marker = (e.public_id == my_pid) ? " *" : "";
+                std::cout << "  " << std::left << std::setw(6) << ("#" + std::to_string(e.rank))
+                          << std::setw(18) << (e.nickname + marker)
+                          << std::setw(9) << e.overall_score
+                          << std::setw(8) << e.dino_score
+                          << std::setw(8) << e.snake_score
+                          << std::setw(8) << e.tetris_score
+                          << e.mario_score << "\n";
+            }
+            if (snap.has_my_entry && snap.my_entry.rank > static_cast<int>(snap.entries.size())) {
+                std::cout << "  -------------------------------------------------------------------\n";
+                std::cout << "  MY RANK: #" << snap.my_entry.rank << "  " << snap.my_entry.nickname
+                          << "  OVERALL=" << snap.my_entry.overall_score << "\n";
+            }
+        }
+        std::cout << "\n";
+    }
+
+    for (const auto& g : target_games) {
+        if (cloud_offline) {
+            std::cout << "  [OFFLINE] Skipping remaining cloud leaderboard requests (endpoint unreachable).\n";
+            break;
+        }
+        RunParamKey key = StandardParamKeyForGame(g);
+        if (has_map && g == "dino") key.map_size = map_arg;
+        if (has_speed && g != "mario") key.speed_tier = speed_arg;
+        if (has_accel && g != "mario") key.accel_bps = accel_bps_arg;
+        key = NormalizeParamKey(g, key);
+
+        GameBoardSnapshot gsnap;
+        std::cout << "  >> " << g << " [" << scope_label << " | "
+                  << (IsStandardRankedConfig(g, key) ? "STANDARD" : "CUSTOM") << ": "
+                  << key.ToCanonicalKey() << "] <<\n";
+        if (!cloud.FetchGameLeaderboardBlocking(g, scope, key, 10, gsnap)) {
+            std::cout << "     [OFFLINE] Cloud unavailable (" << gsnap.error << ").\n";
+            if (cloud.GetState() == CloudState::Offline) {
+                cloud_offline = true;
+            }
+            continue;
+        }
+        if (gsnap.entries.empty()) {
+            std::cout << "     (No cloud scores recorded for this parameter combo yet)\n";
+            continue;
+        }
+        std::cout << "     " << std::left << std::setw(6) << "RANK"
+                  << std::setw(18) << "PLAYER"
+                  << std::setw(12) << "HIGH SCORE"
+                  << std::setw(8) << "PLAYS"
+                  << std::setw(8) << "COINS"
+                  << (g == "mario" ? "CLEARED\n" : "\n");
+        for (const auto& e : gsnap.entries) {
+            std::string marker = (e.public_id == my_pid) ? " *" : "";
+            std::cout << "     " << std::left << std::setw(6) << ("#" + std::to_string(e.rank))
+                      << std::setw(18) << (e.nickname + marker)
+                      << std::setw(12) << e.high_score
+                      << std::setw(8) << e.play_count
+                      << std::setw(8) << e.total_coins
+                      << (g == "mario" ? (e.best_cleared ? "YES\n" : "NO\n") : "\n");
+        }
+    }
+
+    std::cout << "=======================================================================\n\n";
+    db.Close();
+    return 0;
+}
+
+// CLI: retro stats [dino|snake|tetris|mario] — 打印本地生涯/周汇总与二维参数联表矩阵
+int RunStatsCommand(int argc, char* argv[]) {
+    LocalDatabase& db = LocalDatabase::Instance();
+    if (!db.Open()) {
+        std::cerr << "[ERROR] Failed to open local SQLite database.\n";
+        return 1;
+    }
+
+    std::string filter = (argc >= 3) ? ToLowerAsciiTrimmed(argv[2]) : "";
+    const std::vector<std::string> all_games = {"dino", "snake", "tetris", "mario"};
+    std::vector<std::string> games;
+    if (filter.empty() || filter == "all") {
+        games = all_games;
+    } else if (std::find(all_games.begin(), all_games.end(), filter) != all_games.end()) {
+        games.push_back(filter);
+    } else {
+        std::cerr << "[ERROR] Unknown game: " << filter << " (use: dino | snake | tetris | mario)\n";
+        db.Close();
+        return 1;
+    }
+
+    WeekInfo week = GetCurrentUtc8WeekInfo();
+    int life_plays = 0, life_coins = 0, wk_plays = 0, wk_coins = 0;
+    db.GetLifetimeSummary(life_plays, life_coins);
+    db.GetWeeklySummary(week.week_id, wk_plays, wk_coins);
+
+    std::cout << "\n===============================================================================\n";
+    std::cout << "   R E T R O   A R C A D E   //   P E R S O N A L   D A T A   C E N T E R\n";
+    std::cout << "===============================================================================\n";
+    std::cout << "  Player    : " << db.GetNickname() << " (#" << db.GetPublicId() << ")"
+              << "   Sync Code: " << MaskSyncCode(db.GetSyncCode(), true) << "\n";
+    std::cout << "  Lifetime  : " << life_plays << " plays / " << life_coins << " coins"
+              << "   |   " << week.week_id << ": " << wk_plays << " plays / " << wk_coins
+              << " coins (Reset in " << FormatWeekCountdown(week.seconds_until_reset, false) << ")\n";
+    std::cout << "-------------------------------------------------------------------------------\n";
+
+    const char* speed_order[4] = {"low", "medium", "high", "extra_high"};
+    const char* speed_labels[4] = {"LOW  ", "MED  ", "HIGH ", "XHIGH"};
+
+    for (const auto& gid : games) {
+        auto recs = db.GetPersonalRecords(gid);
+        if (gid == "mario") {
+            auto wk_m = db.GetWeeklyRecords(week.week_id, "mario");
+            ParamRecord lm = recs.empty() ? ParamRecord{} : recs.front();
+            ParamRecord wm = wk_m.empty() ? ParamRecord{} : wk_m.front();
+            std::cout << "\n  [ MARIO 1-1 ]\n";
+            std::cout << "    All-Time PB : " << lm.high_score
+                      << "   Weekly PB: " << wm.high_score
+                      << "   Stage Cleared: " << (lm.best_cleared ? "YES *" : "NO")
+                      << "   Plays: " << lm.play_count << "   Coins: " << lm.total_coins << "\n";
+            continue;
+        }
+
+        std::vector<std::string> maps = (gid == "dino")
+            ? std::vector<std::string>{"small", "medium", "large"}
+            : std::vector<std::string>{"default"};
+
+        for (const auto& map_sz : maps) {
+            std::map<std::string, int> grid;
+            std::vector<ParamRecord> overflow;
+            for (const auto& r : recs) {
+                if (r.params.map_size != map_sz) continue;
+                if (IsPresetAccelBps(r.params.accel_bps)) {
+                    grid[r.params.speed_tier + "|" + std::to_string(r.params.accel_bps)] = r.high_score;
+                } else {
+                    overflow.push_back(r);
+                }
+            }
+            if (gid == "dino" && map_sz != "medium" && grid.empty() && overflow.empty()) {
+                continue; // Keep CLI concise: always print standard medium map; print small/large when played
+            }
+            std::cout << "\n  [ " << gid << " | map=" << map_sz << " ] (* = Standard Ranked)\n";
+            std::cout << "    SPD\\a  ";
+            for (int bps : kPresetAccelBps) {
+                RunParamKey tmp{"default", "medium", bps};
+                std::cout << std::right << std::setw(7) << tmp.FormatAccelLabel();
+            }
+            std::cout << "\n";
+
+            bool is_std_map = (gid != "dino" || map_sz == "medium");
+            for (int s = 0; s < 4; ++s) {
+                std::cout << "    " << speed_labels[s] << "  ";
+                for (int bps : kPresetAccelBps) {
+                    auto it = grid.find(std::string(speed_order[s]) + "|" + std::to_string(bps));
+                    int val = (it != grid.end()) ? it->second : 0;
+                    bool std_cell = is_std_map && (s == 1) && (bps == 100);
+                    std::string cell = val > 0
+                        ? (std_cell ? ("*" + std::to_string(val)) : std::to_string(val))
+                        : (std_cell ? "*-" : "-");
+                    std::cout << std::right << std::setw(7) << cell;
+                }
+                std::cout << "\n";
+            }
+            if (!overflow.empty()) {
+                std::cout << "    Other a:";
+                for (const auto& r : overflow) {
+                    std::cout << " " << r.params.speed_tier << "/" << r.params.FormatAccelLabel()
+                              << "=" << r.high_score;
+                }
+                std::cout << "\n";
+            }
+        }
+    }
+
+    std::cout << "===============================================================================\n\n";
+    db.Close();
+    return 0;
+}
+
+// CLI: retro account [show [--reveal] | link <RETRO-XXXX-XXXX>]
+int RunAccountCommand(int argc, char* argv[]) {
     LocalDatabase& db = LocalDatabase::Instance();
     if (!db.Open()) {
         std::cerr << "[ERROR] Failed to open local SQLite database.\n";
@@ -1987,81 +2547,64 @@ int RunRankCommand(const std::string& filter_game = "") {
     }
 
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
-    const std::vector<std::string> all_games = {"dino", "snake", "tetris", "mario"};
-    std::vector<std::string> target_games;
+    std::string sub = (argc >= 3) ? ToLowerAsciiTrimmed(argv[2]) : "show";
 
-    if (filter_game.empty() || filter_game == "all") {
-        target_games = all_games;
-    } else if (std::find(all_games.begin(), all_games.end(), filter_game) != all_games.end()) {
-        target_games.push_back(filter_game);
-    } else {
-        std::cerr << "Unknown game filter: " << filter_game << " (use: dino, snake, tetris, mario)\n";
+    if (sub == "show") {
+        bool reveal = (argc >= 4 && std::string(argv[3]) == "--reveal");
+        std::string ep = cloud.GetEndpoint();
+        std::string ep_label = cloud.IsForcedOffline()
+            ? "(offline / disabled)"
+            : (cloud.IsUsingDefaultEndpoint() ? (ep + " [OFFICIAL]") : (ep.empty() ? "(not configured / local-only)" : ep));
+        int pending = std::max(db.GetPendingParamSyncCount(), db.GetPendingSyncCount());
+
+        std::cout << "\n=======================================================\n";
+        std::cout << "   R E T R O   A R C A D E   //   A C C O U N T\n";
+        std::cout << "=======================================================\n";
+        std::cout << "  Nickname     : " << db.GetNickname() << "\n";
+        std::cout << "  Public ID    : #" << db.GetPublicId() << "\n";
+        std::cout << "  Sync Code    : " << (reveal ? db.GetSyncCode() : MaskSyncCode(db.GetSyncCode(), true))
+                  << (reveal ? "  (PRIVATE - DO NOT SHARE PUBLICLY)" : "  (use --reveal to show full)") << "\n";
+        std::cout << "  Cloud Mode   : " << cloud.GetStateLabel() << "\n";
+        std::cout << "  Endpoint     : " << ep_label << "\n";
+        std::cout << "  Pending Sync : " << pending << " record(s)\n";
+        std::cout << "=======================================================\n\n";
         db.Close();
-        return 1;
+        return 0;
     }
 
-    std::cout << "\n===============================================================\n";
-    std::cout << "   R E T R O   A R C A D E   //   L E A D E R B O A R D\n";
-    std::cout << "===============================================================\n";
-    std::cout << "  Player    : " << db.GetNickname() << " (" << db.GetDeviceId().substr(0, 14) << "...)\n";
-    std::cout << "  Database  : " << db.GetDbPath() << "\n";
-    std::cout << "---------------------------------------------------------------\n";
-    std::cout << "  [LOCAL PERSONAL RECORDS]\n";
-    std::cout << "  " << std::left << std::setw(10) << "GAME"
-              << std::setw(12) << "HIGH SCORE"
-              << std::setw(9) << "PLAYS"
-              << std::setw(9) << "COINS"
-              << "CLOUD SYNC\n";
-    std::cout << "  -----------------------------------------------------------\n";
-
-    for (const auto& g : target_games) {
-        GameStats s = db.GetGameStats(g);
-        std::string sync_tag = (s.play_count == 0) ? "-" : (db.IsGameSynced(g) ? "SYNCED" : "PENDING");
-        std::cout << "  " << std::left << std::setw(10) << g
-                  << std::setw(12) << s.high_score
-                  << std::setw(9) << s.play_count
-                  << std::setw(9) << s.total_coins
-                  << sync_tag << "\n";
-    }
-
-    std::cout << "---------------------------------------------------------------\n";
-    std::cout << "  [CLOUD GLOBAL TOP 10]\n";
-    if (!cloud.IsConfigured()) {
-        std::cout << "  Cloud endpoint not configured (running in local-first offline mode).\n";
-        std::cout << "  Configure via: retro config set-url <your-worker-url>\n";
-    } else {
-        std::string my_dev = db.GetDeviceId();
-        for (const auto& g : target_games) {
-            std::vector<CloudRankEntry> entries;
-            std::string err;
-            std::cout << "\n  >> " << g << " <<\n";
-            if (!cloud.FetchLeaderboard(g, 10, entries, err)) {
-                std::cout << "     [OFFLINE] Cloud unavailable (" << err << "). Showing local records only.\n";
-                continue;
-            }
-            if (entries.empty()) {
-                std::cout << "     (No cloud scores submitted yet)\n";
-                continue;
-            }
-            std::cout << "     " << std::left << std::setw(6) << "RANK"
-                      << std::setw(18) << "PLAYER"
-                      << std::setw(12) << "HIGH SCORE"
-                      << std::setw(8) << "PLAYS"
-                      << "COINS\n";
-            for (const auto& e : entries) {
-                std::string marker = (e.device_id == my_dev) ? " *" : "";
-                std::cout << "     " << std::left << std::setw(6) << ("#" + std::to_string(e.rank))
-                          << std::setw(18) << (e.nickname + marker)
-                          << std::setw(12) << e.high_score
-                          << std::setw(8) << e.play_count
-                          << e.total_coins << "\n";
-            }
+    if (sub == "link" && argc >= 4) {
+        std::string code = NormalizeSyncCode(argv[3]);
+        if (!IsValidSyncCode(code)) {
+            std::cerr << "[ERROR] Invalid sync code format. Expected: RETRO-XXXX-XXXX\n";
+            db.Close();
+            return 1;
         }
+        if (!cloud.IsConfigured()) {
+            std::cerr << "[ERROR] Cloud endpoint is not configured. Run: retro config set-url <url>\n";
+            db.Close();
+            return 1;
+        }
+        LinkAccountResult res;
+        if (!cloud.LinkAccountBlocking(code, res)) {
+            std::cerr << "[ERROR] Failed to link account: " << res.error
+                      << " (local sync code preserved)\n";
+            db.Close();
+            return 2;
+        }
+        std::cout << "[OK] Account linked & cloud archive merged!\n";
+        std::cout << "     Nickname : " << res.nickname << " (#" << res.public_id << ")\n";
+        std::cout << "     Merged   : " << res.merge.personal_merged_count << " personal, "
+                  << res.merge.weekly_merged_count << " weekly records"
+                  << (res.merge.preferences_updated ? " (+ cloud preferences applied)" : "") << "\n";
+        db.Close();
+        return 0;
     }
 
-    std::cout << "===============================================================\n\n";
+    std::cout << "Usage:\n"
+              << "  retro account show [--reveal]\n"
+              << "  retro account link <RETRO-XXXX-XXXX>\n";
     db.Close();
-    return 0;
+    return 1;
 }
 
 // Day 7 ASCII 艺术大厅与全局调色盘自动化无头自测
@@ -2193,19 +2736,25 @@ int RunConfigCommand(int argc, char* argv[]) {
 
     if (action == "set-url" && argc >= 4) {
         std::string url = argv[3];
-        if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
-            std::cerr << "[ERROR] URL must start with http:// or https://\n";
+        std::string url_l = toLowerAscii(url);
+        if (url_l == "offline" || url_l == "off" || url_l == "none") {
+            cloud.SetEndpoint("offline");
+            std::cout << "[OK] Cloud switched to local-only offline mode.\n";
+        } else if (!IsValidCloudUrl(url)) {
+            std::cerr << "[ERROR] Invalid URL: must be a valid http(s)://host... URL or 'offline'\n";
             db.Close();
             return 1;
+        } else {
+            cloud.SetEndpoint(url);
+            std::cout << "[OK] Cloud endpoint saved: " << cloud.GetEndpoint() << "\n";
         }
-        cloud.SetEndpoint(url);
-        std::cout << "[OK] Cloud endpoint saved: " << cloud.GetEndpoint() << "\n";
     } else if (action == "clear-url") {
         cloud.SetEndpoint("");
-        std::cout << "[OK] Cloud endpoint cleared (switched to local-only mode).\n";
+        std::cout << "[OK] Cloud endpoint cleared (using default or local-only mode).\n";
     } else if (action == "set-name" && argc >= 4) {
         db.SetNickname(argv[3]);
-        db.QueueAllStatsForSync();
+        db.MarkProfileDirty();
+        db.QueueAllParamRecordsForSync();
         std::cout << "[OK] Player nickname updated: " << db.GetNickname() << "\n";
     } else if (action == "set-key" && argc >= 4) {
         cloud.SetApiKey(argv[3]);
@@ -2213,10 +2762,12 @@ int RunConfigCommand(int argc, char* argv[]) {
     } else if (action == "set-theme" && argc >= 4) {
         PaletteTheme t = PaletteFromString(argv[3]);
         db.SetConfig("palette", PaletteToString(t));
+        db.MarkProfileDirty();
         std::cout << "[OK] Retro color theme saved: " << PaletteDisplayName(t) << "\n";
     } else if (action == "set-lang" && argc >= 4) {
         LangPreference lp = I18n::PreferenceFromString(argv[3]);
         I18n::Instance().SetPreference(lp, true);
+        db.MarkProfileDirty();
         std::cout << "[OK] Language preference saved: " << I18n::Instance().GetPreferenceAsciiName() << "\n";
     } else if (action == "set-speed" && argc >= 5) {
         std::string gid = toLowerAscii(argv[3]);
@@ -2234,6 +2785,7 @@ int RunConfigCommand(int argc, char* argv[]) {
         }
         GameplayConfig::Instance().LoadFromDatabase();
         GameplayConfig::Instance().SetSpeedTier(gid, tier, true);
+        db.MarkProfileDirty();
         std::cout << "[OK] " << gid << " start speed saved: " << GameplayConfig::SpeedTierToString(tier) << "\n";
         std::cout << "     Effect: " << GameplayConfig::DescribeSpeedTierEffect(gid, tier) << "\n";
     } else if (action == "set-accel" && argc >= 5) {
@@ -2252,6 +2804,7 @@ int RunConfigCommand(int argc, char* argv[]) {
         }
         GameplayConfig::Instance().LoadFromDatabase();
         GameplayConfig::Instance().SetAccelAlpha(gid, alpha, true);
+        db.MarkProfileDirty();
         std::cout << "[OK] " << gid << " accel alpha saved: " << GameplayConfig::FormatAccelAlpha(alpha) << "\n";
         std::cout << "     Effect: " << GameplayConfig::DescribeAccelAlphaEffect(gid, alpha) << "\n";
     } else if (action == "set-map" && argc >= 4) {
@@ -2264,16 +2817,19 @@ int RunConfigCommand(int argc, char* argv[]) {
         }
         GameplayConfig::Instance().LoadFromDatabase();
         GameplayConfig::Instance().SetDinoMapSize(sz, true);
+        db.MarkProfileDirty();
         DinoMapDims dims = GameplayConfig::GetDinoMapDims(sz);
         std::cout << "[OK] Dino fixed map size saved: " << GameplayConfig::DinoMapSizeToString(sz)
                   << " (" << dims.width << "x" << dims.height << ")\n";
         std::cout << "     Effect: " << GameplayConfig::DescribeDinoMapSizeEffect(sz) << "\n";
     } else if (action == "reset-tuning") {
         GameplayConfig::Instance().ResetToDefaults(true);
+        db.MarkProfileDirty();
         std::cout << "[OK] All game speed tiers, accel alpha (1.0x) & Dino map size (medium) reset to defaults.\n";
     } else if (action == "show") {
         std::string ep = cloud.GetEndpoint();
         std::string key = cloud.GetApiKey();
+        WeekInfo week = GetCurrentUtc8WeekInfo();
         PaletteTheme theme = PaletteFromString(db.GetConfig("palette", "nes"));
         GameplayConfig::Instance().LoadFromDatabase();
         const GameplayConfig& gc = GameplayConfig::Instance();
@@ -2285,11 +2841,14 @@ int RunConfigCommand(int argc, char* argv[]) {
         SnakeSpeedParams sp = GameplayConfig::GetSnakeSpeedParams(ss.tier);
         TetrisSpeedParams tp = GameplayConfig::GetTetrisSpeedParams(ts.tier);
         std::cout << "\n=======================================================\n";
-        std::cout << "   R E T R O   A R C A D E   //   C O N F I G\n";
+        std::cout << "   R E T R O   A R C A D E   //   C O N F I G  v1.3.0\n";
         std::cout << "=======================================================\n";
         std::cout << "  DB Path        : " << db.GetDbPath() << "\n";
         std::cout << "  Device ID      : " << db.GetDeviceId() << "\n";
+        std::cout << "  Public ID      : #" << db.GetPublicId() << "\n";
+        std::cout << "  Sync Code      : " << MaskSyncCode(db.GetSyncCode(), true) << " (private)\n";
         std::cout << "  Nickname       : " << db.GetNickname() << "\n";
+        std::cout << "  Active Week    : " << week.week_id << " (Reset in " << FormatWeekCountdown(week.seconds_until_reset, false) << ")\n";
         std::cout << "  Language       : " << I18n::Instance().GetPreferenceAsciiName() << "\n";
         std::cout << "  Color Theme    : " << PaletteDisplayName(theme) << " (" << PaletteToString(theme) << ")\n";
         std::cout << "  Free PB Ghost  : " << (db.IsFreeModeGhostEnabled() ? "ON" : "OFF") << "\n";
@@ -2310,9 +2869,12 @@ int RunConfigCommand(int argc, char* argv[]) {
                   << static_cast<int>(std::round(tp.min_interval * 1000.0f)) << " ms)"
                   << ", alpha=" << GameplayConfig::FormatAccelAlpha(ts.accel_alpha) << "\n";
         std::cout << "  -----------------------------------------------------\n";
-        std::cout << "  Cloud Endpoint : " << (ep.empty() ? "(not configured)" : ep) << "\n";
+        std::cout << "  Cloud Endpoint : "
+                  << (cloud.IsForcedOffline() ? "(offline / disabled)"
+                      : (cloud.IsUsingDefaultEndpoint() ? (ep + " [OFFICIAL]")
+                         : (ep.empty() ? "(not configured)" : ep))) << "\n";
         std::cout << "  Cloud API Key  : " << (key.empty() ? "(none)" : "***configured***") << "\n";
-        std::cout << "  Pending Sync   : " << db.GetPendingSyncCount() << " record(s)\n";
+        std::cout << "  Pending Sync   : " << std::max(db.GetPendingParamSyncCount(), db.GetPendingSyncCount()) << " record(s)\n";
         std::cout << "=======================================================\n\n";
     } else {
         bool is_help = (action == "help" || action == "--help" || action == "-h");
@@ -2925,7 +3487,7 @@ void RunDailyLobbyAndSettingsSelfTest() {
     TerminalCanvas canvas(100, 56);
     SettingsOverlay settings;
     settings.Open();
-    settings.SelectRow(4);
+    settings.SelectRow(SettingsOverlay::RowFreeGhost);
     settings.HandleInput(KeyCode::Enter, canvas);
     if (!db.IsFreeModeGhostEnabled()) {
         std::cerr << "[FAIL] SettingsOverlay Free-Mode PB Ghost toggle failed!" << std::endl;
@@ -3158,7 +3720,7 @@ void RunV120TuningAndFixesSelfTest() {
         SettingsOverlay settings;
         settings.Open();
 
-        settings.SelectRow(5); // Dino Speed -> High
+        settings.SelectRow(SettingsOverlay::RowDinoSpeed); // Dino Speed -> High
         settings.HandleInput(KeyCode::Right, canvas);
         if (gc.GetSpeedConfig("dino").tier != SpeedTier::High || !settings.ConsumeTuningChanged()) {
             std::cerr << "[FAIL] SettingsOverlay Dino speed right-step failed!" << std::endl;
@@ -3173,7 +3735,7 @@ void RunV120TuningAndFixesSelfTest() {
             std::exit(1);
         }
 
-        settings.SelectRow(6); // Dino Accel α -> 0.75x (Left from 1.0x)
+        settings.SelectRow(SettingsOverlay::RowDinoAccel); // Dino Accel α -> 0.75x (Left from 1.0x)
         settings.HandleInput(KeyCode::Left, canvas);
         if (std::abs(gc.GetSpeedConfig("dino").accel_alpha - 0.75f) > 0.001f) {
             std::cerr << "[FAIL] SettingsOverlay Dino accel alpha left-step failed!" << std::endl;
@@ -3321,10 +3883,462 @@ void RunV120TuningAndFixesSelfTest() {
     std::cout << "========================================" << std::endl;
 }
 
+// v1.3.0 Task 2: UTC+8 周切换算法、参数键归一化与 SyncCode 自测
+void RunCloudTypesAndWeekSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.3.0] Running CloudTypes, UTC+8 Week & SyncCode Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    // 1. UTC+8 Monday 00:00 rollover boundary (2026-12-20 23:59:59 vs 2026-12-21 00:00:00 UTC+8)
+    WeekInfo sun_end = ComputeUtc8WeekInfo(1797782399LL);
+    WeekInfo mon_start = ComputeUtc8WeekInfo(1797782400LL);
+    if (sun_end.week_id != "2026-W51" || sun_end.seconds_until_reset != 1 ||
+        mon_start.week_id != "2026-W52" || mon_start.seconds_until_reset != 604800) {
+        std::cerr << "[FAIL] UTC+8 week rollover mismatch! sun=" << sun_end.week_id << "/" << sun_end.seconds_until_reset
+                  << ", mon=" << mon_start.week_id << "/" << mon_start.seconds_until_reset << std::endl;
+        std::exit(1);
+    }
+
+    // Year boundaries: 2020-12-31 (Thu -> 2020-W53), 2025-12-31 (Wed -> 2026-W01)
+    WeekInfo w53 = ComputeUtc8WeekInfo(1609387200LL);
+    WeekInfo y_cross = ComputeUtc8WeekInfo(1767196799LL);
+    WeekInfo y_jan1 = ComputeUtc8WeekInfo(1767196800LL);
+    if (w53.week_id != "2020-W53" || y_cross.week_id != "2026-W01" || y_jan1.week_id != "2026-W01" ||
+        w53.seconds_until_reset < 1 || w53.seconds_until_reset > 604800) {
+        std::cerr << "[FAIL] UTC+8 year-boundary ISO week mismatch! w53=" << w53.week_id
+                  << ", y_cross=" << y_cross.week_id << ", y_jan1=" << y_jan1.week_id << std::endl;
+        std::exit(1);
+    }
+
+    // 2. RunParamKey normalization & Standard Ranked Config predicate
+    RunParamKey std_dino = StandardParamKeyForGame("dino");
+    RunParamKey std_snake = StandardParamKeyForGame("snake");
+    if (!IsStandardRankedConfig("dino", std_dino) ||
+        !IsStandardRankedConfig("snake", std_snake) ||
+        IsStandardRankedConfig("dino", RunParamKey{"small", "medium", 100}) ||
+        IsStandardRankedConfig("tetris", RunParamKey{"default", "high", 100})) {
+        std::cerr << "[FAIL] IsStandardRankedConfig predicate failed!" << std::endl;
+        std::exit(1);
+    }
+    RunParamKey norm_mario = NormalizeParamKey("mario", RunParamKey{"large", "extra_high", 250});
+    RunParamKey norm_snake = NormalizeParamKey("snake", RunParamKey{"small", "xhigh", 999});
+    if (!(norm_mario == RunParamKey{"default", "medium", 100}) ||
+        norm_snake.map_size != "default" || norm_snake.speed_tier != "extra_high" || norm_snake.accel_bps != 300) {
+        std::cerr << "[FAIL] NormalizeParamKey failed! mario=" << norm_mario.ToCanonicalKey()
+                  << ", snake=" << norm_snake.ToCanonicalKey() << std::endl;
+        std::exit(1);
+    }
+
+    // 3. SyncCode generation, validation & masking
+    for (int i = 0; i < 16; ++i) {
+        std::string code = GenerateSyncCode();
+        if (!IsValidSyncCode(code) || MaskSyncCode(code, true).rfind("RETRO-****-", 0) != 0) {
+            std::cerr << "[FAIL] Generated invalid sync_code: " << code << std::endl;
+            std::exit(1);
+        }
+    }
+    if (!IsValidSyncCode("  retro-7k4m-9p2x  ") ||
+        IsValidSyncCode("RETRO-0O1I-ABCD") ||
+        IsValidSyncCode("RETRO-7K4M-9P2") ||
+        IsValidSyncCode("BAD-7K4M-9P2X")) {
+        std::cerr << "[FAIL] SyncCode validation edge cases failed!" << std::endl;
+        std::exit(1);
+    }
+
+    std::cout << "[PASS] UTC+8 ISO week rollover (W51/W52/W53/W01), RunParamKey & SyncCode verified" << std::endl;
+}
+
+// v1.3.0 Task 2 & 3: 老库迁移、稀疏参数联表、Tier-2 档案脱敏导出与双向 LWW/MAX 合并自测
+void RunPersonalMatrixAndProfileMergeSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.3.0] Running Personal Matrix, Migration & Profile Merge Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    const std::string db_file = "test_v130_matrix.db";
+    CleanupSqliteTestFiles(db_file);
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+
+    // 1. 模拟 v1.2.0 老数据库升级：预先写入 leaderboards，清空 personal_records 后重新打开验证自动迁移
+    if (!db.Open(db_file)) {
+        std::cerr << "[FAIL] Failed to open " << db_file << std::endl;
+        std::exit(1);
+    }
+    db.SaveScore("dino", 880, 7);
+    db.SaveScore("snake", 1400, 3);
+    db.Close();
+
+    // 抹除 personal_records 与 record_sync_queue 以模拟纯 v1.2.0 老表结构升级（保留未同步的 sync_queue）
+    {
+        sqlite3* raw = nullptr;
+        if (sqlite3_open(db_file.c_str(), &raw) != SQLITE_OK || !raw) {
+            std::cerr << "[FAIL] Failed to open raw sqlite for migration test!" << std::endl;
+            std::exit(1);
+        }
+        sqlite3_exec(raw, "DROP TABLE IF EXISTS personal_records;", nullptr, nullptr, nullptr);
+        sqlite3_exec(raw, "DROP TABLE IF EXISTS record_sync_queue;", nullptr, nullptr, nullptr);
+        sqlite3_close(raw);
+    }
+    if (!db.Open(db_file)) {
+        std::cerr << "[FAIL] Failed to reopen upgraded " << db_file << std::endl;
+        std::exit(1);
+    }
+    if (db.GetParamHighScore("dino", StandardParamKeyForGame("dino")) != 880 ||
+        db.GetParamHighScore("snake", StandardParamKeyForGame("snake")) != 1400 ||
+        db.GetPendingParamSyncCount() < 2) {
+        std::cerr << "[FAIL] Legacy leaderboards/sync_queue -> v1.3.0 migration failed! pending="
+                  << db.GetPendingParamSyncCount() << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] v1.2.0 -> v1.3.0 legacy leaderboards & unsynced sync_queue migration verified (dino=880, snake=1400)" << std::endl;
+
+    // 2. 稀疏参数联表写入（含自定义非预设 alpha=1.37x 及 Mario 通关标志）+ Dino 实战落盘验证
+    db.SaveRunRecord("dino", RunParamKey{"small", "high", 137}, 920, 4, false);
+    db.SaveRunRecord("dino", RunParamKey{"large", "low", 50}, 650, 2, false);
+    db.SaveRunRecord("snake", RunParamKey{"default", "extra_high", 200}, 2100, 6, false);
+    db.SaveRunRecord("tetris", RunParamKey{"default", "high", 150}, 4200, 9, false);
+    db.SaveRunRecord("mario", RunParamKey{"default", "medium", 100}, 15800, 14, true);
+
+    if (db.GetParamHighScore("dino", RunParamKey{"small", "high", 137}) != 920 ||
+        db.GetParamHighScore("snake", RunParamKey{"default", "extra_high", 200}) != 2100 ||
+        db.GetParamHighScore("tetris", RunParamKey{"default", "high", 150}) != 4200) {
+        std::cerr << "[FAIL] Sparse personal_records storage mismatch!" << std::endl;
+        std::exit(1);
+    }
+
+    auto mario_recs = db.GetPersonalRecords("mario");
+    if (mario_recs.size() != 1 || !mario_recs[0].best_cleared || mario_recs[0].high_score != 15800) {
+        std::cerr << "[FAIL] Mario cleared flag or record persistence failed!" << std::endl;
+        std::exit(1);
+    }
+
+    // 验证 DinoGame 使用自定义参数死亡后自动按参数桶写入 personal_records
+    {
+        GameplayOverride ov{true, SpeedTier::High, true, 1.5f, true, DinoMapSize::Small};
+        DinoGame dino;
+        dino.SetGameplayOverride(ov);
+        dino.Init(120, 60);
+        dino.ForceClearObstacles();
+        for (int i = 0; i < 60; ++i) dino.Update(0.016f);
+        dino.ForceSpawnObstacle(ObstacleType::CactusSingle, dino.GetDinoX() + 3.0f);
+        dino.Update(0.016f);
+        if (!dino.IsGameOver() || db.GetParamHighScore("dino", RunParamKey{"small", "high", 150}) <= 0) {
+            std::cerr << "[FAIL] DinoGame did not persist score under active (small, high, 150) bucket!" << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] Sparse parameter matrix persistence (preset + 1.37x + Mario clear + DinoGame hook) verified" << std::endl;
+
+    // 3. ExportProfileSnapshot 严格排除敏感键与每日/幽灵数据
+    db.SetNickname("测试玩家_Geek");
+    db.SetConfig("lang", "zh");
+    db.SetConfig("palette", "matrix");
+    db.SetConfig("tuning.dino.speed", "high");
+    db.SetConfig("bind.pause", "KeyP");
+    db.SetConfig("cloud_endpoint", "https://secret.example.workers.dev");
+    db.SetConfig("cloud_api_key", "super-secret-api-key");
+    db.SaveDailyRecord("2026-12-20", "dino", 9999, 12000, false);
+    db.MarkProfileDirty(1700000100LL);
+
+    ProfileSnapshot snap = db.ExportProfileSnapshot();
+    if (snap.nickname != "测试玩家_Geek" ||
+        snap.profile_updated_at != 1700000100LL ||
+        snap.profile_json.find("\"lang\":\"zh\"") == std::string::npos ||
+        snap.profile_json.find("\"palette\":\"matrix\"") == std::string::npos ||
+        snap.profile_json.find("\"tuning.dino.speed\":\"high\"") == std::string::npos ||
+        snap.profile_json.find("\"bind.pause\":\"KeyP\"") == std::string::npos ||
+        snap.profile_json.find("sync_code") != std::string::npos ||
+        snap.profile_json.find("cloud_api_key") != std::string::npos ||
+        snap.profile_json.find("super-secret-api-key") != std::string::npos ||
+        snap.profile_json.find("cloud_endpoint") != std::string::npos ||
+        snap.profile_json.find("device_id") != std::string::npos ||
+        snap.profile_json.find("daily_records") != std::string::npos) {
+        std::cerr << "[FAIL] ExportProfileSnapshot leaked secrets or missed synced preferences! json="
+                  << snap.profile_json << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] Tier-2 ExportProfileSnapshot secret exclusion & preference coverage verified" << std::endl;
+
+    // 4. MergeCloudArchive: MAX 记录合并 + LWW 时间戳拒绝旧配置 & 采纳新配置
+    CloudArchivePayload stale_archive;
+    stale_archive.public_id = "AB12CD34";
+    stale_archive.nickname = "StaleCloudNick";
+    stale_archive.profile_json = "{\"lang\":\"en\",\"palette\":\"amber\"}";
+    stale_archive.profile_updated_at = 1700000050LL; // older than local 1700000100
+    stale_archive.week_id = GetCurrentUtc8WeekInfo().week_id;
+    stale_archive.personal_records.push_back(ParamRecord{"dino", "", RunParamKey{"medium", "medium", 100}, 1999, 10, 25, false, ""});
+    stale_archive.personal_records.push_back(ParamRecord{"tetris", "", RunParamKey{"default", "high", 150}, 1000, 1, 1, false, ""}); // lower than local 4200
+    stale_archive.personal_records.push_back(ParamRecord{"hacked_game", "", RunParamKey{"default", "medium", 100}, 99999, 1, 1, false, ""}); // invalid game_id must be ignored
+
+    MergeResult r1 = db.MergeCloudArchive(stale_archive);
+    if (!r1.ok || r1.preferences_updated || !r1.profile_local_ahead ||
+        db.GetNickname() != "测试玩家_Geek" ||
+        db.GetConfig("palette") != "matrix" ||
+        db.GetPublicId() != "AB12CD34" ||
+        db.GetParamHighScore("dino", StandardParamKeyForGame("dino")) != 1999 ||
+        db.GetParamHighScore("tetris", RunParamKey{"default", "high", 150}) != 4200 ||
+        !db.GetPersonalRecords("hacked_game").empty() ||
+        r1.local_ahead_queued <= 0) {
+        std::cerr << "[FAIL] MergeCloudArchive MAX/stale-LWW verification failed!" << std::endl;
+        std::exit(1);
+    }
+
+    CloudArchivePayload newer_archive;
+    newer_archive.public_id = "AB12CD34";
+    newer_archive.nickname = "NewerCloudNick";
+    newer_archive.profile_json = "{\"lang\":\"en\",\"palette\":\"gameboy\",\"tuning.snake.speed\":\"low\"}";
+    newer_archive.profile_updated_at = 1700000200LL; // newer than local
+    newer_archive.week_id = GetCurrentUtc8WeekInfo().week_id;
+
+    MergeResult r2 = db.MergeCloudArchive(newer_archive);
+    if (!r2.ok || !r2.preferences_updated ||
+        db.GetNickname() != "NewerCloudNick" ||
+        db.GetConfig("lang") != "en" ||
+        db.GetConfig("palette") != "gameboy" ||
+        db.GetConfig("tuning.snake.speed") != "low" ||
+        db.IsProfileDirty()) {
+        std::cerr << "[FAIL] MergeCloudArchive newer-LWW application failed!" << std::endl;
+        std::exit(1);
+    }
+
+    // 5. MarkProfileDirty 同秒单调递增校验（防止同秒连改导致 LWW 丢失）
+    db.MarkProfileDirty();
+    int64_t ts1 = db.GetProfileUpdatedAt();
+    db.MarkProfileDirty();
+    int64_t ts2 = db.GetProfileUpdatedAt();
+    if (ts2 <= ts1) {
+        std::cerr << "[FAIL] MarkProfileDirty did not strictly advance profile_updated_at! ts1="
+                  << ts1 << ", ts2=" << ts2 << std::endl;
+        std::exit(1);
+    }
+
+    db.Close();
+    CleanupSqliteTestFiles(db_file);
+    std::cout << "[PASS] Bidirectional MergeCloudArchive (MAX records + LWW prefs + local-ahead requeue) verified" << std::endl;
+}
+
+// v1.3.0 Task 6 & 7: SettingsOverlay 内联 UTF-8 文本编辑、关闭单次批推与 LeaderboardCenter 6 页签渲染自测
+void RunLeaderboardCenterAndSettingsAccountSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.3.0] Running Settings Account Inline-Edit & LeaderboardCenter Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    const std::string db_file = "test_v130_ui.db";
+    CleanupSqliteTestFiles(db_file);
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open(db_file)) {
+        std::cerr << "[FAIL] Failed to open " << db_file << std::endl;
+        std::exit(1);
+    }
+
+    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    cloud.Stop();
+    cloud.SetEndpoint("");
+    GameplayConfig::Instance().ResetToDefaults(true);
+    I18n::Instance().SetPreference(LangPreference::Zh, true);
+
+    TerminalCanvas canvas(100, 56);
+    SettingsOverlay settings;
+    settings.Open();
+
+    // 1. Nickname 内联 UTF-8 中文编辑 + Backspace 退格整字 + 保存
+    settings.SelectRow(SettingsOverlay::RowNickname);
+    settings.HandleInput(KeyCode::Enter, canvas);
+    if (!settings.IsEditingText() || settings.GetEditTarget() != SettingsOverlay::EditTarget::Nickname) {
+        std::cerr << "[FAIL] SettingsOverlay did not enter Nickname inline edit mode!" << std::endl;
+        std::exit(1);
+    }
+    settings.HandleTextEvent(TextInputEvent{TextEventType::DeleteAll, ""}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Char, "极"}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Char, "客"}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Char, "王"}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Backspace, ""}, canvas); // 应完整删除 3 字节中文字符 "王"
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Char, "A"}, canvas);
+    settings.Render(canvas); // 覆盖编辑态光标渲染
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Enter, ""}, canvas);
+    if (settings.IsEditingText() || db.GetNickname() != "极客A") {
+        std::cerr << "[FAIL] Nickname UTF-8 inline edit failed! got=" << db.GetNickname() << std::endl;
+        std::exit(1);
+    }
+
+    // 2. Escape 取消编辑不得篡改已有昵称
+    settings.HandleInput(KeyCode::Enter, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::DeleteAll, ""}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Char, "CanceledName"}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Escape, ""}, canvas);
+    if (settings.IsEditingText() || db.GetNickname() != "极客A") {
+        std::cerr << "[FAIL] Escape did not cancel Nickname inline edit cleanly!" << std::endl;
+        std::exit(1);
+    }
+
+    // 3. Sync Code 脱敏显隐切换 & 无效同步码拒绝（保留原本地码）
+    std::string orig_code = db.GetSyncCode();
+    settings.SelectRow(SettingsOverlay::RowSyncCode);
+    if (settings.IsSyncCodeRevealed()) {
+        std::cerr << "[FAIL] SyncCode should be masked by default!" << std::endl;
+        std::exit(1);
+    }
+    settings.HandleInput(KeyCode::Right, canvas);
+    if (!settings.IsSyncCodeRevealed()) {
+        std::cerr << "[FAIL] Right key did not toggle SyncCode reveal!" << std::endl;
+        std::exit(1);
+    }
+    settings.HandleInput(KeyCode::Left, canvas);
+    settings.HandleInput(KeyCode::Enter, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Char, "INVALID-0000"}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Enter, ""}, canvas);
+    if (db.GetSyncCode() != orig_code) {
+        std::cerr << "[FAIL] Invalid SyncCode modified local sync_code!" << std::endl;
+        std::exit(1);
+    }
+
+    // 4. Cloud Endpoint 内联编辑（拒绝空主机 URL、接受有效 URL、窄屏编辑渲染 + offline 切换）
+    settings.SelectRow(SettingsOverlay::RowCloudEndpoint);
+    settings.HandleInput(KeyCode::Enter, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::DeleteAll, ""}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Char, "https://"}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Enter, ""}, canvas);
+    if (cloud.GetEndpoint() == "https://" || !cloud.GetEndpoint().empty()) {
+        std::cerr << "[FAIL] Empty-host URL 'https://' should be rejected! got=" << cloud.GetEndpoint() << std::endl;
+        std::exit(1);
+    }
+    settings.HandleInput(KeyCode::Enter, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::DeleteAll, ""}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Char, "https://demo.workers.dev/"}, canvas);
+    {
+        TerminalCanvas narrow_edit(44, 20);
+        settings.Render(narrow_edit); // 验证极窄视口下长 URL 内联尾部滚动渲染不越界
+    }
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Enter, ""}, canvas);
+    if (cloud.GetEndpoint() != "https://demo.workers.dev") {
+        std::cerr << "[FAIL] Inline CloudEndpoint URL edit failed! got=" << cloud.GetEndpoint() << std::endl;
+        std::exit(1);
+    }
+    settings.HandleInput(KeyCode::Enter, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::DeleteAll, ""}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Char, "offline"}, canvas);
+    settings.HandleTextEvent(TextInputEvent{TextEventType::Enter, ""}, canvas);
+    if (cloud.IsConfigured() || !cloud.IsForcedOffline()) {
+        std::cerr << "[FAIL] Inline CloudEndpoint offline toggle failed!" << std::endl;
+        std::exit(1);
+    }
+    cloud.SetEndpoint("");
+
+    // 5. 关闭设置时单次批量推送校验（期间多次改设置未提前推，关闭时仅触发一次）
+    settings.SelectRow(SettingsOverlay::RowAudio);
+    settings.HandleInput(KeyCode::Enter, canvas);
+    settings.SelectRow(SettingsOverlay::RowDinoSpeed);
+    settings.HandleInput(KeyCode::Right, canvas);
+    if (settings.ConsumeProfilePushedOnClose()) {
+        std::cerr << "[FAIL] Profile should not push before Settings closes!" << std::endl;
+        std::exit(1);
+    }
+    // 紧凑与宽屏渲染验证
+    TerminalCanvas compact_s(60, 20);
+    settings.Render(compact_s);
+    settings.Close();
+    if (!settings.ConsumeProfilePushedOnClose() || !db.IsProfileDirty()) {
+        std::cerr << "[FAIL] SettingsOverlay did not fire batched profile push on Close!" << std::endl;
+        std::exit(1);
+    }
+    if (settings.ConsumeProfilePushedOnClose()) {
+        std::cerr << "[FAIL] ConsumeProfilePushedOnClose did not reset after consume!" << std::endl;
+        std::exit(1);
+    }
+    std::cout << "[PASS] SettingsOverlay UTF-8 inline edit, SyncCode mask, Endpoint toggle & batched close push verified" << std::endl;
+
+    // 6. LeaderboardCenter 6 页签导航、周/历史切换、参数筛选器与 [My Data] 矩阵多视口双语渲染
+    db.SaveRunRecord("dino", RunParamKey{"medium", "medium", 100}, 1500, 12, false);
+    db.SaveRunRecord("dino", RunParamKey{"small", "high", 137}, 920, 4, false);
+    db.SaveRunRecord("snake", RunParamKey{"default", "medium", 100}, 1800, 5, false);
+    db.SaveRunRecord("tetris", RunParamKey{"default", "high", 150}, 3600, 8, false);
+    db.SaveRunRecord("mario", RunParamKey{"default", "medium", 100}, 16200, 15, true);
+
+    LeaderboardCenter lb;
+    lb.Open(LeaderboardTab::Overall);
+    if (!lb.IsOpen() || lb.GetActiveTab() != LeaderboardTab::Overall || lb.GetScope() != LeaderboardScope::Weekly) {
+        std::cerr << "[FAIL] LeaderboardCenter initial state wrong!" << std::endl;
+        std::exit(1);
+    }
+    lb.HandleInput(KeyCode::KeyW);
+    if (lb.GetScope() != LeaderboardScope::AllTime) {
+        std::cerr << "[FAIL] LeaderboardCenter Weekly/AllTime toggle failed!" << std::endl;
+        std::exit(1);
+    }
+    lb.HandleInput(KeyCode::Key2); // Dino tab
+    if (lb.GetActiveTab() != LeaderboardTab::Dino ||
+        !IsStandardRankedConfig("dino", lb.GetGameFilter("dino"))) {
+        std::cerr << "[FAIL] Dino tab did not default to Standard Ranked Config!" << std::endl;
+        std::exit(1);
+    }
+    lb.HandleInput(KeyCode::KeyM); // medium -> small
+    lb.HandleInput(KeyCode::KeyS); // medium -> low
+    lb.HandleInput(KeyCode::KeyF); // 100 -> 0
+    RunParamKey df = lb.GetGameFilter("dino");
+    if (df.map_size != "small" || df.speed_tier != "low" || df.accel_bps != 0) {
+        std::cerr << "[FAIL] Dino tab parameter filter keys M/S/F failed! got=" << df.ToCanonicalKey() << std::endl;
+        std::exit(1);
+    }
+    lb.HandleInput(KeyCode::Key0); // Reset back to standard
+    if (!IsStandardRankedConfig("dino", lb.GetGameFilter("dino"))) {
+        std::cerr << "[FAIL] [0] reset to Standard filter failed!" << std::endl;
+        std::exit(1);
+    }
+
+    // 切至 [6] 我的数据 并遍历所有游戏/地图及宽/中/窄三套视口 + 中英双语渲染
+    lb.HandleInput(KeyCode::Key6);
+    if (lb.GetActiveTab() != LeaderboardTab::MyData) {
+        std::cerr << "[FAIL] Key6 did not open MyData tab!" << std::endl;
+        std::exit(1);
+    }
+    lb.HandleInput(KeyCode::KeyM); // Dino map -> small (triggers non-preset 1.37x overflow line!)
+    if (lb.GetMyDataDinoMap() != "small") {
+        std::cerr << "[FAIL] MyData Dino map switch failed!" << std::endl;
+        std::exit(1);
+    }
+
+    const int sizes[3][2] = {{120, 80}, {80, 44}, {60, 26}};
+    for (int lang_i = 0; lang_i < 2; ++lang_i) {
+        I18n::Instance().SetPreference(lang_i == 0 ? LangPreference::Zh : LangPreference::En, false);
+        for (const auto& sz : sizes) {
+            TerminalCanvas vc(sz[0], sz[1]);
+            for (int t = 0; t < static_cast<int>(LeaderboardTab::Count); ++t) {
+                lb.SetActiveTab(static_cast<LeaderboardTab>(t));
+                lb.Update(0.05f);
+                lb.Render(vc);
+            }
+            // Test narrow horizontal paging & game switching inside MyData
+            lb.SetActiveTab(LeaderboardTab::MyData);
+            lb.HandleInput(KeyCode::Right);
+            lb.Render(vc);
+            lb.HandleInput(KeyCode::Down); // snake
+            lb.Render(vc);
+            lb.HandleInput(KeyCode::Down); // tetris
+            lb.Render(vc);
+            lb.HandleInput(KeyCode::Down); // mario
+            lb.Render(vc);
+            lb.HandleInput(KeyCode::Down); // back to dino
+        }
+    }
+    lb.HandleInput(KeyCode::Escape);
+    if (lb.IsOpen()) {
+        std::cerr << "[FAIL] LeaderboardCenter did not close on Escape!" << std::endl;
+        std::exit(1);
+    }
+
+    GameplayConfig::Instance().ResetToDefaults(true);
+    RetroAudio::Instance().SetMuted(false, false);
+    I18n::Instance().SetPreference(LangPreference::Auto, true);
+    db.Close();
+    CleanupSqliteTestFiles(db_file);
+    std::cout << "[PASS] LeaderboardCenter 6 tabs, Weekly/AllTime, M/S/F/0 filters & EN/ZH 120x80/80x44/60x26 Matrix verified" << std::endl;
+}
+
 // CLI 帮助手册
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.2.0\n";
+    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.3.0\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Interactive Lobby & Direct Game Dispatch:\n";
     std::cout << "    retro                 Launch Interactive ASCII Art Lobby\n";
@@ -3333,34 +4347,36 @@ void ShowRetroGuide() {
     std::cout << "    retro tetris          Launch Classic Retro Tetris\n";
     std::cout << "    retro mario           Launch Retro Pixel Mario Platformer\n";
     std::cout << "    retro demo            Launch Day 1 Bouncy Ball Engine Demo\n\n";
+    std::cout << "  Cloud Archive, Weekly Leaderboards & Personal Data Center (v1.3.0):\n";
+    std::cout << "    retro rank [overall|dino|snake|tetris|mario] [--scope weekly|alltime]\n";
+    std::cout << "               [--map small|medium|large] [--speed <tier>] [--accel <alpha>]\n";
+    std::cout << "    retro stats [game]    Print lifetime/weekly stats & 2D parameter matrix\n";
+    std::cout << "    retro account show [--reveal]      Inspect profile & masked Sync Code\n";
+    std::cout << "    retro account link <RETRO-XXXX-XXXX>  Recover & merge cloud archive\n";
+    std::cout << "    retro sync            Bidirectional sync (pull+merge & push records)\n";
+    std::cout << "    retro config          Configure cloud URL, nickname, theme & tuning\n";
+    std::cout << "    retro help            Display this command reference\n\n";
     std::cout << "  Per-Game Speed Tiers, Accel Alpha & Dino Map Size (v1.2.0):\n";
     std::cout << "    retro <dino|snake|tetris> --speed <low|medium|high|extra_high>\n";
     std::cout << "                              --accel <0.0..3.0>  (0.0=flat, 1.0=std)\n";
-    std::cout << "    retro dino --map <small|medium|large>  (Fixed centered arena)\n";
-    std::cout << "    retro config set-speed <game> <tier>   Persist per-game speed tier\n";
-    std::cout << "    retro config set-accel <game> <alpha>  Persist per-game accel alpha\n";
-    std::cout << "    retro config set-map <size>            Persist Dino arena size\n\n";
-    std::cout << "  Daily Seed Challenge & Ghost Racing (v1.1.0, locks standard speed/map):\n";
+    std::cout << "    retro dino --map <small|medium|large>  (Fixed centered arena)\n\n";
+    std::cout << "  Daily Seed Challenge & Ghost Racing (v1.1.0, local-only):\n";
     std::cout << "    retro daily <game> [--seed <word>] [--ghost <file.rghost>]\n";
     std::cout << "    retro <game> --ghost <file.rghost>   Auto-match ghost's seed & race\n";
     std::cout << "    retro ghost info <file.rghost>       Inspect .rghost metadata & CRC32\n\n";
-    std::cout << "  Cloud Leaderboard & Configuration:\n";
-    std::cout << "    retro rank [game]     Show local records & cloud global Top 10\n";
-    std::cout << "    retro sync            Force sync offline scores to Cloudflare D1\n";
-    std::cout << "    retro config          Configure cloud, theme, lang & gameplay tuning\n";
-    std::cout << "    retro help            Display this command reference\n\n";
     std::cout << "  Automated Verification:\n";
-    std::cout << "    retro --test-all      Run full offline automated suite (v1.2.0 + All)\n";
+    std::cout << "    retro --test-all      Run full offline automated suite (v1.3.0 + All)\n";
+    std::cout << "    retro --test-cloud [url]  Run cloud sync & E2E mock HTTP tests\n";
     std::cout << "    retro --test-games    Run headless automated tests for all 4 games\n";
-    std::cout << "    retro --test-lobby    Run Day 7 ASCII lobby & 4-theme palette tests\n";
+    std::cout << "    retro --test-lobby    Run ASCII lobby & 4-theme palette tests\n";
     std::cout << "    retro --test-db       Run SQLite3 automated integration tests\n";
-    std::cout << "    retro --test-cloud    Run Day 6 cloud sync & offline tests\n";
     std::cout << "    retro --test-render   Run 60 FPS delta rendering benchmark\n\n";
-    std::cout << "  Global & Ghost Hotkeys (All Customizable via [O]):\n";
+    std::cout << "  Global & Lobby Hotkeys (Customizable via [O]):\n";
+    std::cout << "    [L]       Lobby: Open 6-Tab Leaderboard & Personal Data Center\n";
+    std::cout << "    [O / F1]  Open Settings (Account, Cloud Sync Code, Tuning & Keybinds)\n";
     std::cout << "    [D]       Lobby: Toggle Free Play / Daily Seed Challenge\n";
     std::cout << "    [V]       In-Game: Show / Hide Trajectory Ghost Overlay\n";
     std::cout << "    [X]       Settlement: Export .rghost (shows full saved file path)\n";
-    std::cout << "    [O / F1]  Open Settings (Speed Tiers, Accel a, Map & Keybinds)\n";
     std::cout << "    [H / ?]   Open Dynamic Bilingual Controls Manual\n";
     std::cout << "    [G / F2]  Quick Switch Language (EN / ZH, default: OS locale)\n";
     std::cout << "    [T]       Hot-swap Retro Theme (NES / Matrix / GameBoy / Amber)\n";
@@ -3401,8 +4417,11 @@ int main(int argc, char* argv[]) {
     } else if (command == "sync") {
         return RunSyncCommand();
     } else if (command == "rank") {
-        std::string game_filter = (argc >= 3) ? argv[2] : "";
-        return RunRankCommand(game_filter);
+        return RunRankCommand(argc, argv);
+    } else if (command == "stats") {
+        return RunStatsCommand(argc, argv);
+    } else if (command == "account") {
+        return RunAccountCommand(argc, argv);
     } else if (command == "config") {
         return RunConfigCommand(argc, argv);
     } else if (command == "--test-all") {
@@ -3416,11 +4435,14 @@ int main(int argc, char* argv[]) {
         RunDailyDeterminismAndGhostGamesSelfTest();
         RunDailyLobbyAndSettingsSelfTest();
         RunV120TuningAndFixesSelfTest();
+        RunCloudTypesAndWeekSelfTest();
+        RunPersonalMatrixAndProfileMergeSelfTest();
+        RunLeaderboardCenterAndSettingsAccountSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();
         RunCloudSelfTest("");
-        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.2.0 SELF-TEST SUITE PASSED 100%!\n";
+        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.3.0 SELF-TEST SUITE PASSED 100%!\n";
         return 0;
     } else if (command == "--test-games") {
         RunGamesSelfTest();

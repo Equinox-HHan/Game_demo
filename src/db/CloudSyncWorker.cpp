@@ -2,18 +2,28 @@
 #include "db/LocalDatabase.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cctype>
-#include <cstdlib>
+#include <cerrno>
+#include <chrono>
+#include <climits>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <sstream>
 
 #if defined(_WIN32) || defined(_WIN64)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <winhttp.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace retro {
@@ -47,11 +57,45 @@ std::string FormatWinHttpError(DWORD err) {
 }
 #endif
 
-// 轻量 JSON 字段解析工具 (零外部依赖，适配 Worker 固定 Schema)
+// ---------- Zero-Dependency Safe JSON Parser Helpers ----------
+
 void SkipWs(const std::string& s, size_t& pos) {
     while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) {
         ++pos;
     }
+}
+
+void AppendUtf8Codepoint(std::string& out, uint32_t cp) {
+    if (cp <= 0x7Fu) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | ((cp >> 6) & 0x1Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | ((cp >> 12) & 0x0Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0x10FFFFu) {
+        out.push_back(static_cast<char>(0xF0u | ((cp >> 18) & 0x07u)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+bool ParseHex4(const std::string& s, size_t pos, uint32_t& out) {
+    if (pos + 4 > s.size()) return false;
+    uint32_t val = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        char c = s[pos + i];
+        val <<= 4;
+        if (c >= '0' && c <= '9') val |= static_cast<uint32_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') val |= static_cast<uint32_t>(10 + (c - 'a'));
+        else if (c >= 'A' && c <= 'F') val |= static_cast<uint32_t>(10 + (c - 'A'));
+        else return false;
+    }
+    out = val;
+    return true;
 }
 
 bool ParseJsonStringAt(const std::string& s, size_t& pos, std::string& out) {
@@ -71,6 +115,16 @@ bool ParseJsonStringAt(const std::string& s, size_t& pos, std::string& out) {
                 case 'n': out.push_back('\n'); break;
                 case 'r': out.push_back('\r'); break;
                 case 't': out.push_back('\t'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case 'u': {
+                    uint32_t cp = 0;
+                    if (ParseHex4(s, pos, cp)) {
+                        pos += 4;
+                        AppendUtf8Codepoint(out, cp);
+                    }
+                    break;
+                }
                 default: out.push_back(esc); break;
             }
         } else {
@@ -80,129 +134,317 @@ bool ParseJsonStringAt(const std::string& s, size_t& pos, std::string& out) {
     return false;
 }
 
-bool ExtractJsonString(const std::string& obj, const std::string& key, std::string& out) {
-    std::string pattern = "\"" + key + "\"";
-    size_t pos = obj.find(pattern);
-    while (pos != std::string::npos) {
-        size_t cur = pos + pattern.size();
-        SkipWs(obj, cur);
-        if (cur < obj.size() && obj[cur] == ':') {
-            ++cur;
-            return ParseJsonStringAt(obj, cur, out);
+// Find a top-level field's value position inside a JSON object string (ignoring nested objects/arrays & string literals)
+bool FindTopLevelFieldValuePos(const std::string& obj, const std::string& target_key, size_t& out_val_pos) {
+    size_t pos = 0;
+    SkipWs(obj, pos);
+    if (pos >= obj.size() || obj[pos] != '{') return false;
+    ++pos;
+
+    int depth = 1;
+    bool expect_key = true;
+    while (pos < obj.size() && depth > 0) {
+        SkipWs(obj, pos);
+        if (pos >= obj.size()) break;
+        char c = obj[pos];
+
+        if (depth == 1 && expect_key) {
+            if (c == '}') return false;
+            if (c == ',') {
+                ++pos;
+                continue;
+            }
+            if (c != '"') return false;
+            std::string key;
+            if (!ParseJsonStringAt(obj, pos, key)) return false;
+            SkipWs(obj, pos);
+            if (pos >= obj.size() || obj[pos] != ':') return false;
+            ++pos;
+            SkipWs(obj, pos);
+            if (key == target_key) {
+                out_val_pos = pos;
+                return true;
+            }
+            expect_key = false;
+            continue;
         }
-        pos = obj.find(pattern, pos + 1);
+
+        // Skip value at depth 1 or inside nested structures
+        if (c == '"') {
+            std::string dummy;
+            if (!ParseJsonStringAt(obj, pos, dummy)) return false;
+        } else if (c == '{' || c == '[') {
+            ++depth;
+            ++pos;
+        } else if (c == '}' || c == ']') {
+            --depth;
+            ++pos;
+            if (depth == 1) expect_key = false;
+        } else if (c == ',' && depth == 1) {
+            ++pos;
+            expect_key = true;
+        } else {
+            ++pos;
+        }
     }
     return false;
+}
+
+bool ExtractBalancedSpan(const std::string& s, size_t start_pos, char open_ch, char close_ch, std::string& out) {
+    if (start_pos >= s.size() || s[start_pos] != open_ch) return false;
+    int depth = 0;
+    bool in_string = false;
+    bool escaped = false;
+    for (size_t i = start_pos; i < s.size(); ++i) {
+        char c = s[i];
+        if (in_string) {
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') in_string = false;
+            continue;
+        }
+        if (c == '"') {
+            in_string = true;
+        } else if (c == open_ch) {
+            ++depth;
+        } else if (c == close_ch) {
+            --depth;
+            if (depth == 0) {
+                out = s.substr(start_pos, i - start_pos + 1);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool ExtractJsonString(const std::string& obj, const std::string& key, std::string& out) {
+    size_t val_pos = 0;
+    if (!FindTopLevelFieldValuePos(obj, key, val_pos)) return false;
+    return ParseJsonStringAt(obj, val_pos, out);
+}
+
+bool ExtractJsonInt64(const std::string& obj, const std::string& key, int64_t& out) {
+    size_t cur = 0;
+    if (!FindTopLevelFieldValuePos(obj, key, cur)) return false;
+    SkipWs(obj, cur);
+    if (cur >= obj.size()) return false;
+    size_t start = cur;
+    if (obj[cur] == '-') ++cur;
+    if (cur >= obj.size() || !std::isdigit(static_cast<unsigned char>(obj[cur]))) {
+        return false;
+    }
+    while (cur < obj.size() && std::isdigit(static_cast<unsigned char>(obj[cur]))) {
+        ++cur;
+    }
+    std::string num_str = obj.substr(start, cur - start);
+    errno = 0;
+    char* endptr = nullptr;
+    long long parsed = std::strtoll(num_str.c_str(), &endptr, 10);
+    if (endptr == num_str.c_str() || *endptr != '\0') return false;
+    if (errno == ERANGE) {
+        out = (parsed < 0) ? INT64_MIN : INT64_MAX;
+        return true;
+    }
+    out = static_cast<int64_t>(parsed);
+    return true;
 }
 
 bool ExtractJsonInt(const std::string& obj, const std::string& key, int& out) {
-    std::string pattern = "\"" + key + "\"";
-    size_t pos = obj.find(pattern);
-    while (pos != std::string::npos) {
-        size_t cur = pos + pattern.size();
-        SkipWs(obj, cur);
-        if (cur < obj.size() && obj[cur] == ':') {
-            ++cur;
-            SkipWs(obj, cur);
-            if (cur >= obj.size()) return false;
-            bool neg = false;
-            if (obj[cur] == '-') {
-                neg = true;
-                ++cur;
-            }
-            if (cur >= obj.size() || !std::isdigit(static_cast<unsigned char>(obj[cur]))) {
-                return false;
-            }
-            long long val = 0;
-            while (cur < obj.size() && std::isdigit(static_cast<unsigned char>(obj[cur]))) {
-                val = val * 10 + (obj[cur] - '0');
-                ++cur;
-            }
-            out = static_cast<int>(neg ? -val : val);
-            return true;
-        }
-        pos = obj.find(pattern, pos + 1);
+    int64_t v = 0;
+    if (!ExtractJsonInt64(obj, key, v)) return false;
+    v = std::clamp<int64_t>(v, static_cast<int64_t>(INT_MIN), static_cast<int64_t>(INT_MAX));
+    out = static_cast<int>(v);
+    return true;
+}
+
+std::string SanitizeHeaderValue(const std::string& raw) {
+    std::string clean;
+    clean.reserve(raw.size());
+    for (unsigned char c : raw) {
+        if (c < 0x20 || c == 0x7F) continue; // Strip CR/LF/control chars to prevent header injection
+        clean.push_back(static_cast<char>(c));
     }
-    return false;
+    return clean;
 }
 
 bool ExtractJsonBool(const std::string& obj, const std::string& key, bool& out) {
-    std::string pattern = "\"" + key + "\"";
-    size_t pos = obj.find(pattern);
-    while (pos != std::string::npos) {
-        size_t cur = pos + pattern.size();
-        SkipWs(obj, cur);
-        if (cur < obj.size() && obj[cur] == ':') {
-            ++cur;
-            SkipWs(obj, cur);
-            if (obj.compare(cur, 4, "true") == 0) {
-                out = true;
-                return true;
-            }
-            if (obj.compare(cur, 5, "false") == 0) {
-                out = false;
-                return true;
-            }
-            return false;
-        }
-        pos = obj.find(pattern, pos + 1);
+    size_t cur = 0;
+    if (!FindTopLevelFieldValuePos(obj, key, cur)) return false;
+    SkipWs(obj, cur);
+    if (obj.compare(cur, 4, "true") == 0) {
+        out = true;
+        return true;
+    }
+    if (obj.compare(cur, 5, "false") == 0) {
+        out = false;
+        return true;
     }
     return false;
 }
 
-bool ParseLeaderboardEntries(const std::string& json, std::vector<CloudRankEntry>& entries) {
-    entries.clear();
-    size_t key_pos = json.find("\"entries\"");
-    if (key_pos == std::string::npos) return false;
-    size_t arr_start = json.find('[', key_pos);
-    if (arr_start == std::string::npos) return false;
+bool ExtractJsonObject(const std::string& obj, const std::string& key, std::string& out_obj) {
+    size_t cur = 0;
+    if (!FindTopLevelFieldValuePos(obj, key, cur)) return false;
+    SkipWs(obj, cur);
+    if (cur >= obj.size() || obj[cur] != '{') return false;
+    return ExtractBalancedSpan(obj, cur, '{', '}', out_obj);
+}
 
-    // 扫描数组内所有顶层对象 {...}
-    size_t i = arr_start + 1;
+bool ExtractJsonArrayObjects(const std::string& obj, const std::string& key, std::vector<std::string>& out_objs) {
+    out_objs.clear();
+    size_t cur = 0;
+    if (!FindTopLevelFieldValuePos(obj, key, cur)) return false;
+    SkipWs(obj, cur);
+    if (cur >= obj.size() || obj[cur] != '[') return false;
+
+    std::string arr;
+    if (!ExtractBalancedSpan(obj, cur, '[', ']', arr)) return false;
+
     bool in_string = false;
     bool escaped = false;
     int brace_depth = 0;
-    size_t obj_start = std::string::npos;
+    size_t item_start = std::string::npos;
 
-    for (; i < json.size(); ++i) {
-        char c = json[i];
+    for (size_t i = 1; i + 1 < arr.size(); ++i) {
+        char c = arr[i];
         if (in_string) {
-            if (escaped) {
-                escaped = false;
-            } else if (c == '\\') {
-                escaped = true;
-            } else if (c == '"') {
-                in_string = false;
-            }
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') in_string = false;
             continue;
         }
         if (c == '"') {
             in_string = true;
             continue;
         }
-        if (c == ']' && brace_depth == 0) {
-            break;
-        }
         if (c == '{') {
-            if (brace_depth == 0) obj_start = i;
+            if (brace_depth == 0) item_start = i;
             ++brace_depth;
         } else if (c == '}') {
             --brace_depth;
-            if (brace_depth == 0 && obj_start != std::string::npos) {
-                std::string obj_str = json.substr(obj_start, i - obj_start + 1);
-                CloudRankEntry entry;
-                ExtractJsonInt(obj_str, "rank", entry.rank);
-                ExtractJsonString(obj_str, "device_id", entry.device_id);
-                ExtractJsonString(obj_str, "nickname", entry.nickname);
-                ExtractJsonInt(obj_str, "high_score", entry.high_score);
-                ExtractJsonInt(obj_str, "play_count", entry.play_count);
-                ExtractJsonInt(obj_str, "total_coins", entry.total_coins);
-                ExtractJsonString(obj_str, "updated_at", entry.updated_at);
-                if (entry.nickname.empty()) entry.nickname = "RetroGeek";
-                if (entry.rank <= 0) entry.rank = static_cast<int>(entries.size()) + 1;
-                entries.push_back(std::move(entry));
-                obj_start = std::string::npos;
+            if (brace_depth == 0 && item_start != std::string::npos) {
+                out_objs.push_back(arr.substr(item_start, i - item_start + 1));
+                item_start = std::string::npos;
             }
+        }
+    }
+    return true;
+}
+
+ParamRecord ParseParamRecordJson(const std::string& obj_str) {
+    ParamRecord rec;
+    ExtractJsonString(obj_str, "week_id", rec.week_id);
+    ExtractJsonString(obj_str, "game_id", rec.game_id);
+    ExtractJsonString(obj_str, "map_size", rec.params.map_size);
+    ExtractJsonString(obj_str, "speed_tier", rec.params.speed_tier);
+    ExtractJsonInt(obj_str, "accel_bps", rec.params.accel_bps);
+    ExtractJsonInt(obj_str, "high_score", rec.high_score);
+    ExtractJsonInt(obj_str, "play_count", rec.play_count);
+    ExtractJsonInt(obj_str, "total_coins", rec.total_coins);
+    int cleared_i = 0;
+    bool cleared_b = false;
+    if (ExtractJsonInt(obj_str, "best_cleared", cleared_i)) {
+        rec.best_cleared = (cleared_i != 0);
+    } else if (ExtractJsonBool(obj_str, "best_cleared", cleared_b)) {
+        rec.best_cleared = cleared_b;
+    }
+    rec.params = NormalizeParamKey(rec.game_id, rec.params);
+    return rec;
+}
+
+OverallRankEntry ParseOverallEntryJson(const std::string& obj_str, int fallback_rank) {
+    OverallRankEntry e;
+    ExtractJsonInt(obj_str, "rank", e.rank);
+    ExtractJsonString(obj_str, "public_id", e.public_id);
+    ExtractJsonString(obj_str, "nickname", e.nickname);
+    ExtractJsonInt(obj_str, "overall_score", e.overall_score);
+    ExtractJsonInt(obj_str, "dino_score", e.dino_score);
+    ExtractJsonInt(obj_str, "snake_score", e.snake_score);
+    ExtractJsonInt(obj_str, "tetris_score", e.tetris_score);
+    ExtractJsonInt(obj_str, "mario_score", e.mario_score);
+    ExtractJsonInt(obj_str, "dino_norm", e.dino_norm);
+    ExtractJsonInt(obj_str, "snake_norm", e.snake_norm);
+    ExtractJsonInt(obj_str, "tetris_norm", e.tetris_norm);
+    ExtractJsonInt(obj_str, "mario_norm", e.mario_norm);
+    ExtractJsonInt(obj_str, "total_coins", e.total_coins);
+    ExtractJsonInt(obj_str, "total_plays", e.total_plays);
+    if (e.nickname.empty()) e.nickname = "RetroGeek";
+    if (e.rank <= 0) e.rank = fallback_rank;
+    return e;
+}
+
+GameRankEntry ParseGameEntryJson(const std::string& obj_str, int fallback_rank) {
+    GameRankEntry e;
+    ExtractJsonInt(obj_str, "rank", e.rank);
+    ExtractJsonString(obj_str, "public_id", e.public_id);
+    ExtractJsonString(obj_str, "nickname", e.nickname);
+    ExtractJsonInt(obj_str, "high_score", e.high_score);
+    ExtractJsonInt(obj_str, "play_count", e.play_count);
+    ExtractJsonInt(obj_str, "total_coins", e.total_coins);
+    int clr_i = 0;
+    bool clr_b = false;
+    if (ExtractJsonInt(obj_str, "best_cleared", clr_i)) e.best_cleared = (clr_i != 0);
+    else if (ExtractJsonBool(obj_str, "best_cleared", clr_b)) e.best_cleared = clr_b;
+    ExtractJsonString(obj_str, "updated_at", e.updated_at);
+    if (e.nickname.empty()) e.nickname = "RetroGeek";
+    if (e.rank <= 0) e.rank = fallback_rank;
+    return e;
+}
+
+bool ParseLegacyLeaderboardEntries(const std::string& json, std::vector<CloudRankEntry>& entries) {
+    entries.clear();
+    std::vector<std::string> objs;
+    if (!ExtractJsonArrayObjects(json, "entries", objs)) return false;
+
+    for (size_t i = 0; i < objs.size(); ++i) {
+        CloudRankEntry entry;
+        ExtractJsonInt(objs[i], "rank", entry.rank);
+        ExtractJsonString(objs[i], "device_id", entry.device_id);
+        ExtractJsonString(objs[i], "public_id", entry.public_id);
+        ExtractJsonString(objs[i], "nickname", entry.nickname);
+        ExtractJsonInt(objs[i], "high_score", entry.high_score);
+        ExtractJsonInt(objs[i], "play_count", entry.play_count);
+        ExtractJsonInt(objs[i], "total_coins", entry.total_coins);
+        ExtractJsonString(objs[i], "updated_at", entry.updated_at);
+        if (entry.nickname.empty()) entry.nickname = "RetroGeek";
+        if (entry.rank <= 0) entry.rank = static_cast<int>(i) + 1;
+        entries.push_back(std::move(entry));
+    }
+    return true;
+}
+
+bool ParseCloudArchiveResponse(const std::string& json, CloudArchivePayload& out) {
+    out = CloudArchivePayload{};
+    bool ok = false;
+    if (!ExtractJsonBool(json, "ok", ok) || !ok) return false;
+
+    ExtractJsonString(json, "week_id", out.week_id);
+    ExtractJsonInt64(json, "seconds_until_reset", out.seconds_until_reset);
+
+    std::string acc_obj;
+    if (!ExtractJsonObject(json, "account", acc_obj)) return false;
+    ExtractJsonString(acc_obj, "account_id", out.account_id);
+    ExtractJsonString(acc_obj, "public_id", out.public_id);
+    ExtractJsonString(acc_obj, "nickname", out.nickname);
+    ExtractJsonString(acc_obj, "profile_json", out.profile_json);
+    ExtractJsonInt64(acc_obj, "profile_updated_at", out.profile_updated_at);
+    if (out.profile_json.empty()) out.profile_json = "{}";
+
+    std::vector<std::string> personal_objs;
+    if (ExtractJsonArrayObjects(json, "personal_records", personal_objs)) {
+        for (const auto& s : personal_objs) {
+            ParamRecord rec = ParseParamRecordJson(s);
+            if (!rec.game_id.empty()) out.personal_records.push_back(std::move(rec));
+        }
+    }
+
+    std::vector<std::string> weekly_objs;
+    if (ExtractJsonArrayObjects(json, "weekly_records", weekly_objs)) {
+        for (const auto& s : weekly_objs) {
+            ParamRecord rec = ParseParamRecordJson(s);
+            if (rec.week_id.empty()) rec.week_id = out.week_id;
+            if (!rec.game_id.empty()) out.weekly_records.push_back(std::move(rec));
         }
     }
 
@@ -232,7 +474,7 @@ std::string CloudSyncWorker::NormalizeEndpoint(std::string url) {
 std::string CloudSyncWorker::EscapeJson(const std::string& input) {
     std::string out;
     out.reserve(input.size() + 8);
-    for (char c : input) {
+    for (unsigned char c : input) {
         switch (c) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;
@@ -240,8 +482,8 @@ std::string CloudSyncWorker::EscapeJson(const std::string& input) {
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
             default:
-                if (static_cast<unsigned char>(c) >= 0x20) {
-                    out.push_back(c);
+                if (c >= 0x20) {
+                    out.push_back(static_cast<char>(c));
                 }
                 break;
         }
@@ -249,26 +491,69 @@ std::string CloudSyncWorker::EscapeJson(const std::string& input) {
     return out;
 }
 
+std::string CloudSyncWorker::MakeOverallCacheKey(LeaderboardScope scope) {
+    return std::string("overall|") + (scope == LeaderboardScope::AllTime ? "alltime" : "weekly");
+}
+
+std::string CloudSyncWorker::MakeGameCacheKey(const std::string& game_id,
+                                              LeaderboardScope scope,
+                                              const RunParamKey& params) {
+    RunParamKey norm = NormalizeParamKey(game_id, params);
+    return "game|" + ToLowerAsciiTrimmed(game_id) + "|" +
+           (scope == LeaderboardScope::AllTime ? "alltime" : "weekly") + "|" +
+           norm.ToCanonicalKey();
+}
+
 std::string CloudSyncWorker::GetEndpoint() const {
     const char* env_url = std::getenv("RETRO_CLOUD_URL");
     if (env_url && env_url[0] != '\0') {
-        return NormalizeEndpoint(env_url);
+        std::string norm = NormalizeEndpoint(env_url);
+        if (ToLowerAsciiTrimmed(norm) == "offline") return "";
+        return norm;
     }
     if (LocalDatabase::Instance().IsOpen()) {
         std::string cfg = LocalDatabase::Instance().GetConfig("cloud_endpoint", "");
         if (!cfg.empty()) {
+            std::string lower = ToLowerAsciiTrimmed(cfg);
+            if (lower == "offline" || lower == "none" || lower == "off") return "";
             return NormalizeEndpoint(cfg);
         }
+    }
+    if (kDefaultCloudEndpoint && kDefaultCloudEndpoint[0] != '\0') {
+        return NormalizeEndpoint(kDefaultCloudEndpoint);
     }
     return "";
 }
 
+bool CloudSyncWorker::IsUsingDefaultEndpoint() const {
+    const char* env_url = std::getenv("RETRO_CLOUD_URL");
+    if (env_url && env_url[0] != '\0') return false;
+    if (LocalDatabase::Instance().IsOpen()) {
+        std::string cfg = LocalDatabase::Instance().GetConfig("cloud_endpoint", "");
+        if (!cfg.empty()) return false;
+    }
+    return kDefaultCloudEndpoint && kDefaultCloudEndpoint[0] != '\0';
+}
+
+bool CloudSyncWorker::IsForcedOffline() const {
+    if (LocalDatabase::Instance().IsOpen()) {
+        std::string lower = ToLowerAsciiTrimmed(LocalDatabase::Instance().GetConfig("cloud_endpoint", ""));
+        if (lower == "offline" || lower == "none" || lower == "off") return true;
+    }
+    return false;
+}
+
 bool CloudSyncWorker::SetEndpoint(const std::string& url) {
     std::string clean = NormalizeEndpoint(url);
+    std::string lower = ToLowerAsciiTrimmed(clean);
+    if (lower == "offline" || lower == "none" || lower == "off") {
+        clean = "offline";
+    }
     if (!LocalDatabase::Instance().IsOpen()) return false;
     bool ok = LocalDatabase::Instance().SetConfig("cloud_endpoint", clean);
     if (ok) {
-        state_.store(clean.empty() ? CloudState::Unconfigured : CloudState::Idle);
+        InvalidateLeaderboardCache();
+        state_.store(IsConfigured() ? CloudState::Idle : CloudState::Unconfigured);
     }
     return ok;
 }
@@ -286,7 +571,7 @@ std::string CloudSyncWorker::GetApiKey() const {
 
 bool CloudSyncWorker::SetApiKey(const std::string& api_key) {
     if (!LocalDatabase::Instance().IsOpen()) return false;
-    return LocalDatabase::Instance().SetConfig("cloud_api_key", api_key);
+    return LocalDatabase::Instance().SetConfig("cloud_api_key", SanitizeHeaderValue(api_key));
 }
 
 bool CloudSyncWorker::IsConfigured() const {
@@ -316,23 +601,24 @@ std::string CloudSyncWorker::GetLastError() const {
     return last_error_;
 }
 
-void CloudSyncWorker::Start() {
+void CloudSyncWorker::Start(bool auto_pull) {
     if (running_.exchange(true)) {
-        return; // 已经在运行中
+        return;
     }
 
-    state_.store(IsConfigured() ? CloudState::Idle : CloudState::Unconfigured);
+    bool configured = IsConfigured();
+    state_.store(configured ? CloudState::Idle : CloudState::Unconfigured);
 
-    // 注册本地数据库自动同步钩子：任意游戏 SaveScore 后微秒级通知后台线程
     LocalDatabase::Instance().SetScoreSavedCallback([this](const std::string& /*game_id*/) {
         this->NotifyPendingSync();
     });
 
     {
         std::lock_guard<std::mutex> lock(cv_mutex_);
-        // 启动时若已有离线遗留脏数据，立即触发一轮后台补交
-        has_pending_work_ = LocalDatabase::Instance().IsOpen() &&
-                            LocalDatabase::Instance().GetPendingSyncCount() > 0;
+        LocalDatabase& db = LocalDatabase::Instance();
+        has_pending_work_ = db.IsOpen() && (db.GetPendingParamSyncCount() > 0 || db.GetPendingSyncCount() > 0);
+        pending_profile_push_ = db.IsOpen() && db.IsProfileDirty();
+        pending_pull_ = auto_pull && configured && db.IsOpen();
     }
 
     worker_thread_ = std::thread(&CloudSyncWorker::WorkerLoop, this);
@@ -348,11 +634,29 @@ void CloudSyncWorker::Stop() {
     {
         std::lock_guard<std::mutex> lock(cv_mutex_);
         has_pending_work_ = false;
+        pending_pull_ = false;
+        pending_profile_push_ = false;
+        has_pending_link_ = false;
+        pending_board_jobs_.clear();
     }
     cv_.notify_all();
 
     if (worker_thread_.joinable()) {
         worker_thread_.join();
+    }
+
+    // Ensure no stale in-flight flags remain if the worker is stopped and restarted
+    link_in_progress_.store(false);
+    {
+        std::lock_guard<std::mutex> lk(cache_mutex_);
+        for (auto& kv : overall_cache_) {
+            kv.second.is_loading = false;
+            kv.second.snapshot.is_loading = false;
+        }
+        for (auto& kv : game_cache_) {
+            kv.second.is_loading = false;
+            kv.second.snapshot.is_loading = false;
+        }
     }
 }
 
@@ -365,26 +669,194 @@ void CloudSyncWorker::NotifyPendingSync() {
     cv_.notify_one();
 }
 
+void CloudSyncWorker::NotifyProfileUpdated() {
+    if (!running_.load()) return;
+    {
+        std::lock_guard<std::mutex> lock(cv_mutex_);
+        pending_profile_push_ = true;
+    }
+    cv_.notify_one();
+}
+
+void CloudSyncWorker::RequestPullArchive() {
+    if (!running_.load()) return;
+    {
+        std::lock_guard<std::mutex> lock(cv_mutex_);
+        pending_pull_ = true;
+    }
+    cv_.notify_one();
+}
+
+bool CloudSyncWorker::ConsumeArchiveMergedFlag() {
+    return archive_merged_flag_.exchange(false);
+}
+
+void CloudSyncWorker::RequestAccountLink(const std::string& raw_sync_code) {
+    if (!running_.load()) {
+        LinkAccountResult res;
+        LinkAccountBlocking(raw_sync_code, res);
+        std::lock_guard<std::mutex> lk(link_result_mutex_);
+        last_link_result_ = std::move(res);
+        has_link_result_ = true;
+        return;
+    }
+    link_in_progress_.store(true);
+    {
+        std::lock_guard<std::mutex> lock(cv_mutex_);
+        pending_link_code_ = raw_sync_code;
+        has_pending_link_ = true;
+    }
+    cv_.notify_one();
+}
+
+bool CloudSyncWorker::ConsumeAccountLinkResult(LinkAccountResult& out_result) {
+    std::lock_guard<std::mutex> lk(link_result_mutex_);
+    if (!has_link_result_) return false;
+    out_result = std::move(last_link_result_);
+    has_link_result_ = false;
+    return true;
+}
+
 bool CloudSyncWorker::WaitForIdle(int max_wait_ms) {
     std::unique_lock<std::mutex> lock(cv_mutex_);
     return idle_cv_.wait_for(lock, std::chrono::milliseconds(max_wait_ms), [this]() {
-        return (!has_pending_work_ && !syncing_now_.load()) || !running_.load();
+        return (!has_pending_work_ && !pending_pull_ && !pending_profile_push_ &&
+                !has_pending_link_ && pending_board_jobs_.empty() &&
+                !syncing_now_.load()) || !running_.load();
     });
 }
 
 void CloudSyncWorker::WorkerLoop() {
     while (running_.load()) {
+        bool do_pull = false;
+        bool do_profile = false;
+        bool do_scores = false;
+        bool do_link = false;
+        std::string link_code;
+        std::deque<BoardFetchJob> board_jobs;
+
         {
             std::unique_lock<std::mutex> lock(cv_mutex_);
             cv_.wait(lock, [this]() {
-                return has_pending_work_ || !running_.load();
+                return has_pending_work_ || pending_pull_ || pending_profile_push_ ||
+                       has_pending_link_ || !pending_board_jobs_.empty() || !running_.load();
             });
             if (!running_.load()) break;
+
+            do_link = has_pending_link_;
+            if (do_link) {
+                link_code = std::move(pending_link_code_);
+                pending_link_code_.clear();
+                has_pending_link_ = false;
+            }
+            do_pull = pending_pull_;
+            pending_pull_ = false;
+            do_profile = pending_profile_push_;
+            pending_profile_push_ = false;
+            do_scores = has_pending_work_;
             has_pending_work_ = false;
+            board_jobs.swap(pending_board_jobs_);
             syncing_now_.store(true);
         }
 
-        ProcessPendingBatch();
+        // 1. Cross-device account link request (highest priority)
+        if (do_link && running_.load()) {
+            LinkAccountResult res;
+            LinkAccountBlocking(link_code, res);
+            {
+                std::lock_guard<std::mutex> lk(link_result_mutex_);
+                last_link_result_ = std::move(res);
+                has_link_result_ = true;
+            }
+            link_in_progress_.store(false);
+        }
+
+        // 2. Startup / manual silent pull + merge
+        if (do_pull && running_.load() && IsConfigured()) {
+            LinkAccountResult pull_res;
+            if (PullAndMergeArchiveBlocking(pull_res)) {
+                if (pull_res.merge.local_ahead_queued > 0) do_scores = true;
+                if (pull_res.merge.profile_local_ahead) do_profile = true;
+            }
+        }
+
+        // 3. Batched profile push (on settings close or local-ahead after merge)
+        if (do_profile && running_.load() && IsConfigured()) {
+            std::string err;
+            PushProfileBlocking(err);
+        }
+
+        // 4. Parameter-aware pending run scores push
+        if (do_scores && running_.load()) {
+            ProcessPendingBatch(true);
+        }
+
+        // 5. Async leaderboard cache refresh jobs
+        while (!board_jobs.empty() && running_.load()) {
+            BoardFetchJob job = std::move(board_jobs.front());
+            board_jobs.pop_front();
+            if (!IsConfigured()) continue;
+
+            // Snapshot cache epoch right before sending HTTP GET so post-sync refreshes
+            // (after step 4 Invalidates cache) keep their fresh data while responses
+            // already in-flight across a concurrent SetEndpoint/LinkAccount are discarded.
+            uint64_t fetch_epoch = 0;
+            {
+                std::lock_guard<std::mutex> lk(cache_mutex_);
+                fetch_epoch = cache_epoch_;
+            }
+
+            if (job.is_overall) {
+                OverallBoardSnapshot snap;
+                bool ok = FetchOverallLeaderboardBlocking(job.scope, 15, snap);
+                auto now_steady = std::chrono::steady_clock::now();
+                std::lock_guard<std::mutex> lk(cache_mutex_);
+                if (cache_epoch_ != fetch_epoch) continue;
+                auto& slot = overall_cache_[job.cache_key];
+                slot.is_loading = false;
+                slot.last_attempt_tp = now_steady;
+                if (ok) {
+                    snap.is_loading = false;
+                    snap.from_cache = false;
+                    slot.snapshot = std::move(snap);
+                    slot.has_data = true;
+                    slot.fetched_tp = now_steady;
+                } else {
+                    slot.snapshot.is_loading = false;
+                    slot.snapshot.error = snap.error;
+                    if (!slot.has_data) {
+                        slot.snapshot.ok = false;
+                        slot.snapshot.scope = job.scope;
+                    }
+                }
+            } else {
+                GameBoardSnapshot snap;
+                bool ok = FetchGameLeaderboardBlocking(job.game_id, job.scope, job.params, 15, snap);
+                auto now_steady = std::chrono::steady_clock::now();
+                std::lock_guard<std::mutex> lk(cache_mutex_);
+                if (cache_epoch_ != fetch_epoch) continue;
+                auto& slot = game_cache_[job.cache_key];
+                slot.is_loading = false;
+                slot.last_attempt_tp = now_steady;
+                if (ok) {
+                    snap.is_loading = false;
+                    snap.from_cache = false;
+                    slot.snapshot = std::move(snap);
+                    slot.has_data = true;
+                    slot.fetched_tp = now_steady;
+                } else {
+                    slot.snapshot.is_loading = false;
+                    slot.snapshot.error = snap.error;
+                    if (!slot.has_data) {
+                        slot.snapshot.ok = false;
+                        slot.snapshot.game_id = job.game_id;
+                        slot.snapshot.scope = job.scope;
+                        slot.snapshot.params = job.params;
+                        slot.snapshot.is_standard = IsStandardRankedConfig(job.game_id, job.params);
+                    }
+                }
+            }
+        }
 
         {
             std::lock_guard<std::mutex> lock(cv_mutex_);
@@ -394,7 +866,209 @@ void CloudSyncWorker::WorkerLoop() {
     }
 }
 
-SyncSummary CloudSyncWorker::ProcessPendingBatch() {
+bool CloudSyncWorker::PerformAccountLinkInternal(const std::string& sync_code,
+                                                 const std::string& mode,
+                                                 LinkAccountResult& out_result) {
+    out_result = LinkAccountResult{};
+    std::string norm_code = NormalizeSyncCode(sync_code);
+    if (!IsValidSyncCode(norm_code)) {
+        out_result.error = "invalid_sync_code";
+        return false;
+    }
+    if (!LocalDatabase::Instance().IsOpen()) {
+        out_result.error = "database_closed";
+        return false;
+    }
+    if (!IsConfigured()) {
+        state_.store(CloudState::Unconfigured);
+        out_result.error = "cloud_endpoint_not_configured";
+        return false;
+    }
+
+    LocalDatabase& db = LocalDatabase::Instance();
+    ProfileSnapshot snap = db.ExportProfileSnapshot();
+
+    std::ostringstream payload;
+    payload << "{"
+            << "\"sync_code\":\"" << EscapeJson(norm_code) << "\","
+            << "\"mode\":\"" << EscapeJson(mode) << "\","
+            << "\"device_id\":\"" << EscapeJson(db.GetDeviceId()) << "\","
+            << "\"nickname\":\"" << EscapeJson(snap.nickname) << "\","
+            << "\"profile_json\":\"" << EscapeJson(snap.profile_json) << "\","
+            << "\"profile_updated_at\":" << snap.profile_updated_at
+            << "}";
+
+    std::string url = GetEndpoint() + "/api/account/link";
+    HttpResult res = PerformHttpRequest("POST", url, payload.str(), GetApiKey(), timeout_ms_.load(), norm_code);
+    out_result.http_status = res.status_code;
+
+    if (!res.transport_ok) {
+        out_result.error = res.error.empty() ? "network_unreachable" : res.error;
+        state_.store(CloudState::Offline);
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        last_error_ = out_result.error;
+        return false;
+    }
+
+    if (res.status_code < 200 || res.status_code >= 300) {
+        std::string api_err;
+        if (ExtractJsonString(res.body, "error", api_err) && !api_err.empty()) {
+            out_result.error = api_err;
+        } else {
+            out_result.error = "http_" + std::to_string(res.status_code);
+        }
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        last_error_ = out_result.error;
+        return false;
+    }
+
+    CloudArchivePayload archive;
+    if (!ParseCloudArchiveResponse(res.body, archive)) {
+        out_result.error = "invalid_account_payload";
+        return false;
+    }
+
+    // ONLY commit new sync_code after server confirms 200 OK
+    if (mode == "link") {
+        db.SetSyncCode(norm_code);
+    }
+
+    MergeResult merge = db.MergeCloudArchive(archive);
+    db.SetLastSyncAt(static_cast<int64_t>(std::time(nullptr)));
+
+    out_result.ok = true;
+    out_result.sync_code = norm_code;
+    out_result.public_id = db.GetPublicId();
+    out_result.nickname = db.GetNickname();
+    out_result.merge = merge;
+
+    if (mode == "link" || merge.preferences_updated || merge.nickname_updated ||
+        merge.personal_merged_count > 0 || merge.weekly_merged_count > 0) {
+        archive_merged_flag_.store(true);
+    }
+
+    if (mode == "link") {
+        InvalidateLeaderboardCache();
+    }
+
+    state_.store(CloudState::Online);
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        last_error_.clear();
+    }
+    return true;
+}
+
+bool CloudSyncWorker::PullAndMergeArchiveBlocking(LinkAccountResult& out_result) {
+    if (!LocalDatabase::Instance().IsOpen()) {
+        out_result = LinkAccountResult{};
+        out_result.error = "database_closed";
+        return false;
+    }
+    return PerformAccountLinkInternal(LocalDatabase::Instance().GetSyncCode(), "ensure", out_result);
+}
+
+bool CloudSyncWorker::LinkAccountBlocking(const std::string& raw_sync_code, LinkAccountResult& out_result) {
+    if (!PerformAccountLinkInternal(raw_sync_code, "link", out_result)) {
+        return false;
+    }
+    // Push back any strictly superior local records or newer local profile immediately
+    if (out_result.merge.local_ahead_queued > 0) {
+        ProcessPendingBatch();
+    }
+    if (out_result.merge.profile_local_ahead) {
+        std::string perr;
+        PushProfileBlocking(perr);
+    }
+    return true;
+}
+
+bool CloudSyncWorker::PushProfileBlocking(std::string& out_error) {
+    out_error.clear();
+    if (!LocalDatabase::Instance().IsOpen()) {
+        out_error = "database_closed";
+        return false;
+    }
+    if (!IsConfigured()) {
+        state_.store(CloudState::Unconfigured);
+        out_error = "cloud_endpoint_not_configured";
+        return false;
+    }
+
+    LocalDatabase& db = LocalDatabase::Instance();
+    std::string sync_code = db.GetSyncCode();
+    ProfileSnapshot snap = db.ExportProfileSnapshot();
+    if (snap.profile_updated_at <= 0) {
+        snap.profile_updated_at = static_cast<int64_t>(std::time(nullptr));
+        db.SetProfileUpdatedAt(snap.profile_updated_at);
+    }
+
+    std::ostringstream payload;
+    payload << "{"
+            << "\"sync_code\":\"" << EscapeJson(sync_code) << "\","
+            << "\"device_id\":\"" << EscapeJson(db.GetDeviceId()) << "\","
+            << "\"nickname\":\"" << EscapeJson(snap.nickname) << "\","
+            << "\"profile_json\":\"" << EscapeJson(snap.profile_json) << "\","
+            << "\"profile_updated_at\":" << snap.profile_updated_at
+            << "}";
+
+    std::string url = GetEndpoint() + "/api/profile";
+    HttpResult res = PerformHttpRequest("POST", url, payload.str(), GetApiKey(), timeout_ms_.load(), sync_code);
+    if (!res.transport_ok) {
+        out_error = res.error.empty() ? "network_unreachable" : res.error;
+        state_.store(CloudState::Offline);
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        last_error_ = out_error;
+        return false;
+    }
+
+    if (res.status_code < 200 || res.status_code >= 300) {
+        std::string api_err;
+        if (ExtractJsonString(res.body, "error", api_err) && !api_err.empty()) {
+            out_error = api_err;
+        } else {
+            out_error = "http_" + std::to_string(res.status_code);
+        }
+        return false;
+    }
+
+    bool api_ok = false;
+    ExtractJsonBool(res.body, "ok", api_ok);
+    if (!api_ok) {
+        out_error = "profile_push_rejected";
+        return false;
+    }
+
+    std::string acc_obj;
+    if (ExtractJsonObject(res.body, "account", acc_obj)) {
+        std::string pid;
+        if (ExtractJsonString(acc_obj, "public_id", pid) && !pid.empty()) {
+            db.SetPublicId(pid);
+        }
+        int64_t server_ts = 0;
+        if (ExtractJsonInt64(acc_obj, "profile_updated_at", server_ts) && server_ts > snap.profile_updated_at) {
+            // Server holds a newer profile -> merge it back cleanly
+            CloudArchivePayload newer;
+            newer.public_id = pid;
+            ExtractJsonString(acc_obj, "nickname", newer.nickname);
+            ExtractJsonString(acc_obj, "profile_json", newer.profile_json);
+            newer.profile_updated_at = server_ts;
+            db.MergeCloudArchive(newer);
+            archive_merged_flag_.store(true);
+        }
+    }
+
+    db.ClearProfileDirty(snap.profile_updated_at);
+    db.SetLastSyncAt(static_cast<int64_t>(std::time(nullptr)));
+    state_.store(CloudState::Online);
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        last_error_.clear();
+    }
+    return true;
+}
+
+SyncSummary CloudSyncWorker::ProcessPendingBatch(bool abort_on_stop) {
     auto t0 = std::chrono::steady_clock::now();
     SyncSummary summary;
     summary.endpoint = GetEndpoint();
@@ -404,7 +1078,8 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch() {
         return summary;
     }
 
-    auto pending = LocalDatabase::Instance().GetPendingSyncRecords();
+    LocalDatabase& db = LocalDatabase::Instance();
+    auto pending = db.GetPendingParamSyncRecords();
     if (pending.empty()) {
         if (!summary.configured) {
             state_.store(CloudState::Unconfigured);
@@ -421,6 +1096,7 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch() {
         for (const auto& rec : pending) {
             SyncItemResult item;
             item.game_id = rec.game_id;
+            item.params = rec.params;
             item.high_score = rec.high_score;
             item.play_count = rec.play_count;
             item.total_coins = rec.total_coins;
@@ -443,8 +1119,10 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch() {
     std::string circuit_error;
 
     for (const auto& rec : pending) {
+        if (abort_on_stop && !running_.load()) break;
         SyncItemResult item;
         item.game_id = rec.game_id;
+        item.params = rec.params;
         item.high_score = rec.high_score;
         item.play_count = rec.play_count;
         item.total_coins = rec.total_coins;
@@ -453,7 +1131,7 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch() {
         if (circuit_broken) {
             item.success = false;
             item.error_message = circuit_error;
-            LocalDatabase::Instance().RecordSyncFailure(rec.game_id, circuit_error);
+            db.RecordParamSyncFailure(rec.game_id, rec.params, circuit_error);
             summary.failed++;
             summary.items.push_back(std::move(item));
             continue;
@@ -461,21 +1139,30 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch() {
 
         std::ostringstream payload;
         payload << "{"
+                << "\"sync_code\":\"" << EscapeJson(rec.sync_code) << "\","
                 << "\"device_id\":\"" << EscapeJson(rec.device_id) << "\","
                 << "\"nickname\":\"" << EscapeJson(rec.nickname) << "\","
                 << "\"game_id\":\"" << EscapeJson(rec.game_id) << "\","
+                << "\"map_size\":\"" << EscapeJson(rec.params.map_size) << "\","
+                << "\"speed_tier\":\"" << EscapeJson(rec.params.speed_tier) << "\","
+                << "\"accel_bps\":" << rec.params.accel_bps << ","
                 << "\"high_score\":" << rec.high_score << ","
                 << "\"play_count\":" << rec.play_count << ","
-                << "\"total_coins\":" << rec.total_coins
+                << "\"total_coins\":" << rec.total_coins << ","
+                << "\"best_cleared\":" << (rec.best_cleared ? 1 : 0) << ","
+                << "\"week_id\":\"" << EscapeJson(rec.week_id) << "\","
+                << "\"weekly_high_score\":" << rec.weekly_high_score << ","
+                << "\"weekly_play_count\":" << rec.weekly_play_count << ","
+                << "\"weekly_coins\":" << rec.weekly_coins << ","
+                << "\"weekly_cleared\":" << (rec.weekly_cleared ? 1 : 0)
                 << "}";
 
-        HttpResult res = PerformHttpRequest("POST", post_url, payload.str(), api_key, timeout);
+        HttpResult res = PerformHttpRequest("POST", post_url, payload.str(), api_key, timeout, rec.sync_code);
         item.http_status = res.status_code;
 
         bool api_ok = false;
         if (res.transport_ok && res.status_code >= 200 && res.status_code < 300) {
             ExtractJsonBool(res.body, "ok", api_ok);
-            // 若未显式包含 ok 字段但 HTTP 200，也视为成功
             if (!api_ok && res.body.find("\"ok\"") == std::string::npos) {
                 api_ok = true;
             }
@@ -483,8 +1170,12 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch() {
 
         if (api_ok) {
             ExtractJsonInt(res.body, "rank", item.cloud_rank);
+            std::string pid;
+            if (ExtractJsonString(res.body, "public_id", pid) && !pid.empty()) {
+                db.SetPublicId(pid);
+            }
             item.success = true;
-            LocalDatabase::Instance().MarkSynced(rec.game_id, rec.high_score, rec.play_count);
+            db.MarkParamSynced(rec.game_id, rec.params, rec.week_id, rec.high_score, rec.play_count);
             summary.succeeded++;
         } else {
             std::string err = !res.error.empty() ? res.error : ("http_" + std::to_string(res.status_code));
@@ -494,10 +1185,9 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch() {
             }
             item.success = false;
             item.error_message = err;
-            LocalDatabase::Instance().RecordSyncFailure(rec.game_id, err);
+            db.RecordParamSyncFailure(rec.game_id, rec.params, err);
             summary.failed++;
 
-            // 传输层离线/超时立即熔断当前批次，避免连续 N 条记录重复阻塞等待
             if (!res.transport_ok) {
                 circuit_broken = true;
                 circuit_error = err;
@@ -510,6 +1200,11 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch() {
         }
 
         summary.items.push_back(std::move(item));
+    }
+
+    if (summary.succeeded > 0) {
+        db.SetLastSyncAt(static_cast<int64_t>(std::time(nullptr)));
+        InvalidateLeaderboardCache();
     }
 
     if (summary.failed == 0) {
@@ -528,10 +1223,410 @@ SyncSummary CloudSyncWorker::ProcessPendingBatch() {
 }
 
 SyncSummary CloudSyncWorker::SyncAllBlocking(bool force_queue_all) {
+    bool pulled = false;
+    bool pref_updated = false;
+    bool profile_pushed = false;
+    int p_merged = 0;
+    int w_merged = 0;
+    bool transport_offline = false;
+    std::string offline_err;
+
     if (force_queue_all && LocalDatabase::Instance().IsOpen()) {
-        LocalDatabase::Instance().QueueAllStatsForSync();
+        if (IsConfigured()) {
+            LinkAccountResult pull_res;
+            if (PullAndMergeArchiveBlocking(pull_res)) {
+                pulled = true;
+                pref_updated = pull_res.merge.preferences_updated;
+                p_merged = pull_res.merge.personal_merged_count;
+                w_merged = pull_res.merge.weekly_merged_count;
+            } else if (state_.load() == CloudState::Offline) {
+                transport_offline = true;
+                offline_err = pull_res.error;
+            }
+            if (!transport_offline) {
+                std::string perr;
+                if (PushProfileBlocking(perr)) {
+                    profile_pushed = true;
+                } else if (state_.load() == CloudState::Offline) {
+                    transport_offline = true;
+                    offline_err = perr;
+                }
+            }
+        }
+        LocalDatabase::Instance().QueueAllParamRecordsForSync();
     }
-    return ProcessPendingBatch();
+
+    if (transport_offline && LocalDatabase::Instance().IsOpen()) {
+        // Short-circuit batch when initial pull/profile already hit transport offline (no 6s stall)
+        SyncSummary summary;
+        summary.configured = true;
+        summary.endpoint = GetEndpoint();
+        auto pending = LocalDatabase::Instance().GetPendingParamSyncRecords();
+        std::string err = offline_err.empty() ? "network_unreachable" : offline_err;
+        for (const auto& rec : pending) {
+            SyncItemResult item;
+            item.game_id = rec.game_id;
+            item.params = rec.params;
+            item.high_score = rec.high_score;
+            item.play_count = rec.play_count;
+            item.total_coins = rec.total_coins;
+            item.success = false;
+            item.error_message = err;
+            LocalDatabase::Instance().RecordParamSyncFailure(rec.game_id, rec.params, err);
+            summary.attempted++;
+            summary.failed++;
+            summary.items.push_back(std::move(item));
+        }
+        return summary;
+    }
+
+    SyncSummary summary = ProcessPendingBatch(false);
+    summary.pulled_archive = pulled;
+    summary.profile_synced = profile_pushed;
+    summary.preferences_updated = pref_updated;
+    summary.personal_merged = p_merged;
+    summary.weekly_merged = w_merged;
+    return summary;
+}
+
+// ---------- 30s TTL Leaderboard Cache & 3s Manual Cooldown ----------
+
+void CloudSyncWorker::InvalidateLeaderboardCache() {
+    std::lock_guard<std::mutex> lk(cache_mutex_);
+    cache_epoch_++;
+    overall_cache_.clear();
+    game_cache_.clear();
+}
+
+bool CloudSyncWorker::GetOverallLeaderboardCached(LeaderboardScope scope, OverallBoardSnapshot& out_snap) const {
+    std::lock_guard<std::mutex> lk(cache_mutex_);
+    auto it = overall_cache_.find(MakeOverallCacheKey(scope));
+    if (it == overall_cache_.end()) return false;
+    out_snap = it->second.snapshot;
+    out_snap.is_loading = it->second.is_loading;
+    out_snap.from_cache = it->second.has_data;
+    return it->second.has_data || it->second.is_loading || !it->second.snapshot.error.empty();
+}
+
+bool CloudSyncWorker::GetGameLeaderboardCached(const std::string& game_id,
+                                               LeaderboardScope scope,
+                                               const RunParamKey& params,
+                                               GameBoardSnapshot& out_snap) const {
+    std::lock_guard<std::mutex> lk(cache_mutex_);
+    auto it = game_cache_.find(MakeGameCacheKey(game_id, scope, params));
+    if (it == game_cache_.end()) return false;
+    out_snap = it->second.snapshot;
+    out_snap.is_loading = it->second.is_loading;
+    out_snap.from_cache = it->second.has_data;
+    return it->second.has_data || it->second.is_loading || !it->second.snapshot.error.empty();
+}
+
+int CloudSyncWorker::GetOverallCacheAgeSec(LeaderboardScope scope) const {
+    std::lock_guard<std::mutex> lk(cache_mutex_);
+    auto it = overall_cache_.find(MakeOverallCacheKey(scope));
+    if (it == overall_cache_.end() || !it->second.has_data) return -1;
+    auto diff = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - it->second.fetched_tp).count();
+    return static_cast<int>(std::max<long long>(0, diff));
+}
+
+int CloudSyncWorker::GetGameCacheAgeSec(const std::string& game_id,
+                                        LeaderboardScope scope,
+                                        const RunParamKey& params) const {
+    std::lock_guard<std::mutex> lk(cache_mutex_);
+    auto it = game_cache_.find(MakeGameCacheKey(game_id, scope, params));
+    if (it == game_cache_.end() || !it->second.has_data) return -1;
+    auto diff = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now() - it->second.fetched_tp).count();
+    return static_cast<int>(std::max<long long>(0, diff));
+}
+
+bool CloudSyncWorker::RequestOverallLeaderboardRefresh(LeaderboardScope scope,
+                                                       bool force,
+                                                       bool* out_cooldown_blocked) {
+    if (out_cooldown_blocked) *out_cooldown_blocked = false;
+    if (!IsConfigured()) return false;
+
+    std::string key = MakeOverallCacheKey(scope);
+    auto now = std::chrono::steady_clock::now();
+    uint64_t req_epoch = 0;
+
+    {
+        std::lock_guard<std::mutex> lk(cache_mutex_);
+        auto& slot = overall_cache_[key];
+        if (slot.is_loading) return false;
+
+        if (!force && slot.has_data) {
+            auto age = std::chrono::duration_cast<std::chrono::seconds>(now - slot.fetched_tp).count();
+            if (age < kLeaderboardCacheTtlSec) {
+                return false; // 30s TTL cache hit -> zero HTTP traffic
+            }
+        }
+        if (force && slot.last_attempt_tp.time_since_epoch().count() > 0) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - slot.last_attempt_tp).count();
+            if (elapsed < kManualRefreshCooldownSec) {
+                if (out_cooldown_blocked) *out_cooldown_blocked = true;
+                return false; // 3s anti-spam cooldown
+            }
+        }
+        slot.is_loading = true;
+        slot.snapshot.is_loading = true;
+        slot.snapshot.scope = scope;
+        req_epoch = cache_epoch_;
+    }
+
+    if (!running_.load()) {
+        // Fallback for synchronous headless tests when worker thread is not running
+        OverallBoardSnapshot snap;
+        bool ok = FetchOverallLeaderboardBlocking(scope, 15, snap);
+        auto done_tp = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lk(cache_mutex_);
+        if (cache_epoch_ != req_epoch) return true;
+        auto& slot = overall_cache_[key];
+        slot.is_loading = false;
+        slot.last_attempt_tp = done_tp;
+        if (ok) {
+            slot.snapshot = std::move(snap);
+            slot.has_data = true;
+            slot.fetched_tp = done_tp;
+        } else {
+            slot.snapshot.is_loading = false;
+            slot.snapshot.error = snap.error;
+        }
+        return true;
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(cv_mutex_);
+        pending_board_jobs_.push_back(BoardFetchJob{true, "", scope, RunParamKey{}, key});
+    }
+    cv_.notify_one();
+    return true;
+}
+
+bool CloudSyncWorker::RequestGameLeaderboardRefresh(const std::string& game_id,
+                                                    LeaderboardScope scope,
+                                                    const RunParamKey& params,
+                                                    bool force,
+                                                    bool* out_cooldown_blocked) {
+    if (out_cooldown_blocked) *out_cooldown_blocked = false;
+    if (!IsConfigured() || !IsValidGameId(game_id)) return false;
+
+    RunParamKey norm = NormalizeParamKey(game_id, params);
+    std::string key = MakeGameCacheKey(game_id, scope, norm);
+    auto now = std::chrono::steady_clock::now();
+    uint64_t req_epoch = 0;
+
+    {
+        std::lock_guard<std::mutex> lk(cache_mutex_);
+        auto& slot = game_cache_[key];
+        if (slot.is_loading) return false;
+
+        if (!force && slot.has_data) {
+            auto age = std::chrono::duration_cast<std::chrono::seconds>(now - slot.fetched_tp).count();
+            if (age < kLeaderboardCacheTtlSec) {
+                return false;
+            }
+        }
+        if (force && slot.last_attempt_tp.time_since_epoch().count() > 0) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - slot.last_attempt_tp).count();
+            if (elapsed < kManualRefreshCooldownSec) {
+                if (out_cooldown_blocked) *out_cooldown_blocked = true;
+                return false;
+            }
+        }
+        slot.is_loading = true;
+        slot.snapshot.is_loading = true;
+        slot.snapshot.game_id = game_id;
+        slot.snapshot.scope = scope;
+        slot.snapshot.params = norm;
+        slot.snapshot.is_standard = IsStandardRankedConfig(game_id, norm);
+        req_epoch = cache_epoch_;
+    }
+
+    if (!running_.load()) {
+        GameBoardSnapshot snap;
+        bool ok = FetchGameLeaderboardBlocking(game_id, scope, norm, 15, snap);
+        auto done_tp = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lk(cache_mutex_);
+        if (cache_epoch_ != req_epoch) return true;
+        auto& slot = game_cache_[key];
+        slot.is_loading = false;
+        slot.last_attempt_tp = done_tp;
+        if (ok) {
+            slot.snapshot = std::move(snap);
+            slot.has_data = true;
+            slot.fetched_tp = done_tp;
+        } else {
+            slot.snapshot.is_loading = false;
+            slot.snapshot.error = snap.error;
+        }
+        return true;
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(cv_mutex_);
+        pending_board_jobs_.push_back(BoardFetchJob{false, game_id, scope, norm, key});
+    }
+    cv_.notify_one();
+    return true;
+}
+
+// ---------- Blocking Leaderboard Queries (v1.3.0 & Legacy v1.0) ----------
+
+bool CloudSyncWorker::FetchOverallLeaderboardBlocking(LeaderboardScope scope,
+                                                      int limit,
+                                                      OverallBoardSnapshot& out_snap) {
+    out_snap = OverallBoardSnapshot{};
+    out_snap.scope = scope;
+    if (!IsConfigured()) {
+        out_snap.error = "cloud_endpoint_not_configured";
+        return false;
+    }
+
+    std::string scope_str = (scope == LeaderboardScope::AllTime) ? "alltime" : "weekly";
+    std::string url = GetEndpoint() + "/api/leaderboard/overall?scope=" + scope_str +
+                      "&limit=" + std::to_string(std::clamp(limit, 1, 50));
+    if (LocalDatabase::Instance().IsOpen()) {
+        std::string pid = LocalDatabase::Instance().GetPublicId();
+        if (!pid.empty()) {
+            url += "&public_id=" + pid;
+        }
+    }
+
+    HttpResult res = PerformHttpRequest("GET", url, "", GetApiKey(), timeout_ms_.load());
+    if (!res.transport_ok) {
+        out_snap.error = res.error.empty() ? "network_unreachable" : res.error;
+        state_.store(CloudState::Offline);
+        return false;
+    }
+    if (res.status_code < 200 || res.status_code >= 300) {
+        std::string api_err;
+        if (ExtractJsonString(res.body, "error", api_err) && !api_err.empty()) {
+            out_snap.error = api_err;
+        } else {
+            out_snap.error = "http_" + std::to_string(res.status_code);
+        }
+        return false;
+    }
+
+    bool ok = false;
+    if (!ExtractJsonBool(res.body, "ok", ok) || !ok) {
+        out_snap.error = "invalid_overall_payload";
+        return false;
+    }
+
+    ExtractJsonString(res.body, "week_id", out_snap.week_id);
+    ExtractJsonInt64(res.body, "seconds_until_reset", out_snap.seconds_until_reset);
+    ExtractJsonInt(res.body, "total_players", out_snap.total_players);
+
+    std::string top1_obj;
+    if (ExtractJsonObject(res.body, "top1_refs", top1_obj)) {
+        ExtractJsonInt(top1_obj, "dino", out_snap.top1_dino);
+        ExtractJsonInt(top1_obj, "snake", out_snap.top1_snake);
+        ExtractJsonInt(top1_obj, "tetris", out_snap.top1_tetris);
+        ExtractJsonInt(top1_obj, "mario", out_snap.top1_mario);
+    }
+
+    std::vector<std::string> entry_objs;
+    if (ExtractJsonArrayObjects(res.body, "entries", entry_objs)) {
+        for (size_t i = 0; i < entry_objs.size(); ++i) {
+            out_snap.entries.push_back(ParseOverallEntryJson(entry_objs[i], static_cast<int>(i) + 1));
+        }
+    }
+
+    std::string my_obj;
+    if (ExtractJsonObject(res.body, "my_entry", my_obj)) {
+        out_snap.has_my_entry = true;
+        out_snap.my_entry = ParseOverallEntryJson(my_obj, 0);
+    }
+
+    out_snap.ok = true;
+    out_snap.fetched_at_sec = static_cast<int64_t>(std::time(nullptr));
+    state_.store(CloudState::Online);
+    return true;
+}
+
+bool CloudSyncWorker::FetchGameLeaderboardBlocking(const std::string& game_id,
+                                                   LeaderboardScope scope,
+                                                   const RunParamKey& params,
+                                                   int limit,
+                                                   GameBoardSnapshot& out_snap) {
+    std::string gid = ToLowerAsciiTrimmed(game_id);
+    RunParamKey norm = NormalizeParamKey(gid, params);
+    out_snap = GameBoardSnapshot{};
+    out_snap.game_id = gid;
+    out_snap.scope = scope;
+    out_snap.params = norm;
+    out_snap.is_standard = IsStandardRankedConfig(gid, norm);
+
+    if (!IsValidGameId(gid)) {
+        out_snap.error = "invalid_game_id";
+        return false;
+    }
+    if (!IsConfigured()) {
+        out_snap.error = "cloud_endpoint_not_configured";
+        return false;
+    }
+
+    std::string scope_str = (scope == LeaderboardScope::AllTime) ? "alltime" : "weekly";
+    std::string url = GetEndpoint() + "/api/leaderboard/game?game=" + gid +
+                      "&scope=" + scope_str +
+                      "&map=" + norm.map_size +
+                      "&speed=" + norm.speed_tier +
+                      "&accel=" + std::to_string(norm.accel_bps) +
+                      "&limit=" + std::to_string(std::clamp(limit, 1, 50));
+    if (LocalDatabase::Instance().IsOpen()) {
+        std::string pid = LocalDatabase::Instance().GetPublicId();
+        if (!pid.empty()) {
+            url += "&public_id=" + pid;
+        }
+    }
+
+    HttpResult res = PerformHttpRequest("GET", url, "", GetApiKey(), timeout_ms_.load());
+    if (!res.transport_ok) {
+        out_snap.error = res.error.empty() ? "network_unreachable" : res.error;
+        state_.store(CloudState::Offline);
+        return false;
+    }
+    if (res.status_code < 200 || res.status_code >= 300) {
+        std::string api_err;
+        if (ExtractJsonString(res.body, "error", api_err) && !api_err.empty()) {
+            out_snap.error = api_err;
+        } else {
+            out_snap.error = "http_" + std::to_string(res.status_code);
+        }
+        return false;
+    }
+
+    bool ok = false;
+    if (!ExtractJsonBool(res.body, "ok", ok) || !ok) {
+        out_snap.error = "invalid_game_leaderboard_payload";
+        return false;
+    }
+
+    ExtractJsonString(res.body, "week_id", out_snap.week_id);
+    ExtractJsonInt64(res.body, "seconds_until_reset", out_snap.seconds_until_reset);
+    ExtractJsonInt(res.body, "total_players", out_snap.total_players);
+    ExtractJsonBool(res.body, "is_standard", out_snap.is_standard);
+
+    std::vector<std::string> entry_objs;
+    if (ExtractJsonArrayObjects(res.body, "entries", entry_objs)) {
+        for (size_t i = 0; i < entry_objs.size(); ++i) {
+            out_snap.entries.push_back(ParseGameEntryJson(entry_objs[i], static_cast<int>(i) + 1));
+        }
+    }
+
+    std::string my_obj;
+    if (ExtractJsonObject(res.body, "my_entry", my_obj)) {
+        out_snap.has_my_entry = true;
+        out_snap.my_entry = ParseGameEntryJson(my_obj, 0);
+    }
+
+    out_snap.ok = true;
+    out_snap.fetched_at_sec = static_cast<int64_t>(std::time(nullptr));
+    state_.store(CloudState::Online);
+    return true;
 }
 
 bool CloudSyncWorker::FetchLeaderboard(const std::string& game_id,
@@ -541,12 +1636,17 @@ bool CloudSyncWorker::FetchLeaderboard(const std::string& game_id,
     out_entries.clear();
     out_error.clear();
 
+    std::string gid = ToLowerAsciiTrimmed(game_id);
+    if (!IsValidGameId(gid)) {
+        out_error = "invalid_game_id";
+        return false;
+    }
     if (!IsConfigured()) {
         out_error = "cloud_endpoint_not_configured";
         return false;
     }
 
-    std::string url = GetEndpoint() + "/api/leaderboard?game=" + game_id + "&limit=" + std::to_string(limit);
+    std::string url = GetEndpoint() + "/api/leaderboard?game=" + gid + "&limit=" + std::to_string(std::clamp(limit, 1, 50));
     HttpResult res = PerformHttpRequest("GET", url, "", GetApiKey(), timeout_ms_.load());
 
     if (!res.transport_ok) {
@@ -565,7 +1665,7 @@ bool CloudSyncWorker::FetchLeaderboard(const std::string& game_id,
         return false;
     }
 
-    if (!ParseLeaderboardEntries(res.body, out_entries)) {
+    if (!ParseLegacyLeaderboardEntries(res.body, out_entries)) {
         out_error = "invalid_leaderboard_payload";
         return false;
     }
@@ -589,16 +1689,21 @@ bool CloudSyncWorker::CheckHealth(std::string& out_detail) {
         return false;
     }
 
-    out_detail = "ok (" + std::to_string(res.elapsed_ms) + "ms)";
+    std::string wid;
+    ExtractJsonString(res.body, "week_id", wid);
+    out_detail = "ok (" + std::to_string(res.elapsed_ms) + "ms" + (wid.empty() ? ")" : (", " + wid + ")"));
     state_.store(CloudState::Online);
     return true;
 }
+
+// ---------- Cross-Platform HTTP/HTTPS Transport with 2.0s Hard Timeout ----------
 
 HttpResult CloudSyncWorker::PerformHttpRequest(const std::string& method,
                                                const std::string& full_url,
                                                const std::string& json_body,
                                                const std::string& api_key,
-                                               int timeout_ms) const {
+                                               int timeout_ms,
+                                               const std::string& sync_code) const {
     HttpResult result;
     auto t0 = std::chrono::steady_clock::now();
 
@@ -633,7 +1738,7 @@ HttpResult CloudSyncWorker::PerformHttpRequest(const std::string& method,
     bool is_loopback = (host == L"127.0.0.1" || host == L"localhost" || host == L"::1");
     DWORD access_type = is_loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
 
-    HINTERNET hSession = WinHttpOpen(L"TerminalRetroArcade/1.0",
+    HINTERNET hSession = WinHttpOpen(L"TerminalRetroArcade/1.3",
                                      access_type,
                                      WINHTTP_NO_PROXY_NAME,
                                      WINHTTP_NO_PROXY_BYPASS,
@@ -643,7 +1748,6 @@ HttpResult CloudSyncWorker::PerformHttpRequest(const std::string& method,
         return result;
     }
 
-    // 严格 2.0 秒全链路超时保护 (DNS解析 / 建连 / 发送 / 接收)，且禁用隐式多轮连接重试
     WinHttpSetTimeouts(hSession, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
     DWORD dw_session_timeout = static_cast<DWORD>(timeout_ms);
     WinHttpSetOption(hSession, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &dw_session_timeout, sizeof(dw_session_timeout));
@@ -683,12 +1787,19 @@ HttpResult CloudSyncWorker::PerformHttpRequest(const std::string& method,
     WinHttpSetOption(hRequest, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &dw_timeout, sizeof(dw_timeout));
 #endif
 
+    std::string safe_api_key = SanitizeHeaderValue(api_key);
+    std::string safe_sync_code = SanitizeHeaderValue(sync_code);
+    constexpr size_t kMaxRespBytes = 262144; // 256KB defensive response cap
+
     std::wstring headers = L"Content-Type: application/json; charset=utf-8\r\nAccept: application/json\r\n";
-    if (!api_key.empty()) {
-        headers += L"X-Retro-Key: " + Utf8ToWide(api_key) + L"\r\n";
+    if (!safe_api_key.empty()) {
+        headers += L"X-Retro-Key: " + Utf8ToWide(safe_api_key) + L"\r\n";
+    }
+    if (!safe_sync_code.empty()) {
+        headers += L"X-Retro-Sync-Code: " + Utf8ToWide(safe_sync_code) + L"\r\n";
     }
 
-    // 硬超时看门狗：严格保证 DNS/建连/首字节响应/响应体读取全链路不超过 timeout_ms
+    // Hard-timeout watchdog guaranteeing total request time never stalls the worker
     std::mutex abort_mtx;
     std::condition_variable abort_cv;
     bool request_done = false;
@@ -741,22 +1852,22 @@ HttpResult CloudSyncWorker::PerformHttpRequest(const std::string& method,
 
         std::string resp_body;
         DWORD avail = 0;
-        while (WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
-            std::string chunk(avail, '\0');
+        while (resp_body.size() < kMaxRespBytes && WinHttpQueryDataAvailable(hRequest, &avail) && avail > 0) {
+            size_t remaining = kMaxRespBytes - resp_body.size();
+            DWORD to_read = static_cast<DWORD>(std::min<size_t>(avail, std::min<size_t>(16384, remaining)));
+            std::string chunk(to_read, '\0');
             DWORD read_bytes = 0;
-            if (!WinHttpReadData(hRequest, &chunk[0], avail, &read_bytes) || read_bytes == 0) {
+            if (!WinHttpReadData(hRequest, &chunk[0], to_read, &read_bytes) || read_bytes == 0) {
                 break;
             }
             chunk.resize(read_bytes);
             resp_body += chunk;
-            if (resp_body.size() > 262144) break; // 防御性上限 256KB
         }
 
         result.body = std::move(resp_body);
         result.transport_ok = true;
     }
 
-    // 回收看门狗并保证 hRequest 精确关闭一次
     HINTERNET handle_to_close = nullptr;
     bool did_timeout = false;
     {
@@ -784,50 +1895,109 @@ HttpResult CloudSyncWorker::PerformHttpRequest(const std::string& method,
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
 #else
-    // POSIX (Linux / macOS) fallback via system curl with strict timeout
-    auto escape_shell = [](const std::string& s) {
-        std::string r = "'";
-        for (char c : s) {
-            if (c == '\'') r += "'\\''";
-            else r.push_back(c);
+    // POSIX (Linux / macOS): Pass headers & body via a private 0600 temp curl config file
+    // so secrets (X-Retro-Key, X-Retro-Sync-Code, body) NEVER appear in ps / /proc/<pid>/cmdline.
+    constexpr size_t kMaxRespBytes = 262144; // 256KB defensive response cap
+    auto escape_curl_cfg = [](const std::string& s) {
+        std::string out = "\"";
+        for (unsigned char c : s) {
+            if (c == '\\') out += "\\\\";
+            else if (c == '"') out += "\\\"";
+            else if (c == '\n') out += "\\n";
+            else if (c == '\r') out += "\\r";
+            else if (c == '\t') out += "\\t";
+            else if (c >= 0x20) out.push_back(static_cast<char>(c));
         }
-        r += "'";
-        return r;
+        out += "\"";
+        return out;
     };
 
-    double sec = std::max(0.2, timeout_ms / 1000.0);
-    std::ostringstream cmd;
-    cmd << "curl -sS --connect-timeout " << sec << " --max-time " << sec
-        << " -X " << method
-        << " -H 'Content-Type: application/json'"
-        << " -w '\\n%{http_code}'";
-    if (!api_key.empty()) {
-        cmd << " -H " << escape_shell("X-Retro-Key: " + api_key);
-    }
-    if (!json_body.empty()) {
-        cmd << " --data-raw " << escape_shell(json_body);
-    }
-    cmd << " " << escape_shell(full_url) << " 2>/dev/null";
-
-    FILE* pipe = popen(cmd.str().c_str(), "r");
-    if (!pipe) {
-        result.error = "popen_failed";
+    char cfg_tmpl[] = "/tmp/retro_curl_XXXXXX";
+    int cfg_fd = mkstemp(cfg_tmpl);
+    if (cfg_fd < 0) {
+        result.error = "tmpfile_failed";
     } else {
-        std::string raw;
-        char buf[1024];
-        while (fgets(buf, sizeof(buf), pipe) != nullptr) {
-            raw += buf;
+        fchmod(cfg_fd, 0600);
+        double sec = std::max(0.2, timeout_ms / 1000.0);
+        std::string safe_api_key = SanitizeHeaderValue(api_key);
+        std::string safe_sync_code = SanitizeHeaderValue(sync_code);
+
+        std::ostringstream cfg;
+        cfg << "silent\nshow-error\n"
+            << "connect-timeout = " << sec << "\n"
+            << "max-time = " << sec << "\n"
+            << "request = " << escape_curl_cfg(method) << "\n"
+            << "url = " << escape_curl_cfg(full_url) << "\n"
+            << "header = \"Content-Type: application/json; charset=utf-8\"\n"
+            << "header = \"Accept: application/json\"\n"
+            << "write-out = \"\\n%{http_code}\"\n";
+        if (!safe_api_key.empty()) {
+            cfg << "header = " << escape_curl_cfg("X-Retro-Key: " + safe_api_key) << "\n";
         }
-        int exit_code = pclose(pipe);
-        if (exit_code == 0 && !raw.empty()) {
-            size_t last_nl = raw.rfind('\n');
-            if (last_nl != std::string::npos) {
-                result.body = raw.substr(0, last_nl);
-                result.status_code = std::atoi(raw.substr(last_nl + 1).c_str());
-                result.transport_ok = (result.status_code > 0);
+        if (!safe_sync_code.empty()) {
+            cfg << "header = " << escape_curl_cfg("X-Retro-Sync-Code: " + safe_sync_code) << "\n";
+        }
+
+        std::string body_path;
+        if (!json_body.empty()) {
+            char body_tmpl[] = "/tmp/retro_body_XXXXXX";
+            int body_fd = mkstemp(body_tmpl);
+            if (body_fd >= 0) {
+                fchmod(body_fd, 0600);
+                body_path = body_tmpl;
+                const char* ptr = json_body.data();
+                size_t left = json_body.size();
+                while (left > 0) {
+                    ssize_t w = write(body_fd, ptr, left);
+                    if (w <= 0) break;
+                    ptr += w;
+                    left -= static_cast<size_t>(w);
+                }
+                close(body_fd);
+                cfg << "data-binary = " << escape_curl_cfg("@" + body_path) << "\n";
             }
+        }
+
+        std::string cfg_str = cfg.str();
+        const char* cptr = cfg_str.data();
+        size_t cleft = cfg_str.size();
+        while (cleft > 0) {
+            ssize_t w = write(cfg_fd, cptr, cleft);
+            if (w <= 0) break;
+            cptr += w;
+            cleft -= static_cast<size_t>(w);
+        }
+        close(cfg_fd);
+
+        std::string cmd = std::string("curl -K '") + cfg_tmpl + "' 2>/dev/null";
+        FILE* pipe = popen(cmd.c_str(), "r");
+        if (!pipe) {
+            result.error = "popen_failed";
         } else {
-            result.error = "curl_request_failed";
+            std::string raw;
+            char buf[2048];
+            while (raw.size() < kMaxRespBytes + 16) {
+                size_t n = std::fread(buf, 1, sizeof(buf), pipe);
+                if (n == 0) break;
+                size_t room = (kMaxRespBytes + 16) - raw.size();
+                raw.append(buf, std::min(n, room));
+            }
+            int exit_code = pclose(pipe);
+            if (exit_code == 0 && !raw.empty()) {
+                size_t last_nl = raw.rfind('\n');
+                if (last_nl != std::string::npos) {
+                    result.body = raw.substr(0, std::min(last_nl, kMaxRespBytes));
+                    result.status_code = std::atoi(raw.substr(last_nl + 1).c_str());
+                    result.transport_ok = (result.status_code > 0);
+                }
+            } else {
+                result.error = "curl_request_failed";
+            }
+        }
+
+        unlink(cfg_tmpl);
+        if (!body_path.empty()) {
+            unlink(body_path.c_str());
         }
     }
 #endif

@@ -106,7 +106,44 @@ constexpr BilingualEntry kTextTable[static_cast<size_t>(TextId::Count)] = {
     {"[ GLOBAL SHORTCUTS ]", "[ 全局通用快捷键 ]"},
     {"[ ACTIVE CONTROLS ]", "[ 当前操作键位 ]"},
     {"[ PRO TIPS ]", "[ 进阶操作技巧 ]"},
-    {"[UP/DOWN] Scroll  |  [O] Settings  |  [H / ESC] Close", "[上下] 翻页  |  [O] 改键设置  |  [H / ESC] 关闭"}
+    {"[UP/DOWN] Scroll  |  [O] Settings  |  [H / ESC] Close", "[上下] 翻页  |  [O] 改键设置  |  [H / ESC] 关闭"},
+
+    // v1.3.0 账户与云端设置
+    {"[ ACCOUNT & CLOUD ]", "[ 账户与云端存档 ]"},
+    {"Player Nickname", "玩家昵称"},
+    {"Cloud Sync Code", "云同步码 (Sync Code)"},
+    {"Cloud Endpoint", "云端服务器地址"},
+    {"Sync Cloud Archive Now", "立即双向同步云存档"},
+    {"[TYPE] Edit  [BKSP] Del  [CTRL+U] Clear  [ENTER] Save  [ESC] Cancel", "[输入] 编辑  [退格] 删除  [Ctrl+U] 清空  [回车] 保存  [ESC] 取消"},
+    {"NICKNAME SAVED -> ", "玩家昵称已保存 -> "},
+    {"LINKING ACCOUNT & MERGING CLOUD ARCHIVE...", "正在校验同步码并合并云端存档..."},
+    {"ACCOUNT LINKED & ARCHIVE MERGED -> ", "已认领云端账户并合并存档 -> "},
+    {"INVALID SYNC CODE (FORMAT: RETRO-XXXX-XXXX)", "同步码格式无效 (需为 RETRO-XXXX-XXXX)"},
+    {"SYNC CODE NOT FOUND ON CLOUD SERVER", "云端未找到该同步码，已保留原本地账户"},
+    {"CLOUD ENDPOINT UPDATED", "云端服务器地址已更新"},
+    {"SWITCHED TO LOCAL-ONLY OFFLINE MODE", "已切换至纯本地离线模式"},
+    {"INVALID URL (USE http://, https:// OR offline)", "地址无效 (请输入 http(s):// 或 offline)"},
+    {"BIDIRECTIONAL CLOUD SYNC TRIGGERED", "已触发后台双向云端同步"},
+
+    // v1.3.0 全屏排行榜与个人数据中心
+    {"RETRO ARCADE LEADERBOARD & DATA CENTER", "复古街机排行榜与个人数据中心"},
+    {"OVERALL", "总榜"},
+    {"DINO", "小恐龙"},
+    {"SNAKE", "贪吃蛇"},
+    {"TETRIS", "方块"},
+    {"MARIO", "马里奥"},
+    {"MY DATA", "我的数据"},
+    {"WEEKLY", "本周榜"},
+    {"ALL-TIME", "历史总榜"},
+    {"STD RANKED", "标准排位"},
+    {"CUSTOM", "自定义参数"},
+    {"Cloud not configured. Press [O] in Lobby to bind URL or view [6] MY DATA.", "未绑定云端地址。请在大厅按 [O] 配置云端，或按 [6] 查看本地个人矩阵。"},
+    {"Fetching latest cloud leaderboard...", "正在后台拉取最新云端榜单..."},
+    {"No scores recorded in this bucket yet. Play a round to claim #1!", "该参数组合暂无成绩，快开一局抢占榜首！"},
+    {"Refresh cooldown (3s) - please wait", "刷新冷却中 (3秒防抖)，请稍后再试"},
+    {"Refreshing leaderboard from cloud...", "正在向云端强制刷新榜单..."},
+    {"[1-6/L/R] Tab  [W] Weekly/All  [R] Refresh  [ESC/L] Close", "[1-6/左右] 切页  [W] 周/历史榜  [R] 强刷  [ESC/L] 关闭"},
+    {"[1-6] Tab  [Up/Down] Game  [M] Map  [</>] Cols  [ESC/L] Close", "[1-6] 切页  [上下] 选游戏  [M] 换地图  [左右] 滚列  [ESC/L] 关闭"}
 };
 
 } // namespace

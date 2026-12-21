@@ -308,7 +308,12 @@ void SnakeGame::FinishRun() {
         high_score_ = score_;
         is_new_record_ = true;
     }
-    LocalDatabase::Instance().SaveScore("snake", score_, coins_);
+    RunParamKey run_key{
+        "default",
+        GameplayConfig::SpeedTierToString(active_speed_tier_),
+        AccelAlphaToBps(active_accel_alpha_)
+    };
+    LocalDatabase::Instance().SaveRunRecord("snake", run_key, score_, coins_, false);
 
     GridPoint head = GetHeadPos();
     last_recorded_ghost_ = ghost_recorder_.Finish(

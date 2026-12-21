@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Terminal Retro Arcade v1.2.0 - Windows One-Line Bootstrap Launcher
+    Terminal Retro Arcade v1.3.0 - Windows One-Line Bootstrap Launcher
 .DESCRIPTION
     Supports both remote one-line installation:
       irm https://raw.githubusercontent.com/Equinox-HHan/Game_demo/main/play.ps1 | iex
@@ -31,7 +31,7 @@ $ReleaseUrl = if ($env:RETRO_RELEASE_URL) {
 
 Write-Host ""
 Write-Host "========================================================" -ForegroundColor Cyan
-Write-Host "   T E R M I N A L   R E T R O   A R C A D E   v1.2.0" -ForegroundColor Green
+Write-Host "   T E R M I N A L   R E T R O   A R C A D E   v1.3.0" -ForegroundColor Green
 Write-Host "========================================================" -ForegroundColor Cyan
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null

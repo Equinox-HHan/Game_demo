@@ -15,19 +15,8 @@ namespace {
 constexpr float kAlphaPresets[] = {0.0f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f};
 constexpr int kAlphaPresetCount = static_cast<int>(sizeof(kAlphaPresets) / sizeof(kAlphaPresets[0]));
 
-std::string ToLowerTrimmed(const std::string& raw) {
-    size_t start = 0;
-    while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start]))) {
-        start++;
-    }
-    size_t end = raw.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) {
-        end--;
-    }
-    std::string out = raw.substr(start, end - start);
-    std::transform(out.begin(), out.end(), out.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return out;
+inline std::string ToLowerTrimmed(const std::string& raw) {
+    return ToLowerAsciiTrimmed(raw);
 }
 
 } // namespace
@@ -529,6 +518,30 @@ std::string GameplayConfig::DescribeDinoMapSizeEffect(DinoMapSize size) {
                       d.width, d.height);
     }
     return buf;
+}
+
+RunParamKey GameplayConfig::GetActiveRunParamKey(const std::string& game_id, const GameplayOverride* ov) const {
+    if (game_id == "mario") {
+        return RunParamKey{"default", "medium", 100};
+    }
+    GameSpeedConfig cfg = GetSpeedConfig(game_id);
+    SpeedTier tier = (ov && ov->has_speed_tier) ? ov->speed_tier : cfg.tier;
+    float alpha = (ov && ov->has_accel_alpha) ? ClampAccelAlpha(ov->accel_alpha) : cfg.accel_alpha;
+    std::string map_size = "default";
+    if (game_id == "dino") {
+        DinoMapSize sz = (ov && ov->has_dino_map_size) ? ov->dino_map_size : dino_map_size_;
+        map_size = DinoMapSizeToString(sz);
+    }
+    return NormalizeParamKey(game_id, RunParamKey{map_size, SpeedTierToString(tier), AccelAlphaToBps(alpha)});
+}
+
+const std::vector<int>& GameplayConfig::GetPresetAccelBpsList() {
+    static const std::vector<int> kList(kPresetAccelBps.begin(), kPresetAccelBps.end());
+    return kList;
+}
+
+bool GameplayConfig::IsStandardRankedConfig(const std::string& game_id, const RunParamKey& key) {
+    return retro::IsStandardRankedConfig(game_id, key);
 }
 
 } // namespace retro

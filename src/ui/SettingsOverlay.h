@@ -10,20 +10,34 @@ namespace retro {
 class SettingsOverlay {
 public:
     enum Row : int {
-        RowLang = 0,
-        RowTheme = 1,
-        RowAudio = 2,
-        RowScanlines = 3,
-        RowFreeGhost = 4,
-        RowDinoSpeed = 5,
-        RowDinoAccel = 6,
-        RowDinoMapSize = 7,
-        RowSnakeSpeed = 8,
-        RowSnakeAccel = 9,
-        RowTetrisSpeed = 10,
-        RowTetrisAccel = 11,
-        RowResetTuning = 12,
-        kPrefRowCount = 13
+        // v1.3.0: Account & Cloud section
+        RowNickname = 0,
+        RowSyncCode = 1,
+        RowCloudEndpoint = 2,
+        RowSyncNow = 3,
+
+        // Preferences & Gameplay Tuning section
+        RowLang = 4,
+        RowTheme = 5,
+        RowAudio = 6,
+        RowScanlines = 7,
+        RowFreeGhost = 8,
+        RowDinoSpeed = 9,
+        RowDinoAccel = 10,
+        RowDinoMapSize = 11,
+        RowSnakeSpeed = 12,
+        RowSnakeAccel = 13,
+        RowTetrisSpeed = 14,
+        RowTetrisAccel = 15,
+        RowResetTuning = 16,
+        kPrefRowCount = 17
+    };
+
+    enum class EditTarget : uint8_t {
+        None = 0,
+        Nickname,
+        SyncCode,
+        CloudEndpoint
     };
 
     SettingsOverlay() = default;
@@ -32,10 +46,20 @@ public:
     void Close();
     bool IsOpen() const { return open_; }
     bool IsCapturingKey() const { return capturing_key_; }
-    bool ConsumeTuningChanged();
+    bool IsEditingText() const { return edit_target_ != EditTarget::None; }
+    EditTarget GetEditTarget() const { return edit_target_; }
+    const std::string& GetEditBuffer() const { return edit_buffer_; }
+    bool IsSyncCodeRevealed() const { return reveal_sync_code_; }
 
-    // 处理按键；返回 true 表示事件已被设置界面消费
+    bool ConsumeTuningChanged();
+    bool ConsumeProfilePushedOnClose();
+    bool ConsumeAccountChanged();
+
+    // 处理普通按键；返回 true 表示事件已被设置界面消费
     bool HandleInput(KeyCode key, TerminalCanvas& canvas);
+    // v1.3.0: 处理单行内联 UTF-8 文本输入事件（仅 IsEditingText() 时调用）
+    bool HandleTextEvent(const TextInputEvent& ev, TerminalCanvas& canvas);
+
     void Update(float dt);
     void Render(TerminalCanvas& canvas);
 
@@ -48,11 +72,35 @@ public:
 private:
     void SetStatus(const std::string& msg, Pixel color, float duration = 2.6f);
     void ActivateCurrentRow(TerminalCanvas& canvas, int dir = 1);
+    void BeginTextEdit(EditTarget target, const std::string& initial_value);
+    void CancelTextEdit();
+    void CommitTextEdit();
+    void RefreshCachedDisplay();
+    static void PopLastUtf8Char(std::string& s);
 
     bool open_ = false;
     bool capturing_key_ = false;
     bool free_mode_ghost_ = false;
     bool tuning_changed_ = false;
+    bool profile_changed_ = false;
+    bool profile_pushed_on_close_ = false;
+    bool account_changed_ = false;
+    bool reveal_sync_code_ = false;
+
+    EditTarget edit_target_ = EditTarget::None;
+    std::string edit_buffer_;
+    float cursor_blink_timer_ = 0.0f;
+
+    // Cached display snapshot so 60 FPS Render() performs zero SQLite queries
+    std::string cached_nickname_ = "RetroGeek";
+    std::string cached_sync_code_ = "RETRO-****-****";
+    std::string cached_endpoint_;
+    bool cached_is_default_ep_ = false;
+    bool cached_is_offline_ep_ = false;
+    bool cached_is_configured_ = false;
+    int cached_pending_sync_ = 0;
+    float cache_refresh_timer_ = 0.0f;
+
     int selected_row_ = 0;
     int scroll_offset_ = 0;
 

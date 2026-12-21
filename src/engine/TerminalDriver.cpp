@@ -368,6 +368,180 @@ KeyCode TerminalDriver::PollKey() {
 #endif
 }
 
+void TerminalDriver::FlushInputBuffer() {
+    if (!initialized_) return;
+#if defined(_WIN32) || defined(_WIN64)
+    pending_high_surrogate_ = 0;
+    HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+    if (hIn != INVALID_HANDLE_VALUE) {
+        FlushConsoleInputBuffer(hIn);
+    }
+#else
+    tcflush(STDIN_FILENO, TCIFLUSH);
+#endif
+}
+
+bool TerminalDriver::PollTextEvent(TextInputEvent& out) {
+    out = TextInputEvent{};
+    if (!initialized_) return false;
+
+#if defined(_WIN32) || defined(_WIN64)
+    HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+    if (hIn == INVALID_HANDLE_VALUE) return false;
+
+    for (int iter = 0; iter < 32; ++iter) {
+        INPUT_RECORD rec{};
+        DWORD num_read = 0;
+        if (!PeekConsoleInputW(hIn, &rec, 1, &num_read) || num_read == 0) {
+            return false;
+        }
+        if (!ReadConsoleInputW(hIn, &rec, 1, &num_read) || num_read == 0) {
+            return false;
+        }
+        if (rec.EventType != KEY_EVENT || !rec.Event.KeyEvent.bKeyDown) {
+            continue;
+        }
+
+        HWND fg_on_input = GetForegroundWindow();
+        if (fg_on_input != nullptr) {
+            active_terminal_fg_wnd_ = reinterpret_cast<void*>(fg_on_input);
+        }
+
+        WORD vk = rec.Event.KeyEvent.wVirtualKeyCode;
+        wchar_t wc = rec.Event.KeyEvent.uChar.UnicodeChar;
+        DWORD ctrl_state = rec.Event.KeyEvent.dwControlKeyState;
+        bool ctrl_held = (ctrl_state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+
+        if (vk == VK_RETURN || wc == L'\r' || wc == L'\n') {
+            pending_high_surrogate_ = 0;
+            out.type = TextEventType::Enter;
+            return true;
+        }
+        if (vk == VK_ESCAPE || wc == 27) {
+            pending_high_surrogate_ = 0;
+            out.type = TextEventType::Escape;
+            return true;
+        }
+        if (vk == VK_BACK || wc == 8) {
+            pending_high_surrogate_ = 0;
+            out.type = TextEventType::Backspace;
+            return true;
+        }
+        if (wc == 0x15 || (ctrl_held && vk == 'U')) {
+            pending_high_surrogate_ = 0;
+            out.type = TextEventType::DeleteAll;
+            return true;
+        }
+
+        uint16_t code_unit = static_cast<uint16_t>(wc);
+        if (code_unit == 0) {
+            continue; // Ignore pure modifier keydown (Shift/Ctrl/Alt) without breaking surrogate pair
+        }
+        if (code_unit >= 0xD800u && code_unit <= 0xDBFFu) {
+            pending_high_surrogate_ = code_unit;
+            continue;
+        }
+        if (code_unit >= 0xDC00u && code_unit <= 0xDFFFu) {
+            if (pending_high_surrogate_ != 0) {
+                wchar_t pair[2] = {static_cast<wchar_t>(pending_high_surrogate_), wc};
+                pending_high_surrogate_ = 0;
+                char utf8_buf[8] = {};
+                int len = WideCharToMultiByte(CP_UTF8, 0, pair, 2, utf8_buf, static_cast<int>(sizeof(utf8_buf)), nullptr, nullptr);
+                if (len > 0) {
+                    out.type = TextEventType::Char;
+                    out.utf8.assign(utf8_buf, static_cast<size_t>(len));
+                    return true;
+                }
+            }
+            continue;
+        }
+
+        pending_high_surrogate_ = 0;
+        if (code_unit >= 0x20u && code_unit != 0x7Fu) {
+            char utf8_buf[8] = {};
+            int len = WideCharToMultiByte(CP_UTF8, 0, &wc, 1, utf8_buf, static_cast<int>(sizeof(utf8_buf)), nullptr, nullptr);
+            if (len > 0) {
+                out.type = TextEventType::Char;
+                out.utf8.assign(utf8_buf, static_cast<size_t>(len));
+                return true;
+            }
+        }
+    }
+    return false;
+#else
+    for (int iter = 0; iter < 16; ++iter) {
+        unsigned char b0 = 0;
+        ssize_t n = read(STDIN_FILENO, &b0, 1);
+        if (n <= 0) return false;
+
+        if (b0 == '\r' || b0 == '\n') {
+            out.type = TextEventType::Enter;
+            return true;
+        }
+        if (b0 == 0x7Fu || b0 == 0x08u) {
+            out.type = TextEventType::Backspace;
+            return true;
+        }
+        if (b0 == 0x15u) {
+            out.type = TextEventType::DeleteAll;
+            return true;
+        }
+        if (b0 == 0x1Bu) {
+            unsigned char b1 = 0;
+            if (read(STDIN_FILENO, &b1, 1) <= 0) {
+                out.type = TextEventType::Escape;
+                return true;
+            }
+            if (b1 == '[' || b1 == 'O') {
+                // Consume CSI / SS3 arrow or function escape sequence without canceling text input
+                for (int k = 0; k < 16; ++k) {
+                    unsigned char bk = 0;
+                    if (read(STDIN_FILENO, &bk, 1) <= 0) break;
+                    if (bk >= 0x40u && bk <= 0x7Eu) break;
+                }
+                continue;
+            }
+            out.type = TextEventType::Escape;
+            return true;
+        }
+
+        if (b0 >= 0x20u && b0 <= 0x7Eu) {
+            out.type = TextEventType::Char;
+            out.utf8.assign(1, static_cast<char>(b0));
+            return true;
+        }
+
+        int extra = 0;
+        if (b0 >= 0xC2u && b0 <= 0xDFu) extra = 1;
+        else if (b0 >= 0xE0u && b0 <= 0xEFu) extra = 2;
+        else if (b0 >= 0xF0u && b0 <= 0xF4u) extra = 3;
+        else continue; // Reject invalid/overlong UTF-8 lead bytes (0xC0/0xC1/0xF5..0xFF)
+
+        std::string seq(1, static_cast<char>(b0));
+        bool valid = true;
+        for (int i = 0; i < extra; ++i) {
+            unsigned char cont = 0;
+            ssize_t r = read(STDIN_FILENO, &cont, 1);
+            if (r <= 0) {
+                usleep(1000);
+                r = read(STDIN_FILENO, &cont, 1);
+            }
+            if (r <= 0 || (cont & 0xC0u) != 0x80u) {
+                valid = false;
+                break;
+            }
+            seq.push_back(static_cast<char>(cont));
+        }
+        if (valid) {
+            out.type = TextEventType::Char;
+            out.utf8 = std::move(seq);
+            return true;
+        }
+    }
+    return false;
+#endif
+}
+
 bool TerminalDriver::HasRealTimeKeyState() const {
 #if defined(_WIN32) || defined(_WIN64)
     return initialized_;

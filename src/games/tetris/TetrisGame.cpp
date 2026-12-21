@@ -229,7 +229,12 @@ void TetrisGame::SpawnPiece(TetrominoType type, bool reset_hold) {
             high_score_ = score_;
             is_new_record_ = true;
         }
-        db.SaveScore("tetris", score_, coins_);
+        RunParamKey run_key{
+            "default",
+            GameplayConfig::SpeedTierToString(active_speed_tier_),
+            AccelAlphaToBps(active_accel_alpha_)
+        };
+        db.SaveRunRecord("tetris", run_key, score_, coins_, false);
 
         last_recorded_ghost_ = ghost_recorder_.Finish(
             run_elapsed_ms_,

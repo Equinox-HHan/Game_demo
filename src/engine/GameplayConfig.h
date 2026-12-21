@@ -1,7 +1,9 @@
 #pragma once
 
+#include "db/CloudTypes.h"
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace retro {
 
@@ -110,6 +112,11 @@ public:
     static std::string DescribeSpeedTierEffect(const std::string& game_id, SpeedTier tier);
     static std::string DescribeAccelAlphaEffect(const std::string& game_id, float alpha);
     static std::string DescribeDinoMapSizeEffect(DinoMapSize size);
+
+    // v1.3.0: 参数联表键与标准排位配置辅助
+    RunParamKey GetActiveRunParamKey(const std::string& game_id, const GameplayOverride* ov = nullptr) const;
+    static const std::vector<int>& GetPresetAccelBpsList();
+    static bool IsStandardRankedConfig(const std::string& game_id, const RunParamKey& key);
 
 private:
     GameplayConfig() = default;

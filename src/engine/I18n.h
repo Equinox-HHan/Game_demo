@@ -102,6 +102,43 @@ enum class TextId {
     ManualSectionTips,
     ManualFooterHint,
 
+    // v1.3.0 账户与云端设置
+    SettingsSectionAccount,
+    SettingsNickname,
+    SettingsSyncCode,
+    SettingsCloudEndpoint,
+    SettingsSyncNow,
+    SettingsEditFooterHint,
+    SettingsNicknameSaved,
+    SettingsSyncCodeLinking,
+    SettingsSyncCodeLinked,
+    SettingsSyncCodeInvalid,
+    SettingsSyncCodeNotFound,
+    SettingsEndpointSaved,
+    SettingsEndpointOffline,
+    SettingsEndpointInvalid,
+    SettingsSyncTriggered,
+
+    // v1.3.0 全屏排行榜与个人数据中心
+    LbTitle,
+    LbTabOverall,
+    LbTabDino,
+    LbTabSnake,
+    LbTabTetris,
+    LbTabMario,
+    LbTabMyData,
+    LbScopeWeekly,
+    LbScopeAllTime,
+    LbStandardBadge,
+    LbCustomBadge,
+    LbOfflineHint,
+    LbSyncingHint,
+    LbEmptyHint,
+    LbRefreshCooldown,
+    LbRefreshing,
+    LbFooterBoard,
+    LbFooterMyData,
+
     // 计数哨兵
     Count
 };

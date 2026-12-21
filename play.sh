@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Terminal Retro Arcade v1.2.0 - Linux / macOS One-Line Bootstrap Launcher
+# Terminal Retro Arcade v1.3.0 - Linux / macOS One-Line Bootstrap Launcher
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/main/play.sh | bash
 #   ./play.sh [dino|snake|tetris|mario|rank|sync|help]
@@ -23,7 +23,7 @@ RELEASE_URL="${RETRO_RELEASE_URL:-${DEFAULT_RELEASE_URL}}"
 
 echo ""
 echo "========================================================"
-echo "   T E R M I N A L   R E T R O   A R C A D E   v1.2.0"
+echo "   T E R M I N A L   R E T R O   A R C A D E   v1.3.0"
 echo "========================================================"
 
 mkdir -p "${INSTALL_DIR}"
@@ -46,7 +46,12 @@ build_from_source() {
             -c "${src_root}/src/db/sqlite3.c" -o "${src_root}/build/sqlite3.o"
     fi
 
-    "${cxx}" -std=c++17 -O2 \
+    local extra_defs=()
+    if [ -n "${RETRO_DEFAULT_CLOUD_URL:-}" ]; then
+        extra_defs+=("-DRETRO_DEFAULT_CLOUD_URL=\"${RETRO_DEFAULT_CLOUD_URL}\"")
+    fi
+
+    "${cxx}" -std=c++17 -O2 ${extra_defs[@]+"${extra_defs[@]}"} \
         -I"${src_root}/src" -I"${src_root}/src/engine" -I"${src_root}/src/db" \
         -I"${src_root}/src/lobby" -I"${src_root}/src/games" \
         "${src_root}/src/main.cpp" \
@@ -58,6 +63,7 @@ build_from_source() {
         "${src_root}/src/engine/GhostReplay.cpp" \
         "${src_root}/src/engine/GameplayConfig.cpp" \
         "${src_root}/src/ui/SettingsOverlay.cpp" \
+        "${src_root}/src/ui/LeaderboardCenter.cpp" \
         "${src_root}/src/ui/ManualOverlay.cpp" \
         "${src_root}/src/ui/BossScreen.cpp" \
         "${src_root}/src/db/LocalDatabase.cpp" \

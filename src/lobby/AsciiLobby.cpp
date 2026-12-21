@@ -108,15 +108,6 @@ std::string DynamicCartControls(const std::string& id) {
     return "";
 }
 
-std::string PadColsRight(const std::string& text, int target_cols) {
-    std::string out = TruncateUtf8Cols(text, target_cols);
-    int w = DisplayWidthUtf8(out);
-    if (w < target_cols) {
-        out.append(static_cast<size_t>(target_cols - w), ' ');
-    }
-    return out;
-}
-
 } // namespace
 
 AsciiLobby::AsciiLobby() {
@@ -156,7 +147,7 @@ void AsciiLobby::Init(int canvas_w, int canvas_h) {
     canvas_w_ = std::max(40, canvas_w);
     canvas_h_ = std::max(24, canvas_h);
     pending_action_ = LobbyAction::None;
-    show_leaderboard_ = false;
+    leaderboard_center_.Close();
     today_seed_key_ = GetTodaySeedKey();
 
     if (LocalDatabase::Instance().IsOpen()) {
@@ -207,7 +198,7 @@ void AsciiLobby::RefreshStats() {
     player_name_ = db.GetNickname();
     std::string dev = db.GetDeviceId();
     device_short_ = dev.size() > 14 ? dev.substr(0, 14) : dev;
-    pending_sync_count_ = db.GetPendingSyncCount();
+    pending_sync_count_ = std::max(db.GetPendingParamSyncCount(), db.GetPendingSyncCount());
 
     today_seed_key_ = GetTodaySeedKey();
     total_coins_all_ = 0;
@@ -229,6 +220,9 @@ void AsciiLobby::RefreshStats() {
 
         total_coins_all_ += s.total_coins;
         total_plays_all_ += s.play_count;
+    }
+    if (leaderboard_center_.IsOpen()) {
+        leaderboard_center_.RefreshLocalCache();
     }
 }
 
@@ -267,18 +261,18 @@ void AsciiLobby::HandleInput(KeyCode key) {
 
     const KeyBindings& kb = KeyBindings::Instance();
 
-    // 排行榜覆盖层打开时，按 L/Esc/Enter/Space 关闭返回大厅
-    if (show_leaderboard_) {
-        if (key == KeyCode::KeyL || key == KeyCode::Escape ||
-            key == KeyCode::Enter || key == KeyCode::Space || key == KeyCode::KeyQ) {
-            show_leaderboard_ = false;
-            RetroAudio::Instance().Play(SfxId::MenuMove);
-        } else if (kb.Matches(key, ActionId::ToggleTheme)) {
+    // v1.3.0: 全屏 6 页签排行榜与个人数据中心打开时全权接管输入
+    if (leaderboard_center_.IsOpen()) {
+        if (key == KeyCode::KeyT) {
             CyclePalette();
-        } else if (kb.Matches(key, ActionId::ToggleLang)) {
+            return;
+        }
+        if (key == KeyCode::KeyG || key == KeyCode::F2) {
             I18n::Instance().ToggleLanguage(true);
             RetroAudio::Instance().Play(SfxId::MenuSelect);
+            return;
         }
+        leaderboard_center_.HandleInput(key);
         return;
     }
 
@@ -352,7 +346,7 @@ void AsciiLobby::HandleInput(KeyCode key) {
             break;
         case KeyCode::KeyL:
             RefreshStats();
-            show_leaderboard_ = true;
+            leaderboard_center_.Open(LeaderboardTab::Overall);
             RetroAudio::Instance().Play(SfxId::MenuSelect);
             break;
         case KeyCode::KeyY: {
@@ -360,7 +354,11 @@ void AsciiLobby::HandleInput(KeyCode key) {
             if (!cloud.IsConfigured()) {
                 ShowToast(Tr(TextId::LobbyToastLocalOnly), colors::AmberYellow, 3.0f);
             } else {
-                LocalDatabase::Instance().QueueAllStatsForSync();
+                LocalDatabase::Instance().QueueAllParamRecordsForSync();
+                cloud.RequestPullArchive();
+                if (LocalDatabase::Instance().IsProfileDirty()) {
+                    cloud.NotifyProfileUpdated();
+                }
                 cloud.NotifyPendingSync();
                 RetroAudio::Instance().Play(SfxId::PowerToast);
                 ShowToast(std::string(Tr(TextId::LobbyToastSyncTriggered)) + cloud.GetEndpoint(), colors::CyberCyan, 2.5f);
@@ -395,11 +393,14 @@ void AsciiLobby::Update(float dt) {
         }
     }
 
+    leaderboard_center_.Update(dt);
+
     stats_refresh_timer_ += dt;
     if (stats_refresh_timer_ >= 1.5f) {
         stats_refresh_timer_ = 0.0f;
         if (LocalDatabase::Instance().IsOpen()) {
-            pending_sync_count_ = LocalDatabase::Instance().GetPendingSyncCount();
+            pending_sync_count_ = std::max(LocalDatabase::Instance().GetPendingParamSyncCount(),
+                                           LocalDatabase::Instance().GetPendingSyncCount());
             for (auto& cart : cartridges_) {
                 if (cart.play_count > 0) {
                     cart.synced = LocalDatabase::Instance().IsGameSynced(cart.id);
@@ -722,53 +723,14 @@ void AsciiLobby::DrawFooter(TerminalCanvas& canvas) {
     }
 }
 
-void AsciiLobby::DrawLeaderboardOverlay(TerminalCanvas& canvas) {
-    bool zh = I18n::Instance().IsZh();
-    int ow = std::min(canvas_w_ - 8, 76);
-    int oh = std::min(canvas_h_ - 8, 36) & ~1;
-    int ox = (canvas_w_ - ow) / 2;
-    int oy = ((canvas_h_ - oh) / 2) & ~1;
-
-    canvas.FillRect(ox, oy, ow, oh, Pixel{10, 14, 26});
-    canvas.DrawRect(ox, oy, ow, oh, colors::CoinGold);
-    canvas.DrawRect(ox + 1, oy + 1, ow - 2, oh - 2, colors::AmberYellow);
-
-    int r0 = oy / 2 + 1;
-    std::string header = Tr(TextId::LobbyLeaderboardTitle);
-    int hcol = ox + std::max(2, (ow - DisplayWidthUtf8(header)) / 2);
-    canvas.DrawTextRow(hcol, r0, TruncateUtf8Cols(header, ow - 4), colors::CoinGold);
-
-    std::string player_line = std::string(zh ? "玩家: " : "PLAYER: ") + player_name_ + " (" + device_short_ + "...)  " +
-                              (zh ? "总金币: " : "COINS: ") + std::to_string(total_coins_all_) +
-                              (zh ? "  总局数: " : "  PLAYS: ") + std::to_string(total_plays_all_);
-    canvas.DrawTextRow(ox + 3, r0 + 2, TruncateUtf8Cols(player_line, ow - 6), colors::CyberCyan);
-
-    std::string cols_hdr = zh
-        ? (PadColsRight("游戏项目", 20) + PadColsRight("历史最高分", 13) + PadColsRight("局数", 8) + PadColsRight("金币", 8) + "同步状态")
-        : "GAME                HIGH SCORE   PLAYS   COINS   CLOUD";
-    canvas.DrawTextRow(ox + 3, r0 + 4, TruncateUtf8Cols(cols_hdr, ow - 6), colors::LightGray);
-    canvas.DrawTextRow(ox + 3, r0 + 5, TruncateUtf8Cols("--------------------------------------------------------", ow - 6), colors::Gray);
-
-    for (size_t i = 0; i < cartridges_.size(); ++i) {
-        const auto& c = cartridges_[i];
-        std::string sync_str = c.play_count == 0 ? "-" : (c.synced ? (zh ? "已同步" : "SYNCED") : (zh ? "待同步" : "PENDING"));
-        std::string row = PadColsRight(LocalizedCartTitle(c.id), 20) +
-                          PadColsRight(std::to_string(c.high_score), 13) +
-                          PadColsRight(std::to_string(c.play_count), 8) +
-                          PadColsRight(std::to_string(c.total_coins), 8) +
-                          sync_str;
-        canvas.DrawTextRow(ox + 3, r0 + 6 + static_cast<int>(i) * 2,
-                           TruncateUtf8Cols(row, ow - 6), c.accent);
-    }
-
-    int foot_r = (oy + oh) / 2 - 2;
-    std::string tip = Tr(TextId::LobbyLeaderboardCloseTip);
-    int tcol = ox + std::max(2, (ow - DisplayWidthUtf8(tip)) / 2);
-    canvas.DrawTextRow(tcol, foot_r, TruncateUtf8Cols(tip, ow - 4), colors::White);
-}
-
 void AsciiLobby::Render(TerminalCanvas& canvas) {
     canvas.SetPalette(palette_);
+
+    if (leaderboard_center_.IsOpen()) {
+        DrawBackground(canvas);
+        leaderboard_center_.Render(canvas);
+        return;
+    }
 
     DrawBackground(canvas);
     DrawHeader(canvas);
@@ -790,10 +752,6 @@ void AsciiLobby::Render(TerminalCanvas& canvas) {
     }
 
     DrawFooter(canvas);
-
-    if (show_leaderboard_) {
-        DrawLeaderboardOverlay(canvas);
-    }
 }
 
 } // namespace retro
