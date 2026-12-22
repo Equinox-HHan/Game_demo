@@ -3,6 +3,7 @@
 #include "engine/TerminalCanvas.h"
 #include "engine/TerminalDriver.h"
 #include "engine/KeyBindings.h"
+#include "ui/FontCheckOverlay.h"
 #include <string>
 
 namespace retro {
@@ -10,27 +11,31 @@ namespace retro {
 class SettingsOverlay {
 public:
     enum Row : int {
-        // v1.3.0: Account & Cloud section
+        // Group 1: Account & Cloud
         RowNickname = 0,
         RowSyncCode = 1,
         RowCloudEndpoint = 2,
         RowSyncNow = 3,
 
-        // Preferences & Gameplay Tuning section
+        // Group 2: Display & Typography (v1.4.0)
         RowLang = 4,
         RowTheme = 5,
-        RowAudio = 6,
-        RowScanlines = 7,
-        RowFreeGhost = 8,
-        RowDinoSpeed = 9,
-        RowDinoAccel = 10,
-        RowDinoMapSize = 11,
-        RowSnakeSpeed = 12,
-        RowSnakeAccel = 13,
-        RowTetrisSpeed = 14,
-        RowTetrisAccel = 15,
-        RowResetTuning = 16,
-        kPrefRowCount = 17
+        RowBorderStyle = 6,
+        RowAudio = 7,
+        RowScanlines = 8,
+        RowFontCheck = 9,
+        RowFreeGhost = 10,
+
+        // Group 3: Gameplay Tuning
+        RowDinoSpeed = 11,
+        RowDinoAccel = 12,
+        RowDinoMapSize = 13,
+        RowSnakeSpeed = 14,
+        RowSnakeAccel = 15,
+        RowTetrisSpeed = 16,
+        RowTetrisAccel = 17,
+        RowResetTuning = 18,
+        kPrefRowCount = 19
     };
 
     enum class EditTarget : uint8_t {
@@ -47,6 +52,8 @@ public:
     bool IsOpen() const { return open_; }
     bool IsCapturingKey() const { return capturing_key_; }
     bool IsEditingText() const { return edit_target_ != EditTarget::None; }
+    bool IsFontCheckOpen() const { return font_check_.IsOpen(); }
+    FontCheckOverlay& GetFontCheckOverlay() { return font_check_; }
     EditTarget GetEditTarget() const { return edit_target_; }
     const std::string& GetEditBuffer() const { return edit_buffer_; }
     bool IsSyncCodeRevealed() const { return reveal_sync_code_; }
@@ -90,6 +97,9 @@ private:
     EditTarget edit_target_ = EditTarget::None;
     std::string edit_buffer_;
     float cursor_blink_timer_ = 0.0f;
+
+    // v1.4.0: 内置实时字体与终端体检子覆盖层
+    FontCheckOverlay font_check_;
 
     // Cached display snapshot so 60 FPS Render() performs zero SQLite queries
     std::string cached_nickname_ = "RetroGeek";

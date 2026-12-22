@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(RetroArcade VERSION 1.3.1 LANGUAGES C CXX)
+project(RetroArcade VERSION 1.4.0 LANGUAGES C CXX)
 
 set(RETRO_DEFAULT_CLOUD_URL "" CACHE STRING "Optional default Cloudflare Worker URL baked at compile time")
 
@@ -19,11 +19,15 @@ set(SOURCES
     src/main.cpp
     src/engine/TerminalDriver.cpp
     src/engine/TerminalCanvas.cpp
+    src/engine/UiTheme.cpp
+    src/engine/TerminalFont.cpp
     src/engine/I18n.cpp
     src/engine/RetroAudio.cpp
     src/engine/KeyBindings.cpp
     src/engine/GhostReplay.cpp
     src/engine/GameplayConfig.cpp
+    src/ui/UiKit.cpp
+    src/ui/FontCheckOverlay.cpp
     src/ui/SettingsOverlay.cpp
     src/ui/LeaderboardCenter.cpp
     src/ui/ManualOverlay.cpp
@@ -52,7 +56,7 @@ if (WIN32)
     if (MINGW)
         target_link_options(retro PRIVATE -static -static-libgcc -static-libstdc++)
     endif()
-    target_link_libraries(retro PRIVATE kernel32 user32 shell32 winmm winhttp)
+    target_link_libraries(retro PRIVATE kernel32 user32 gdi32 shell32 winmm winhttp)
 else()
     target_link_libraries(retro PRIVATE pthread dl)
 endif()

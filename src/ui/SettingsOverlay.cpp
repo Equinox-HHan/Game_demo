@@ -4,9 +4,12 @@
 #include "engine/GameplayConfig.h"
 #include "engine/I18n.h"
 #include "engine/RetroAudio.h"
+#include "engine/UiTheme.h"
+#include "ui/UiKit.h"
 
 #include <algorithm>
 #include <cctype>
+#include <vector>
 
 namespace retro {
 
@@ -43,6 +46,12 @@ std::string TailUtf8ByCols(const std::string& s, int max_cols) {
     return "...";
 }
 
+struct DisplaySlot {
+    bool is_header = false;
+    int row_idx = -1;
+    std::string header_label;
+};
+
 } // namespace
 
 void SettingsOverlay::RefreshCachedDisplay() {
@@ -72,6 +81,7 @@ void SettingsOverlay::Open() {
     capturing_key_ = false;
     edit_target_ = EditTarget::None;
     edit_buffer_.clear();
+    font_check_.Close();
     tuning_changed_ = false;
     profile_changed_ = false;
     profile_pushed_on_close_ = false;
@@ -92,6 +102,7 @@ void SettingsOverlay::Close() {
     bool was_open = open_;
     open_ = false;
     capturing_key_ = false;
+    font_check_.Close();
     if (edit_target_ != EditTarget::None) {
         edit_target_ = EditTarget::None;
         edit_buffer_.clear();
@@ -141,7 +152,6 @@ void SettingsOverlay::SetStatus(const std::string& msg, Pixel color, float durat
 
 void SettingsOverlay::PopLastUtf8Char(std::string& s) {
     if (s.empty()) return;
-    // Remove UTF-8 trailing continuation bytes (10xxxxxx) and then the leading byte
     while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0u) == 0x80u) {
         s.pop_back();
     }
@@ -284,7 +294,6 @@ bool SettingsOverlay::HandleTextEvent(const TextInputEvent& ev, TerminalCanvas& 
         if (edit_target_ == EditTarget::SyncCode) max_bytes = kMaxSyncCodeEditBytes;
         else if (edit_target_ == EditTarget::CloudEndpoint) max_bytes = kMaxEndpointEditBytes;
 
-        // Filter forbidden characters per target
         std::string filtered;
         filtered.reserve(ev.utf8.size());
         for (unsigned char c : ev.utf8) {
@@ -326,6 +335,15 @@ std::string SettingsOverlay::GetCurrentRowHint() const {
         case RowSyncNow:
             return zh ? "立即执行后台双向同步（拉取云端存档合并 + 补交所有待同步战绩与配置）"
                       : "Trigger immediate non-blocking pull+merge and push pending scores & profile";
+        case RowTheme:
+            return zh ? "7 套语义配色：Soft Midnight / Warm / Paper 浅色 + 4 套经典复古主题"
+                      : "7 semantic themes: Soft Midnight / Warm / Soft Paper light + 4 retro classics";
+        case RowBorderStyle:
+            return zh ? "圆角/直角/纯 ASCII 框线（仅本机生效不上云）；若终端乱码请切换为 ASCII"
+                      : "Rounded/Sharp/ASCII frames (local-only); switch to ASCII if box-drawing garbles";
+        case RowFontCheck:
+            return zh ? "回车打开实时字体与对齐体检窗：中英 2:1 标尺、半字符缝隙条与 [B] 切框线"
+                      : "Open live Font & Alignment Check: CJK 2:1 ruler, half-block seam & [B] border preview";
         case RowFreeGhost:
             return zh ? "自由模式是否显示个人最佳轨迹幽灵（每日同种挑战默认开启，纯本地不上云）"
                       : "Show personal-best trajectory ghost in Free Play (local-only, never synced)";
@@ -407,9 +425,7 @@ void SettingsOverlay::ActivateCurrentRow(TerminalCanvas& canvas, int dir) {
     }
 
     if (selected_row_ == RowTheme) {
-        PaletteTheme next = canvas.GetPalette();
-        int steps = (dir < 0) ? 3 : 1;
-        for (int s = 0; s < steps; ++s) next = NextPalette(next);
+        PaletteTheme next = (dir < 0) ? PrevPalette(canvas.GetPalette()) : NextPalette(canvas.GetPalette());
         canvas.SetPalette(next);
         if (db.IsOpen()) {
             db.SetConfig("palette", PaletteToString(next));
@@ -417,6 +433,21 @@ void SettingsOverlay::ActivateCurrentRow(TerminalCanvas& canvas, int dir) {
         profile_changed_ = true;
         audio.Play(SfxId::MenuSelect);
         SetStatus(std::string(Tr(TextId::LobbyToastThemeSwitched)) + PaletteDisplayName(next), colors::CoinGold);
+        return;
+    }
+
+    if (selected_row_ == RowBorderStyle) {
+        int cur_i = static_cast<int>(canvas.GetBorderStyle());
+        int next_i = (dir < 0) ? ((cur_i + 3) % 4) : ((cur_i + 1) % 4);
+        BorderStyle next = static_cast<BorderStyle>(next_i);
+        canvas.SetBorderStyle(next);
+        if (db.IsOpen()) {
+            // 设备本地偏好：不设置 profile_changed_，不覆盖其他设备终端配置
+            db.SetConfig("ui_border_style", BorderStyleToString(next));
+        }
+        audio.Play(SfxId::MenuSelect);
+        SetStatus(std::string(Tr(TextId::SettingsBorderSwitched)) + BorderStyleDisplayName(next, i18n.IsZh()),
+                  colors::CyberCyan);
         return;
     }
 
@@ -441,6 +472,12 @@ void SettingsOverlay::ActivateCurrentRow(TerminalCanvas& canvas, int dir) {
         audio.Play(SfxId::MenuSelect);
         SetStatus(next_crt ? Tr(TextId::LobbyToastScanlinesOn) : Tr(TextId::LobbyToastScanlinesOff),
                   next_crt ? colors::RetroGreen : colors::LightGray);
+        return;
+    }
+
+    if (selected_row_ == RowFontCheck) {
+        font_check_.Open();
+        audio.Play(SfxId::MenuSelect);
         return;
     }
 
@@ -516,6 +553,9 @@ void SettingsOverlay::ActivateCurrentRow(TerminalCanvas& canvas, int dir) {
 
 bool SettingsOverlay::HandleInput(KeyCode key, TerminalCanvas& canvas) {
     if (!open_ || key == KeyCode::None) return false;
+    if (font_check_.IsOpen()) {
+        return font_check_.HandleInput(key, canvas);
+    }
     if (IsEditingText()) return true; // Text input is routed through HandleTextEvent()
 
     KeyBindings& kb = KeyBindings::Instance();
@@ -586,7 +626,7 @@ bool SettingsOverlay::HandleInput(KeyCode key, TerminalCanvas& canvas) {
             audio.Play(SfxId::MenuMove);
             return true;
         }
-        if (selected_row_ >= RowLang && selected_row_ < RowResetTuning) {
+        if (selected_row_ >= RowLang && selected_row_ < RowResetTuning && selected_row_ != RowFontCheck) {
             ActivateCurrentRow(canvas, key == KeyCode::Left ? -1 : 1);
         }
         return true;
@@ -643,38 +683,70 @@ void SettingsOverlay::Update(float dt) {
 void SettingsOverlay::Render(TerminalCanvas& canvas) {
     if (!open_) return;
 
+    const UiTheme& theme = GetUiTheme(canvas.GetPalette());
+    ui::BoxGlyphs g = ui::GetBoxGlyphs(canvas.GetResolvedBorderStyle());
+
     int cw = canvas.GetWidth();
-    int ch = canvas.GetHeight();
-    int ow = std::min(cw - 4, 84);
-    int oh = std::min(ch - 4, 56) & ~1;
-    if (ow < 32 || oh < 16) return;
+    int term_rows = canvas.GetTerminalRows();
+    int ow = std::min(cw - 4, 86);
+    int oh_rows = std::min(term_rows - 2, 28);
+    if (ow < 32 || oh_rows < 8) return;
 
     int ox = (cw - ow) / 2;
-    int oy = ((ch - oh) / 2) & ~1;
+    int top_row = (term_rows - oh_rows) / 2;
+    int bottom_row = top_row + oh_rows - 1;
 
-    canvas.FillRect(ox, oy, ow, oh, Pixel{10, 14, 26});
-    canvas.DrawRect(ox, oy, ow, oh, colors::CyberCyan);
-    canvas.DrawRect(ox + 1, oy + 1, ow - 2, oh - 2, Pixel{34, 62, 102});
+    ui::DrawModal(canvas, ox, top_row, ow, oh_rows,
+                  theme, theme.border_focus,
+                  Tr(TextId::SettingsTitle), theme.text_primary, true);
 
-    int top_row = oy / 2 + 1;
-    int bottom_row = (oy + oh) / 2 - 2;
-
-    std::string title = Tr(TextId::SettingsTitle);
-    int tcol = ox + std::max(2, (ow - DisplayWidthUtf8(title)) / 2);
-    canvas.DrawTextRow(tcol, top_row, TruncateUtf8Cols(title, ow - 4), colors::CoinGold);
-
-    int info_rows = (oh >= 24) ? 2 : ((oh >= 20) ? 1 : 0);
-    int list_start_row = top_row + 2;
-    int list_end_row = bottom_row - 1 - info_rows;
+    int info_rows = (oh_rows >= 14) ? 2 : ((oh_rows >= 11) ? 1 : 0);
+    bool show_bottom_div = (oh_rows >= 12);
+    int footer_row = bottom_row - 1;
+    int info_end_row = footer_row - 1;
+    int list_start_row = top_row + 1;
+    int list_end_row = info_end_row - info_rows - (show_bottom_div ? 1 : 0);
+    if (list_end_row < list_start_row) {
+        show_bottom_div = false;
+        info_rows = 0;
+        list_end_row = std::max(list_start_row, footer_row - 1);
+    }
     int visible_rows = std::max(1, list_end_row - list_start_row + 1);
 
+    // 构建包含 4 组不可聚焦视觉分组标题的扁平显示序列（保持 selected_row_ 连续索引 0..total-1）
     int total = GetTotalRows();
-    if (selected_row_ < scroll_offset_) {
-        scroll_offset_ = selected_row_;
-    } else if (selected_row_ >= scroll_offset_ + visible_rows) {
-        scroll_offset_ = selected_row_ - visible_rows + 1;
+    std::vector<DisplaySlot> slots;
+    slots.reserve(static_cast<size_t>(total + 4));
+    int selected_slot_idx = 0;
+    for (int idx = 0; idx < total; ++idx) {
+        if (idx == RowNickname) {
+            slots.push_back({true, -1, Tr(TextId::SettingsSectionAccount)});
+        } else if (idx == RowLang) {
+            slots.push_back({true, -1, Tr(TextId::SettingsSectionDisplay)});
+        } else if (idx == RowDinoSpeed) {
+            slots.push_back({true, -1, Tr(TextId::SettingsSectionTuning)});
+        } else if (idx == kPrefRowCount) {
+            slots.push_back({true, -1, Tr(TextId::SettingsSectionKeys)});
+        }
+        if (idx == selected_row_) {
+            selected_slot_idx = static_cast<int>(slots.size());
+        }
+        slots.push_back({false, idx, ""});
     }
-    scroll_offset_ = std::clamp(scroll_offset_, 0, std::max(0, total - visible_rows));
+
+    int total_slots = static_cast<int>(slots.size());
+    if (selected_slot_idx < scroll_offset_) {
+        scroll_offset_ = selected_slot_idx;
+        if (visible_rows >= 2 && scroll_offset_ > 0 && slots[static_cast<size_t>(scroll_offset_ - 1)].is_header) {
+            scroll_offset_--;
+        }
+    } else if (selected_slot_idx >= scroll_offset_ + visible_rows) {
+        scroll_offset_ = selected_slot_idx - visible_rows + 1;
+    }
+    if (visible_rows >= 2 && selected_slot_idx == 1 && scroll_offset_ == 1 && slots[0].is_header) {
+        scroll_offset_ = 0;
+    }
+    scroll_offset_ = std::clamp(scroll_offset_, 0, std::max(0, total_slots - visible_rows));
 
     I18n& i18n = I18n::Instance();
     RetroAudio& audio = RetroAudio::Instance();
@@ -682,26 +754,44 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
     const GameplayConfig& gc = GameplayConfig::Instance();
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
 
-    int inner_w = ow - 6;
+    bool has_scrollbar = (total_slots > visible_rows);
+    int inner_w = ow - (has_scrollbar ? 7 : 6);
     bool blink_on = (static_cast<int>(cursor_blink_timer_ * 2.5f) % 2 == 0);
     std::string cursor_ch = blink_on ? "_" : " ";
 
-    for (int v = 0; v < visible_rows; ++v) {
-        int idx = scroll_offset_ + v;
-        if (idx >= total) break;
+    auto mapStatusColor = [&](Pixel raw_c) -> Pixel {
+        if (raw_c == colors::ClassicRed) return theme.accent_danger;
+        if (raw_c == colors::AmberYellow) return theme.accent_warning;
+        if (raw_c == colors::CoinGold) return theme.accent_gold;
+        if (raw_c == colors::CyberCyan) return theme.accent_primary;
+        if (raw_c == colors::RetroGreen) return theme.accent_success;
+        return theme.text_secondary;
+    };
 
+    for (int v = 0; v < visible_rows; ++v) {
+        int slot_i = scroll_offset_ + v;
+        if (slot_i >= total_slots) break;
+        const DisplaySlot& slot = slots[static_cast<size_t>(slot_i)];
         int r = list_start_row + v;
+
+        if (slot.is_header) {
+            ui::DrawSectionHeader(canvas, ox + 2, r, ow - (has_scrollbar ? 5 : 4),
+                                  slot.header_label, theme.accent_primary, theme.border_subtle, theme.bg_panel);
+            continue;
+        }
+
+        int idx = slot.row_idx;
         bool sel = (idx == selected_row_);
         bool editing_this = sel && IsEditingText();
+        Pixel row_bg = sel ? (editing_this ? theme.bg_editing : theme.bg_selected) : theme.bg_panel;
 
         if (sel) {
-            Pixel row_bg = editing_this ? Pixel{34, 28, 66} : Pixel{24, 42, 74};
-            canvas.FillRect(ox + 2, r * 2, ow - 4, 2, row_bg);
+            ui::FillRows(canvas, ox + 2, r, ow - (has_scrollbar ? 5 : 4), 1, row_bg);
         }
 
         std::string left_label;
         std::string right_val;
-        Pixel val_col = colors::CyberCyan;
+        Pixel val_col = theme.accent_primary;
 
         int max_edit_val_cols = std::max(10, inner_w - 14);
         if (idx == RowNickname) {
@@ -709,41 +799,41 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
             if (sel && edit_target_ == EditTarget::Nickname) {
                 std::string shown = TailUtf8ByCols(edit_buffer_, std::max(6, max_edit_val_cols - 5));
                 right_val = "[ " + shown + cursor_ch + " ]";
-                val_col = colors::NeonPink;
+                val_col = theme.accent_special;
             } else {
                 right_val = "[ " + cached_nickname_ + " ]";
-                val_col = colors::CoinGold;
+                val_col = theme.accent_gold;
             }
         } else if (idx == RowSyncCode) {
             left_label = Tr(TextId::SettingsSyncCode);
             if (sel && edit_target_ == EditTarget::SyncCode) {
                 std::string shown = TailUtf8ByCols(edit_buffer_, std::max(6, max_edit_val_cols - 5));
                 right_val = "[ " + shown + cursor_ch + " ]";
-                val_col = colors::NeonPink;
+                val_col = theme.accent_special;
             } else {
                 std::string disp = reveal_sync_code_ ? cached_sync_code_ : MaskSyncCode(cached_sync_code_, true);
                 right_val = "< " + disp + " >";
-                val_col = reveal_sync_code_ ? colors::AmberYellow : colors::CyberCyan;
+                val_col = reveal_sync_code_ ? theme.accent_warning : theme.accent_primary;
             }
         } else if (idx == RowCloudEndpoint) {
             left_label = Tr(TextId::SettingsCloudEndpoint);
             if (sel && edit_target_ == EditTarget::CloudEndpoint) {
                 std::string shown = TailUtf8ByCols(edit_buffer_, std::max(6, max_edit_val_cols - 5));
                 right_val = "[ " + shown + cursor_ch + " ]";
-                val_col = colors::NeonPink;
+                val_col = theme.accent_special;
             } else if (cached_is_offline_ep_) {
                 right_val = "[ OFFLINE ]";
-                val_col = colors::Gray;
+                val_col = theme.text_muted;
             } else if (cached_is_default_ep_) {
                 right_val = "[ OFFICIAL ]";
-                val_col = colors::RetroGreen;
+                val_col = theme.accent_success;
             } else if (!cached_is_configured_) {
                 right_val = "[ LOCAL-ONLY ]";
-                val_col = colors::Gray;
+                val_col = theme.text_muted;
             } else {
                 int max_url_w = std::max(12, inner_w / 2);
                 right_val = "[ " + TruncateUtf8Cols(cached_endpoint_, max_url_w) + " ]";
-                val_col = colors::CyberCyan;
+                val_col = theme.accent_primary;
             }
         } else if (idx == RowSyncNow) {
             left_label = std::string("[ ") + Tr(TextId::SettingsSyncNow) + " ]";
@@ -751,78 +841,86 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
             if (cached_pending_sync_ > 0) st += " (" + std::to_string(cached_pending_sync_) + ")";
             right_val = st;
             CloudState cs = cloud.GetState();
-            val_col = (cs == CloudState::Online) ? colors::RetroGreen
-                    : (cs == CloudState::Syncing ? colors::CyberCyan
-                    : (cs == CloudState::Offline ? colors::ClassicRed : colors::Gray));
+            val_col = (cs == CloudState::Online) ? theme.accent_success
+                    : (cs == CloudState::Syncing ? theme.accent_primary
+                    : (cs == CloudState::Offline ? theme.accent_danger : theme.text_muted));
         } else if (idx == RowLang) {
             left_label = Tr(TextId::SettingsLanguage);
             right_val = "< " + i18n.GetPreferenceDisplayName() + " >";
-            val_col = colors::CoinGold;
+            val_col = theme.accent_gold;
         } else if (idx == RowTheme) {
             left_label = Tr(TextId::SettingsTheme);
             right_val = "< " + PaletteDisplayName(canvas.GetPalette()) + " >";
-            val_col = colors::RetroGreen;
+            val_col = theme.accent_success;
+        } else if (idx == RowBorderStyle) {
+            left_label = Tr(TextId::SettingsBorderStyle);
+            right_val = "< " + BorderStyleDisplayName(canvas.GetBorderStyle(), i18n.IsZh()) + " >";
+            val_col = theme.accent_primary;
         } else if (idx == RowAudio) {
             left_label = Tr(TextId::SettingsAudio);
             right_val = std::string("< ") + (audio.IsMuted() ? Tr(TextId::Off) : Tr(TextId::On)) + " >";
-            val_col = audio.IsMuted() ? colors::Gray : colors::RetroGreen;
+            val_col = audio.IsMuted() ? theme.text_muted : theme.accent_success;
         } else if (idx == RowScanlines) {
             left_label = Tr(TextId::SettingsScanlines);
             right_val = std::string("< ") + (canvas.IsScanlinesEnabled() ? Tr(TextId::On) : Tr(TextId::Off)) + " >";
-            val_col = canvas.IsScanlinesEnabled() ? colors::RetroGreen : colors::Gray;
+            val_col = canvas.IsScanlinesEnabled() ? theme.accent_success : theme.text_muted;
+        } else if (idx == RowFontCheck) {
+            left_label = std::string("[ ") + Tr(TextId::SettingsFontCheck) + " ]";
+            right_val = i18n.IsZh() ? "打开体检 >" : "OPEN >";
+            val_col = theme.accent_primary;
         } else if (idx == RowFreeGhost) {
             left_label = Tr(TextId::SettingsFreeModeGhost);
             right_val = std::string("< ") + (free_mode_ghost_ ? Tr(TextId::On) : Tr(TextId::Off)) + " >";
-            val_col = free_mode_ghost_ ? colors::CyberCyan : colors::Gray;
+            val_col = free_mode_ghost_ ? theme.accent_primary : theme.text_muted;
         } else if (idx == RowDinoSpeed) {
             left_label = Tr(TextId::SettingsDinoSpeed);
             right_val = "< " + GameplayConfig::SpeedTierDisplayName(gc.GetSpeedConfig("dino").tier) + " >";
-            val_col = colors::CoinGold;
+            val_col = theme.accent_gold;
         } else if (idx == RowDinoAccel) {
             left_label = Tr(TextId::SettingsDinoAccel);
             right_val = "< " + GameplayConfig::FormatAccelAlpha(gc.GetSpeedConfig("dino").accel_alpha) + " >";
-            val_col = colors::CyberCyan;
+            val_col = theme.accent_primary;
         } else if (idx == RowDinoMapSize) {
             left_label = Tr(TextId::SettingsDinoMapSize);
             right_val = "< " + GameplayConfig::DinoMapSizeDisplayName(gc.GetDinoMapSize()) + " >";
-            val_col = colors::RetroGreen;
+            val_col = theme.accent_success;
         } else if (idx == RowSnakeSpeed) {
             left_label = Tr(TextId::SettingsSnakeSpeed);
             right_val = "< " + GameplayConfig::SpeedTierDisplayName(gc.GetSpeedConfig("snake").tier) + " >";
-            val_col = colors::CoinGold;
+            val_col = theme.accent_gold;
         } else if (idx == RowSnakeAccel) {
             left_label = Tr(TextId::SettingsSnakeAccel);
             right_val = "< " + GameplayConfig::FormatAccelAlpha(gc.GetSpeedConfig("snake").accel_alpha) + " >";
-            val_col = colors::CyberCyan;
+            val_col = theme.accent_primary;
         } else if (idx == RowTetrisSpeed) {
             left_label = Tr(TextId::SettingsTetrisSpeed);
             right_val = "< " + GameplayConfig::SpeedTierDisplayName(gc.GetSpeedConfig("tetris").tier) + " >";
-            val_col = colors::CoinGold;
+            val_col = theme.accent_gold;
         } else if (idx == RowTetrisAccel) {
             left_label = Tr(TextId::SettingsTetrisAccel);
             right_val = "< " + GameplayConfig::FormatAccelAlpha(gc.GetSpeedConfig("tetris").accel_alpha) + " >";
-            val_col = colors::CyberCyan;
+            val_col = theme.accent_primary;
         } else if (idx == RowResetTuning) {
             left_label = std::string("[ ") + Tr(TextId::SettingsResetTuning) + " ]";
             right_val = "";
-            val_col = colors::AmberYellow;
+            val_col = theme.accent_warning;
         } else if (idx == total - 1) {
             left_label = std::string("[ ") + Tr(TextId::SettingsResetDefaults) + " ]";
             right_val = "";
-            val_col = colors::AmberYellow;
+            val_col = theme.accent_warning;
         } else {
             ActionId act = static_cast<ActionId>(idx - kPrefRowCount);
             left_label = kb.GetActionDisplayName(act);
             if (sel && capturing_key_) {
                 right_val = TrPick("[ PRESS KEY... ]", "[ 请按新键... ]");
-                val_col = colors::NeonPink;
+                val_col = theme.accent_special;
             } else {
                 right_val = "[ " + kb.GetKeyLabel(act) + " ]";
-                val_col = sel ? colors::CoinGold : colors::CyberCyan;
+                val_col = sel ? theme.accent_gold : theme.accent_primary;
             }
         }
 
-        std::string prefix = sel ? ">> " : "   ";
+        std::string prefix = sel ? (std::string(g.arrow) + " ") : "  ";
         int val_w = DisplayWidthUtf8(right_val);
         int min_left_w = editing_this ? 6 : 8;
         if (val_w > inner_w - min_left_w - 1) {
@@ -834,42 +932,81 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
         int max_left_w = std::max(min_left_w, inner_w - val_w - 1);
         std::string left_str = TruncateUtf8Cols(prefix + left_label, max_left_w);
 
-        bool is_action_btn = (idx == RowSyncNow || idx == RowResetTuning || idx == total - 1);
-        Pixel left_col = sel ? colors::White : (is_action_btn ? colors::AmberYellow : colors::LightGray);
-        canvas.DrawTextRow(ox + 3, r, left_str, left_col);
+        bool is_action_btn = (idx == RowSyncNow || idx == RowFontCheck || idx == RowResetTuning || idx == total - 1);
+        Pixel left_col = sel ? theme.text_primary
+                       : (is_action_btn ? theme.accent_warning : theme.text_secondary);
+        canvas.DrawTextRow(ox + 3, r, left_str, left_col, row_bg, false,
+                           sel ? StyleBold : StyleNone);
 
         if (!right_val.empty()) {
-            int val_x = ox + ow - 3 - val_w;
+            int val_x = ox + ow - (has_scrollbar ? 4 : 3) - val_w;
             if (val_x >= ox + 3 + DisplayWidthUtf8(left_str)) {
-                canvas.DrawTextRow(val_x, r, right_val, val_col);
+                canvas.DrawTextRow(val_x, r, right_val, val_col, row_bg, false,
+                                   (sel || editing_this) ? StyleBold : StyleNone);
             }
         }
     }
 
-    if (total > visible_rows) {
-        std::string scroll_tag = std::to_string(selected_row_ + 1) + "/" + std::to_string(total);
-        canvas.DrawTextRow(ox + ow - 3 - static_cast<int>(scroll_tag.size()), top_row, scroll_tag, colors::Gray);
-    }
-
-    std::string active_info = !status_msg_.empty() ? status_msg_ : GetCurrentRowHint();
-    Pixel active_col = !status_msg_.empty() ? status_color_ : colors::AmberYellow;
-    int info_top_row = bottom_row - info_rows;
-    int list_actual_end = list_start_row + visible_rows - 1;
-    if (info_rows > 0 && !active_info.empty() && info_top_row > list_actual_end) {
-        auto info_lines = WrapUtf8ByCols(active_info, std::max(20, ow - 6), static_cast<size_t>(info_rows));
-        int start_info_row = bottom_row - static_cast<int>(info_lines.size());
-        for (size_t li = 0; li < info_lines.size(); ++li) {
-            int r = start_info_row + static_cast<int>(li);
-            int icol = ox + std::max(3, (ow - DisplayWidthUtf8(info_lines[li])) / 2);
-            canvas.DrawTextRow(icol, r, info_lines[li], active_col);
+    if (has_scrollbar) {
+        ui::DrawScrollBar(canvas, ox + ow - 2, list_start_row, visible_rows,
+                          scroll_offset_, total_slots, theme, theme.bg_panel);
+        std::string scroll_tag = " " + std::to_string(selected_row_ + 1) + "/" + std::to_string(total) + " ";
+        int sx = ox + ow - 2 - static_cast<int>(scroll_tag.size());
+        std::string modal_title = TruncateUtf8Cols(Tr(TextId::SettingsTitle), std::max(4, ow - 4));
+        int pill_w = std::min(ow - 2, DisplayWidthUtf8(modal_title) + 2);
+        int title_right = ox + std::max(1, (ow - pill_w) / 2) + pill_w;
+        if (sx > title_right + 1) {
+            canvas.DrawTextRow(sx, top_row, scroll_tag, theme.text_secondary, theme.bg_panel, false, StyleDim);
         }
     }
 
-    std::string foot = IsEditingText()
-        ? Tr(TextId::SettingsEditFooterHint)
-        : (capturing_key_ ? Tr(TextId::SettingsPressNewKey) : Tr(TextId::SettingsFooterHint));
-    int fcol = ox + std::max(2, (ow - DisplayWidthUtf8(foot)) / 2);
-    canvas.DrawTextRow(fcol, bottom_row, TruncateUtf8Cols(foot, ow - 4), colors::LightGray);
+    if (show_bottom_div) {
+        ui::DrawDivider(canvas, ox, list_end_row + 1, ow, theme.border_subtle, theme.bg_panel, true);
+    }
+
+    std::string active_info = !status_msg_.empty() ? status_msg_ : GetCurrentRowHint();
+    Pixel active_col = !status_msg_.empty() ? mapStatusColor(status_color_) : theme.text_secondary;
+    int info_top_row = footer_row - info_rows;
+    if (info_rows > 0 && !active_info.empty() && info_top_row > list_end_row) {
+        auto info_lines = WrapUtf8ByCols(active_info, std::max(20, ow - 6), info_rows);
+        int start_info_row = footer_row - static_cast<int>(info_lines.size());
+        for (size_t li = 0; li < info_lines.size(); ++li) {
+            int rr = start_info_row + static_cast<int>(li);
+            int icol = ox + std::max(3, (ow - DisplayWidthUtf8(info_lines[li])) / 2);
+            canvas.DrawTextRow(icol, rr, info_lines[li], active_col, theme.bg_panel, false,
+                               !status_msg_.empty() ? StyleBold : StyleDim);
+        }
+    }
+
+    if (IsEditingText()) {
+        bool zh = i18n.IsZh();
+        std::vector<ui::KeyHintItem> hints = {
+            {zh ? "输入" : "TYPE", zh ? "编辑" : "Edit"},
+            {"BKSP", zh ? "删" : "Del"},
+            {"CTRL+U", zh ? "清空" : "Clear"},
+            {"ENTER", zh ? "保存" : "Save"},
+            {"ESC", zh ? "取消" : "Cancel"}
+        };
+        ui::DrawKeyHintBar(canvas, ox + 2, footer_row, ow - 4, hints, theme, theme.bg_panel, true);
+    } else if (capturing_key_) {
+        std::string foot = Tr(TextId::SettingsPressNewKey);
+        int fcol = ox + std::max(2, (ow - DisplayWidthUtf8(foot)) / 2);
+        canvas.DrawTextRow(fcol, footer_row, TruncateUtf8Cols(foot, ow - 4),
+                           theme.accent_gold, theme.bg_panel, false, StyleBold);
+    } else {
+        bool zh = i18n.IsZh();
+        std::vector<ui::KeyHintItem> hints = {
+            {"UP/DOWN", zh ? "选择" : "Move"},
+            {"LEFT/RIGHT/ENTER", zh ? "修改" : "Change"},
+            {"ESC", zh ? "保存关闭" : "Save & Close"}
+        };
+        ui::DrawKeyHintBar(canvas, ox + 2, footer_row, ow - 4, hints, theme, theme.bg_panel, true);
+    }
+
+    // 若字体体检子覆盖层已开启，叠加渲染于设置面板之上
+    if (font_check_.IsOpen()) {
+        font_check_.Render(canvas);
+    }
 }
 
 } // namespace retro

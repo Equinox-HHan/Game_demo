@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Terminal Retro Arcade v1.3.1 - Linux / macOS One-Line Bootstrap Launcher
+# Terminal Retro Arcade v1.4.0 - Linux / macOS One-Line Bootstrap Launcher
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Equinox-HHan/Game_demo/main/play.sh | bash
-#   ./play.sh [dino|snake|tetris|mario|rank|sync|help]
+#   ./play.sh [dino|snake|tetris|mario|rank|sync|font|help]
 
 set -euo pipefail
 
-TARGET_VERSION="v1.3.1"
+TARGET_VERSION="v1.4.0"
 INSTALL_DIR="${HOME}/.local/bin"
 INSTALLED_BIN="${INSTALL_DIR}/retro"
 VERSION_FILE="${INSTALL_DIR}/.retro.version"
@@ -81,11 +81,15 @@ build_from_source() {
         "${src_root}/src/main.cpp" \
         "${src_root}/src/engine/TerminalDriver.cpp" \
         "${src_root}/src/engine/TerminalCanvas.cpp" \
+        "${src_root}/src/engine/UiTheme.cpp" \
+        "${src_root}/src/engine/TerminalFont.cpp" \
         "${src_root}/src/engine/I18n.cpp" \
         "${src_root}/src/engine/RetroAudio.cpp" \
         "${src_root}/src/engine/KeyBindings.cpp" \
         "${src_root}/src/engine/GhostReplay.cpp" \
         "${src_root}/src/engine/GameplayConfig.cpp" \
+        "${src_root}/src/ui/UiKit.cpp" \
+        "${src_root}/src/ui/FontCheckOverlay.cpp" \
         "${src_root}/src/ui/SettingsOverlay.cpp" \
         "${src_root}/src/ui/LeaderboardCenter.cpp" \
         "${src_root}/src/ui/ManualOverlay.cpp" \
@@ -151,5 +155,6 @@ if [ "${RETRO_INSTALL_ONLY:-0}" = "1" ]; then
     exit 0
 fi
 
+echo "[TIP] Run 'retro font check' or 'retro font guide' for crisp font & lineHeight=1.0 tips."
 echo "[LAUNCH] Starting Terminal Retro Arcade..."
 exec "${INSTALLED_BIN}" "$@"

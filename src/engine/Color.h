@@ -25,13 +25,18 @@ struct Pixel {
     }
 };
 
-// Day 7: 全局复古调色盘主题
+// 全局调色盘主题（v1.4.0 扩展至 7 套：3 套低疲劳现代主题 + 4 套经典复古主题）
 enum class PaletteTheme {
-    NES = 0,     // 24-bit 经典原色真彩
-    Matrix = 1,  // 黑客帝国荧光绿 CRT
-    GameBoy = 2, // 任天堂 DMG-01 四阶橄榄绿掌机
-    Amber = 3    // 经典 VT220 / IBM 琥珀色单色 CRT
+    Midnight = 0, // [NEW DEFAULT] Soft Midnight（层次深蓝灰，低疲劳耐看）
+    Warm     = 1, // [NEW] Warm Retro（Gruvbox 灵感暖棕琥珀，柔和护眼）
+    Paper    = 2, // [NEW] Soft Paper（暖米纸张浅色日间模式，深炭墨字）
+    NES      = 3, // [CLASSIC] 24-bit 经典原色真彩
+    Matrix   = 4, // [CLASSIC] 黑客帝国荧光绿 CRT
+    GameBoy  = 5, // [CLASSIC] 任天堂 DMG-01 四阶橄榄绿掌机
+    Amber    = 6  // [CLASSIC] 经典 VT220 / IBM 琥珀色单色 CRT
 };
+
+inline constexpr int kPaletteThemeCount = 7;
 
 namespace colors {
     // Basic colors
@@ -65,43 +70,87 @@ namespace colors {
 }
 
 inline PaletteTheme NextPalette(PaletteTheme theme) {
-    int next = (static_cast<int>(theme) + 1) % 4;
+    int next = (static_cast<int>(theme) + 1) % kPaletteThemeCount;
     return static_cast<PaletteTheme>(next);
+}
+
+inline PaletteTheme PrevPalette(PaletteTheme theme) {
+    int prev = (static_cast<int>(theme) + kPaletteThemeCount - 1) % kPaletteThemeCount;
+    return static_cast<PaletteTheme>(prev);
 }
 
 inline std::string PaletteToString(PaletteTheme theme) {
     switch (theme) {
-        case PaletteTheme::NES: return "nes";
-        case PaletteTheme::Matrix: return "matrix";
-        case PaletteTheme::GameBoy: return "gameboy";
-        case PaletteTheme::Amber: return "amber";
+        case PaletteTheme::Midnight: return "midnight";
+        case PaletteTheme::Warm:     return "warm";
+        case PaletteTheme::Paper:    return "paper";
+        case PaletteTheme::NES:      return "nes";
+        case PaletteTheme::Matrix:   return "matrix";
+        case PaletteTheme::GameBoy:  return "gameboy";
+        case PaletteTheme::Amber:    return "amber";
     }
-    return "nes";
+    return "midnight";
 }
 
 inline std::string PaletteDisplayName(PaletteTheme theme) {
     switch (theme) {
-        case PaletteTheme::NES: return "NES TRUECOLOR";
-        case PaletteTheme::Matrix: return "MATRIX GREEN";
-        case PaletteTheme::GameBoy: return "GAMEBOY DMG";
-        case PaletteTheme::Amber: return "AMBER CRT";
+        case PaletteTheme::Midnight: return "SOFT MIDNIGHT";
+        case PaletteTheme::Warm:     return "WARM RETRO";
+        case PaletteTheme::Paper:    return "SOFT PAPER";
+        case PaletteTheme::NES:      return "NES TRUECOLOR";
+        case PaletteTheme::Matrix:   return "MATRIX GREEN";
+        case PaletteTheme::GameBoy:  return "GAMEBOY DMG";
+        case PaletteTheme::Amber:    return "AMBER CRT";
     }
-    return "NES TRUECOLOR";
+    return "SOFT MIDNIGHT";
 }
 
 inline PaletteTheme PaletteFromString(const std::string& raw) {
     std::string lower = raw;
     std::transform(lower.begin(), lower.end(), lower.begin(),
                    [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    if (lower == "matrix" || lower == "green") return PaletteTheme::Matrix;
-    if (lower == "gameboy" || lower == "gb" || lower == "dmg") return PaletteTheme::GameBoy;
-    if (lower == "amber" || lower == "crt") return PaletteTheme::Amber;
-    return PaletteTheme::NES;
+    if (lower == "midnight" || lower == "soft" || lower == "dark" || lower == "default") {
+        return PaletteTheme::Midnight;
+    }
+    if (lower == "warm" || lower == "gruvbox" || lower == "cozy") {
+        return PaletteTheme::Warm;
+    }
+    if (lower == "paper" || lower == "light" || lower == "day") {
+        return PaletteTheme::Paper;
+    }
+    if (lower == "nes" || lower == "classic") {
+        return PaletteTheme::NES;
+    }
+    if (lower == "matrix" || lower == "green") {
+        return PaletteTheme::Matrix;
+    }
+    if (lower == "gameboy" || lower == "gb" || lower == "dmg") {
+        return PaletteTheme::GameBoy;
+    }
+    if (lower == "amber" || lower == "crt") {
+        return PaletteTheme::Amber;
+    }
+    return PaletteTheme::Midnight;
 }
 
 inline Pixel ApplyPalette(Pixel c, PaletteTheme theme) {
-    if (theme == PaletteTheme::NES) {
+    // Midnight / Paper / NES: 像素层保持原生 RGB 透传，确保四款游戏像素精灵色彩鲜明不泛白
+    if (theme == PaletteTheme::Midnight ||
+        theme == PaletteTheme::Paper ||
+        theme == PaletteTheme::NES) {
         return c;
+    }
+
+    // Warm: 柔和暖色温微调，同时保持各游戏色相辨识度
+    if (theme == PaletteTheme::Warm) {
+        int r = std::min(255, (static_cast<int>(c.r) * 266) >> 8);
+        int g = (static_cast<int>(c.g) * 252) >> 8;
+        int b = (static_cast<int>(c.b) * 232) >> 8;
+        return Pixel{
+            static_cast<uint8_t>(r),
+            static_cast<uint8_t>(g),
+            static_cast<uint8_t>(b)
+        };
     }
 
     // 感知亮度 L in [0, 255]

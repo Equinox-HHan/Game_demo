@@ -1,64 +1,64 @@
-# Implementation Plan: Terminal Retro Arcade — v1.3.0
+# Implementation Plan: Terminal Retro Arcade — v1.4.0
 
-Source spec: [spec/SPEC-v1.3.0.md](../spec/SPEC-v1.3.0.md)  
-Capability map: [spec/capability-map-v1.3.0.md](../spec/capability-map-v1.3.0.md)
+Source spec: [spec/SPEC-v1.4.0.md](../spec/SPEC-v1.4.0.md)  
+Capability map: [spec/capability-map-v1.4.0.md](../spec/capability-map-v1.4.0.md)
 
 ## Overview
 
-Implement **Tier-2 Full Cloud Archive (Sync Code cross-device recovery)**, **Cloudflare Workers + D1 v2 Weekly & All-Time Leaderboards (Plan-A relative-to-top1 overall scoring)**, **Per-Parameter High-Score Matrix (`Map Size → Speed Tier × Accel α`)**, **In-Settings Inline Account Editing**, and a **Dedicated 6-Tab Full-Screen Leaderboard & Personal Data Center UI** on branch `version_1.3.0`, delivered with a complete manual Cloudflare deployment guide (`docs/CLOUD_DEPLOY.md`).
+Deliver **Engine-Level Typography & Unified TUI Aesthetics** (`SGR Bold/Dim/Italic/Underline`, rounded/sharp/ASCII `BorderStyle`, 7-theme semantic `UiTheme` with **Soft Midnight** as the new default, shared `UiKit` primitives, redesigned Lobby / Settings / Leaderboard / Manual, and polished 4-game HUDs & modals) alongside **Cross-Terminal Font & Line-Height Optimization** (4-terminal host detection, installed monospace/CJK font scan, legacy `conhost` runtime font switching with 100% exit restoration, safe opt-in `retro font setup-wt [--dry-run]`, `retro font check`, `retro font guide`, and in-Settings `FontCheckOverlay`) on branch `version_1.4.0`.
 
 ## Architecture Decisions
 
-1. **Sparse Composite-Key Parameter Matrix (`accel_bps` integer)**: Store `(game_id, map_size, speed_tier, accel_bps)` sparsely in both local SQLite and Cloudflare D1 using integer `accel_bps = round(alpha * 100)` (`0..300`) instead of floating-point keys. Zero floating-point drift, max ~181 preset rows per player (< 0.04% of D1's free 5 GB tier), and seamless support for non-preset CLI `--accel` values.
-2. **UTC+8 Monday 00:00 Pure-Math ISO Week Partitioning**: Compute `week_id` (`YYYY-Www`) and `seconds_until_reset` identically in TypeScript (`cloud/src/index.ts`) and C++ (`src/db/CloudTypes.h`) using pure Unix-epoch + 8h civil-date math. Eliminates cron jobs, OS timezone divergence, and score overflow while preserving permanent lifetime records in `personal_records`.
-3. **Plan-A Overall Normalization (`0..1000`, 25% per game)**: Compute `norm[u,g] = round(1000 * score[u,g] / top1[g])` over each game's Standard Ranked Config (`Medium / 1.0x / Dino Medium`) and average across all 4 games (`round(sum * 0.25)`). Completely neutralizes score-scale differences (Dino ~1.5k vs Mario ~16k) without arbitrary hand-tuned weights.
-4. **Private `sync_code` vs. Public `public_id`**: Separate private account recovery/write credential (`RETRO-XXXX-XXXX`, sent via `X-Retro-Sync-Code`, masked in UI, never returned on public leaderboards) from public 8-char `public_id` shown on leaderboards. Zero registration friction while preventing trivial spoofing in an open-source repo.
-5. **Strict Non-Blocking Sync Cadence & 30s TTL Cache**: Background `CloudSyncWorker` thread handles startup pull+merge, post-run immediate push, settings-close batched profile push, and async leaderboard fetches backed by a 30s memory cache + 3s manual refresh cooldown. Main 60 FPS loop never waits on HTTP.
-6. **Isolated `PollTextEvent` for Inline TUI Editing**: Add `TerminalDriver::PollTextEvent()` (Win32 `ReadConsoleInputW` + POSIX UTF-8 stream decoder) active ONLY when `SettingsOverlay::IsEditingText()` is true, preserving gameplay `PollKey()` with zero regression risk.
+1. **Bulletproof ANSI SGR Diffing with Full Reset on Turn-Off**: `TerminalCanvas::Present()` tracks `last_style` across output cells. Whenever any active SGR bit turns off (including transitioning from styled text back to `▀` half-block pixels), emit `\033[0m` and invalidate `last_fg` / `last_bg` / `last_style`. This avoids legacy VT100 `\033[22m` bugs and guarantees zero Bold/Dim/Italic/Underline bleed onto half-block pixels or neighboring text.
+2. **Decoupled Semantic `UiTheme` vs. Pixel `ApplyPalette`**: Separate 24-bit semantic UI color tokens (`UiTheme`: surface elevation, borders, 3-tier text contrast, semantic accents, cartridge accents, banner gradient) from pixel-layer `ApplyPalette()`. `Midnight`, `Paper`, and `NES` keep identity passthrough on pixels so game sprites stay crisp and true-colored, while `Warm` adds subtle warm harmonization and `Matrix` / `GameBoy` / `Amber` preserve their classic monochrome/4-shade CRT filters. `TerminalCanvas::SetRawPassthrough(bool)` keeps `BossScreen` 100% neutral CMake gray regardless of active theme (including `Paper` light mode).
+3. **Device-Local Terminal Preferences & Legacy Theme Preservation**: `ui_border_style` (`auto|rounded|sharp|ascii`) and `conhost_auto_font` (`1|0`) persist solely in local SQLite `local_inventory` and are excluded from `LocalDatabase::IsSyncedPreferenceKey()` so cloud profile sync never overwrites another device's terminal capabilities. New/unconfigured DBs default `"palette"` to `"midnight"`, while users with an explicitly saved legacy theme keep their choice untouched.
+4. **Zero-Surprise Cross-Terminal Font Strategy**:
+   - Legacy `conhost.exe` only: opt-out automatic runtime switch via `SetCurrentConsoleFontEx` in `TerminalDriver::Init()` with unconditional restoration in `TerminalDriver::Restore()` and `ConsoleCtrlHandler`.
+   - Windows Terminal / VSCode / Linux / macOS: zero silent modification on normal launch; `retro font setup-wt` performs JSONC-aware patching with mandatory timestamped `.retro-bak-*` backup, atomic temp-file swap, deterministic `"Retro Arcade"` GUID idempotency, `lineHeight: 1.0`, and strict non-modification of `defaultProfile`.
+5. **Contiguous Row Compatibility in Grouped `SettingsOverlay`**: Render 4 non-focusable visual section headers (`Account & Cloud`, `Display & Typography`, `Gameplay Tuning`, `Key Bindings`) dynamically in the viewport list while keeping `SettingsOverlay::Row` indices contiguous and preserving existing `SelectRow(...)` contracts.
+6. **Zero Gameplay Regression Invariant**: In-game HUD and modal updates in `DinoGame`, `SnakeGame`, `TetrisGame`, and `MarioGame` touch only HUD bars, frame chrome, and Pause/GameOver/StageClear modal rendering — zero modifications to physics, hitboxes, spawn RNG, scoring formulas, Daily Seed determinism, Ghost replay format, or core pixel sprites.
 
 ## Dependency Graph
 
 ```text
-Phase 1 (Foundations)
-  Task 1: cloud-backend (cloud/schema.sql + cloud/src/index.ts)
-  Task 2: CloudTypes + LocalDatabase additive tables, param matrix & profile merge
-  Task 3: 4-game SaveRunRecord parameter wiring
+Phase 1 (Core Engine Foundations)
+  Slice 1: canvas-typography       (TerminalCanvas TextStyle SGR + BorderStyle + EAW safety + test ANSI capture)
+  Slice 2: ui-theme-system         (7-theme PaletteTheme + UiTheme.h/.cpp + WCAG contrast + BossScreen passthrough)
     │
-    ▼ [Checkpoint 1: DB + Games + Worker syntax/unit checks]
-Phase 2 (Cloud Transport & Input Primitives)
-  Task 4: CloudSyncWorker bidirectional sync, LinkAccount & 30s TTL leaderboard cache
-  Task 5: TerminalDriver::PollTextEvent UTF-8/ASCII single-line input
+    ▼ [Checkpoint 1: Build + existing tests + SGR/Theme checks]
+Phase 2 (Terminal Font Adapter & Shared UI Primitives)
+  Slice 3: terminal-font-adapter   (TerminalFont.h/.cpp + TerminalDriver conhost font switch/restore + WT JSONC patcher)
+  Slice 4: ui-kit-components       (UiKit.h/.cpp + FontCheckOverlay.h/.cpp + I18n bilingual strings)
     │
-    ▼ [Checkpoint 2: Mock HTTP E2E cloud tests + build + --test-all]
-Phase 3 (TUI Overlays & Data Center)
-  Task 6: I18n bilingual strings + SettingsOverlay Account & Cloud section (inline editing + close push)
-  Task 7: LeaderboardCenter 6-tab full-screen UI (Overall, 4 Games + param filters, My Data 2D Matrix)
+    ▼ [Checkpoint 2: Build + font/kit unit validation]
+Phase 3 (Unified Visual Redesign Across All Surfaces)
+  Slice 5: lobby-and-overlays-redesign (AsciiLobby, grouped SettingsOverlay, LeaderboardCenter, ManualOverlay)
+  Slice 6: ingame-hud-polish           (Dino, Snake, Tetris, Mario HUDs & modals — zero physics/sprite changes)
     │
-    ▼ [Checkpoint 3: Headless UI & wide/compact render tests + --test-all]
-Phase 4 (Integration, CLI, Deployment Guide & Quality Gate)
-  Task 8: AsciiLobby + main.cpp host/CLI wiring (`rank`, `stats`, `account`, `sync`, startup merge apply)
-  Task 9: Comprehensive v1.3.0 `--test-all` + `--test-cloud` mock E2E verification
-  Task 10: docs/CLOUD_DEPLOY.md manual guide, README.md / GEMINI.md sync & Mandatory 5-Dimension Code Review
+    ▼ [Checkpoint 3: Build + full multi-viewport headless render check]
+Phase 4 (CLI, Build/Launchers, Docs, Full Self-Tests & Code Review Gate)
+  Slice 7: cli-docs-and-verification   (retro font / config set-theme|set-border / help, build.bat, CMakeLists.txt, play.ps1/sh, GEMINI.md, v1.4.0 --test-all)
+  Gate:    Mandatory 5-Dimension Auto Code Review (GEMINI.md §7.2) + Fix Critical/Required + Final Regression
     │
-    ▼ [Checkpoint 4: Final build, 100% test pass, 0 Critical/Required review issues]
+    ▼ [Checkpoint 4: Zero warnings static build, 100% --test-all pass, 0 Critical/Required review findings]
 ```
 
 ## Parallelization Opportunities
 
-- **Safe in parallel**: Task 1 (`cloud/`) and Task 2 (`CloudTypes` + `LocalDatabase`) can be implemented independently once the JSON contract in `SPEC-v1.3.0.md` Section 5.2 is fixed; Task 5 (`TerminalDriver::PollTextEvent`) is independent of Task 4 (`CloudSyncWorker`).
-- **Must be sequential**: Task 2 → Task 3 → Task 4 → Task 6 → Task 7 → Task 8 → Task 9 → Task 10.
+- **Independent foundations**: Slice 1 (`canvas-typography`) and Slice 2 (`ui-theme-system`) have no mutual dependency and can be authored cleanly together before Checkpoint 1.
+- **Independent UI consumers**: Once Slice 4 (`ui-kit-components`) is green, Slice 5 (`lobby-and-overlays-redesign`) and Slice 6 (`ingame-hud-polish`) are independent and can be integrated sequentially with clean checkpoints.
 
 ## Risks and Mitigations
 
 | Risk | Impact | Mitigation |
 | :--- | :---: | :--- |
-| Inserting Account rows at top of `SettingsOverlay` breaks existing hardcoded `SelectRow(3/4/5/6)` assertions in `src/main.cpp` | High | Define named `SettingsOverlay::Row` enum constants for every preference row and update test assertions in `main.cpp` to use enum names cleanly without weakening any behavior check. |
-| Windows `_getch()` corrupting UTF-8 Chinese nicknames or swallowing `Ctrl+V` paste | High | Use `PeekConsoleInputW` + `ReadConsoleInputW` inside `PollTextEvent()` only during text edit mode, flushing stale input events cleanly on edit entry/exit. |
-| Narrow terminals (`60×24` or `80×24`) overflowing 9-column Personal Matrix or 7-column Overall table | Medium | Use `DisplayWidthUtf8` + `TruncateUtf8Cols` everywhere, hide secondary columns on narrow widths, and support horizontal column windowing (`< ... >`) for the 9 preset α columns. |
-| Startup async cloud merge overwriting user's active in-memory `I18n`/`KeyBindings`/`GameplayConfig`/`Canvas` mid-frame | High | Background worker writes only to thread-safe `LocalDatabase` and flips an atomic `archive_merged_` flag; main thread reloads in-memory singletons safely between frames in `RunAsciiLobby` / `RunGameHost`. |
-| Leaking private `sync_code` in public leaderboard responses or terminal screenshots | High | Never select `sync_code` in leaderboard SQL queries; mask `sync_code` by default in `SettingsOverlay` & `retro account show`; assert zero `sync_code` occurrence in `--test-cloud` responses. |
-| Cloudflare D1 SQLite vs local SQLite slight syntax differences | Medium | Use strictly standard SQLite 3 syntax (`INSERT ... ON CONFLICT DO UPDATE`, `MAX(...)`, parameterized `?` bindings) verified both in `cloud/src/index.ts` and local mock test harness. |
+| SGR Bold/Dim/Underline leaking into adjacent `▀` half-block pixels or leaving terminal attributes dirty on exit | High | Emit `\033[0m` and invalidate `last_fg`/`last_bg`/`last_style` whenever `(last_style & ~cur_style) != 0`; verify exact ANSI byte sequences in `RunTypographyAndThemeSelfTest()`. |
+| Monochrome filters (`Matrix`/`GameBoy`/`Amber`) collapsing `UiTheme` contrast ratios | High | Verify WCAG relative luminance contrast ratio AFTER `ApplyPalette()` for monochrome themes in automated self-tests (`>= 4.5:1` primary, `>= 3.0:1` secondary). |
+| JSONC `//` comments, `/* */` comments, or trailing commas breaking Windows Terminal `settings.json` patching | High | Implement a lexical JSONC scanner tracking string literals, escapes, line/block comments, and brace/bracket nesting; validate balanced brackets before atomic write and always create `.retro-bak-<ts>` backup first. |
+| `conhost` font switch failing on modern ConPTY or failing to restore on Ctrl+C | High | Gate strictly on `DetectTerminalHost() == TerminalHost::WindowsConhost && conhost_auto_font != "0"`; record original `CONSOLE_FONT_INFOEX` before mutation and restore unconditionally in `TerminalDriver::Restore()` (invoked by both destructor and `ConsoleCtrlHandler`). |
+| Inserting `RowBorderStyle` & `RowFontCheck` in `SettingsOverlay` breaking existing tests in `src/main.cpp` | Medium | Keep `SettingsOverlay::Row` enum updated cleanly and use named enum values everywhere in `src/main.cpp`; verify all existing settings/account tests remain 100% green. |
+| `Render()` hot path scanning fonts or querying SQLite at 60 FPS | High | Cache `TerminalFontReport` once when opening `FontCheckOverlay` (or on explicit refresh), never inside `Render()`; read border style / theme directly from `TerminalCanvas` in-memory state. |
 
 ## Open Questions
 
-None — all 5 design decisions and the parameter-matrix / leaderboard linkage rule were explicitly confirmed by the user.
+None — specification `spec/SPEC-v1.4.0.md` and `spec/capability-map-v1.4.0.md` are approved and locked for execution.

@@ -2,14 +2,26 @@
 
 #include "engine/TerminalCanvas.h"
 #include "engine/TerminalDriver.h"
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace retro {
 
+enum class ManualTone : uint8_t {
+    Primary = 0,
+    Secondary,
+    AccentPrimary,
+    AccentSuccess,
+    AccentWarning,
+    AccentGold,
+    SectionHeader
+};
+
 struct ManualLine {
     std::string text;
     Pixel color;
+    ManualTone tone = ManualTone::Primary;
 };
 
 class ManualOverlay {

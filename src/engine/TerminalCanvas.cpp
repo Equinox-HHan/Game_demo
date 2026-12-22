@@ -13,6 +13,14 @@ namespace {
 std::atomic<int> g_pending_shake_intensity{0};
 std::atomic<int> g_pending_shake_ms{0};
 
+inline uint8_t NormalizeTextStyle(uint8_t style) {
+    uint8_t clean = static_cast<uint8_t>(style & (StyleBold | StyleDim | StyleItalic | StyleUnderline));
+    if ((clean & StyleBold) && (clean & StyleDim)) {
+        clean = static_cast<uint8_t>(clean & ~StyleDim);
+    }
+    return clean;
+}
+
 // 解码一个 UTF-8 字符，返回字节长度与 Unicode 码点
 size_t DecodeUtf8Codepoint(const std::string& text, size_t idx, uint32_t& cp) {
     if (idx >= text.size()) {
@@ -76,6 +84,56 @@ Pixel ApplyScanlineDim(Pixel c) {
 }
 
 } // namespace
+
+BorderStyle NextBorderStyle(BorderStyle style) {
+    int next = (static_cast<int>(style) + 1) % 4;
+    return static_cast<BorderStyle>(next);
+}
+
+std::string BorderStyleToString(BorderStyle style) {
+    switch (style) {
+        case BorderStyle::Auto:    return "auto";
+        case BorderStyle::Rounded: return "rounded";
+        case BorderStyle::Sharp:   return "sharp";
+        case BorderStyle::Ascii:   return "ascii";
+    }
+    return "auto";
+}
+
+BorderStyle BorderStyleFromString(const std::string& raw) {
+    std::string lower = raw;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (lower == "rounded" || lower == "round" || lower == "unicode") {
+        return BorderStyle::Rounded;
+    }
+    if (lower == "sharp" || lower == "box" || lower == "square") {
+        return BorderStyle::Sharp;
+    }
+    if (lower == "ascii" || lower == "plain" || lower == "compat") {
+        return BorderStyle::Ascii;
+    }
+    return BorderStyle::Auto;
+}
+
+std::string BorderStyleDisplayName(BorderStyle style, bool zh) {
+    switch (style) {
+        case BorderStyle::Auto:    return zh ? "自动 (Auto)" : "AUTO";
+        case BorderStyle::Rounded: return zh ? "圆角 Unicode (╭─╮)" : "ROUNDED (╭─╮)";
+        case BorderStyle::Sharp:   return zh ? "直角 Unicode (┌─┐)" : "SHARP (┌─┐)";
+        case BorderStyle::Ascii:   return zh ? "纯 ASCII (+-+)" : "ASCII (+-+)";
+    }
+    return zh ? "自动 (Auto)" : "AUTO";
+}
+
+bool IsAmbiguousIconCodepoint(uint32_t cp) {
+    // 常见东亚模糊宽几何/星形符号，在中日韩终端中容易与紧邻文字重叠
+    return cp == 0x2605 || cp == 0x2606 || // ★ ☆
+           cp == 0x25CF || cp == 0x25CB || // ● ○
+           cp == 0x25C6 || cp == 0x25C7 || // ◆ ◇
+           cp == 0x25B2 || cp == 0x25B6 || // ▲ ▶
+           cp == 0x25B8 || cp == 0x25BC;   // ▸ ▼
+}
 
 int DisplayWidthUtf8(const std::string& text) {
     int cols = 0;
@@ -363,9 +421,11 @@ void TerminalCanvas::ClearTextCellPair(int term_row, int col) {
     cell = TextGlyph{};
 }
 
-void TerminalCanvas::DrawTextRow(int col, int term_row, const std::string& text, Pixel fg, Pixel bg, bool transparent_bg) {
+void TerminalCanvas::DrawTextRow(int col, int term_row, const std::string& text,
+                                 Pixel fg, Pixel bg, bool transparent_bg, uint8_t style) {
     int cur_col = col;
     int max_rows = height_ / 2;
+    uint8_t norm_style = NormalizeTextStyle(style);
 
     for (size_t i = 0; i < text.size(); ) {
         uint32_t cp = 0;
@@ -404,6 +464,7 @@ void TerminalCanvas::DrawTextRow(int col, int term_row, const std::string& text,
                     g.fg = fg;
                     g.bg = bg;
                     g.transparent = transparent_bg;
+                    g.style = norm_style;
                     text_grid_[term_row * width_ + cur_col] = g;
                 }
             } else {
@@ -421,6 +482,7 @@ void TerminalCanvas::DrawTextRow(int col, int term_row, const std::string& text,
                     lead.fg = fg;
                     lead.bg = bg;
                     lead.transparent = transparent_bg;
+                    lead.style = norm_style;
 
                     TextGlyph trail;
                     trail.utf8[0] = '\0';
@@ -429,6 +491,7 @@ void TerminalCanvas::DrawTextRow(int col, int term_row, const std::string& text,
                     trail.fg = fg;
                     trail.bg = bg;
                     trail.transparent = transparent_bg;
+                    trail.style = norm_style;
 
                     text_grid_[term_row * width_ + cur_col] = lead;
                     text_grid_[term_row * width_ + cur_col + 1] = trail;
@@ -441,8 +504,9 @@ void TerminalCanvas::DrawTextRow(int col, int term_row, const std::string& text,
     }
 }
 
-void TerminalCanvas::DrawText(int x, int y, const std::string& text, Pixel color, bool transparent_bg) {
-    DrawTextRow(x, y / 2, text, color, colors::Black, transparent_bg);
+void TerminalCanvas::DrawText(int x, int y, const std::string& text, Pixel color,
+                              bool transparent_bg, uint8_t style) {
+    DrawTextRow(x, y / 2, text, color, colors::Black, transparent_bg, style);
 }
 
 TextGlyph TerminalCanvas::GetTextGlyph(int col, int term_row) const {
@@ -461,6 +525,33 @@ void TerminalCanvas::ForceRedraw() {
 void TerminalCanvas::SetPalette(PaletteTheme theme) {
     if (palette_ == theme) return;
     palette_ = theme;
+    ForceRedraw();
+}
+
+void TerminalCanvas::SetBorderStyle(BorderStyle style) {
+    if (border_style_ == style) return;
+    border_style_ = style;
+    ForceRedraw();
+}
+
+void TerminalCanvas::SetAutoUnicodeRounded(bool supported) {
+    if (auto_unicode_rounded_ == supported) return;
+    auto_unicode_rounded_ = supported;
+    if (border_style_ == BorderStyle::Auto) {
+        ForceRedraw();
+    }
+}
+
+BorderStyle TerminalCanvas::GetResolvedBorderStyle() const {
+    if (border_style_ != BorderStyle::Auto) {
+        return border_style_;
+    }
+    return auto_unicode_rounded_ ? BorderStyle::Rounded : BorderStyle::Ascii;
+}
+
+void TerminalCanvas::SetRawPassthrough(bool enabled) {
+    if (raw_passthrough_ == enabled) return;
+    raw_passthrough_ = enabled;
     ForceRedraw();
 }
 
@@ -507,7 +598,7 @@ void TerminalCanvas::UpdateEffects(float dt) {
     }
 }
 
-void TerminalCanvas::Present() {
+void TerminalCanvas::BuildPresentBuffer(bool commit_front) {
     output_buffer_.clear();
 
     int term_rows = height_ / 2;
@@ -515,8 +606,13 @@ void TerminalCanvas::Present() {
 
     int last_fg_r = -1, last_fg_g = -1, last_fg_b = -1;
     int last_bg_r = -1, last_bg_g = -1, last_bg_b = -1;
+    uint8_t last_style = StyleNone;
     int cursor_row = -1;
     int cursor_col = -1;
+
+    auto mapPixel = [&](Pixel p) -> Pixel {
+        return raw_passthrough_ ? p : ApplyPalette(p, palette_);
+    };
 
     auto samplePixel = [&](int x, int y) -> Pixel {
         int sx = x - shake_x_;
@@ -535,25 +631,28 @@ void TerminalCanvas::Present() {
         int text_row_offset = r * width_;
 
         for (int c = 0; c < term_cols; ++c) {
-            Pixel cur_top = ApplyPalette(samplePixel(c, y_top), palette_);
-            Pixel cur_bottom = ApplyPalette(samplePixel(c, y_bottom), palette_);
-            if (scanlines_enabled_) {
+            Pixel cur_top = mapPixel(samplePixel(c, y_top));
+            Pixel cur_bottom = mapPixel(samplePixel(c, y_bottom));
+            if (scanlines_enabled_ && !raw_passthrough_) {
                 cur_bottom = ApplyScanlineDim(cur_bottom);
             }
 
             TextGlyph cur_text = text_grid_[text_row_offset + c];
             if (cur_text.HasText()) {
-                cur_text.fg = ApplyPalette(cur_text.fg, palette_);
-                cur_text.bg = ApplyPalette(cur_text.bg, palette_);
+                cur_text.fg = mapPixel(cur_text.fg);
+                cur_text.bg = mapPixel(cur_text.bg);
+                cur_text.style = NormalizeTextStyle(cur_text.style);
             }
 
             // 宽字符右半占位列已由左侧首列统一绘制与更新
             if (cur_text.is_continuation) {
-                front_buffer_[top_row_offset + c] = cur_top;
-                front_buffer_[bottom_row_offset + c] = cur_bottom;
-                front_text_grid_[text_row_offset + c] = cur_text;
-                front_buffer_valid_[top_row_offset + c] = true;
-                front_buffer_valid_[bottom_row_offset + c] = true;
+                if (commit_front) {
+                    front_buffer_[top_row_offset + c] = cur_top;
+                    front_buffer_[bottom_row_offset + c] = cur_bottom;
+                    front_text_grid_[text_row_offset + c] = cur_text;
+                    front_buffer_valid_[top_row_offset + c] = true;
+                    front_buffer_valid_[bottom_row_offset + c] = true;
+                }
                 continue;
             }
 
@@ -575,8 +674,9 @@ void TerminalCanvas::Present() {
                                front_buffer_valid_[bottom_row_offset + c + 1];
                 TextGlyph cur_right = text_grid_[text_row_offset + c + 1];
                 if (cur_right.HasText()) {
-                    cur_right.fg = ApplyPalette(cur_right.fg, palette_);
-                    cur_right.bg = ApplyPalette(cur_right.bg, palette_);
+                    cur_right.fg = mapPixel(cur_right.fg);
+                    cur_right.bg = mapPixel(cur_right.bg);
+                    cur_right.style = NormalizeTextStyle(cur_right.style);
                 }
                 if (!r_valid || cur_right != front_text_grid_[text_row_offset + c + 1]) {
                     needs_update = true;
@@ -596,6 +696,31 @@ void TerminalCanvas::Present() {
                     output_buffer_ += "H";
                     cursor_row = target_row;
                     cursor_col = target_col;
+                }
+
+                // v1.4.0: 严格 ANSI SGR 状态差分（从样式文本切回 ▀ 像素或关闭任一样式位时强制发射 \033[0m 并失效颜色缓存）
+                uint8_t cur_style = cur_text.HasText() ? cur_text.style : StyleNone;
+                if ((last_style & ~cur_style) != 0) {
+                    output_buffer_ += "\033[0m";
+                    last_fg_r = last_fg_g = last_fg_b = -1;
+                    last_bg_r = last_bg_g = last_bg_b = -1;
+                    last_style = StyleNone;
+                }
+                uint8_t added_style = static_cast<uint8_t>(cur_style & ~last_style);
+                if (added_style != 0) {
+                    output_buffer_ += "\033[";
+                    bool first_code = true;
+                    auto appendSgr = [&](const char* code) {
+                        if (!first_code) output_buffer_ += ';';
+                        output_buffer_ += code;
+                        first_code = false;
+                    };
+                    if (added_style & StyleBold) appendSgr("1");
+                    if (added_style & StyleDim) appendSgr("2");
+                    if (added_style & StyleItalic) appendSgr("3");
+                    if (added_style & StyleUnderline) appendSgr("4");
+                    output_buffer_ += 'm';
+                    last_style = cur_style;
                 }
 
                 if (cur_text.HasText()) {
@@ -629,7 +754,7 @@ void TerminalCanvas::Present() {
 
                     output_buffer_ += cur_text.utf8;
                     if (cur_text.width == 2 || static_cast<unsigned char>(cur_text.utf8[0]) >= 0x80) {
-                        // 宽字符及非 ASCII 符号（含 East Asian Ambiguous 字符如 α）输出后强制重定位光标，消除列宽漂移
+                        // 宽字符及非 ASCII 符号（含框线 ╭─╮ 与东亚模糊宽字符如 α）输出后强制重定位光标，消除列宽漂移
                         cursor_col = -1;
                     } else {
                         cursor_col += 1;
@@ -666,22 +791,36 @@ void TerminalCanvas::Present() {
                     cursor_col++;
                 }
 
-                front_buffer_[top_row_offset + c] = cur_top;
-                front_buffer_[bottom_row_offset + c] = cur_bottom;
-                front_text_grid_[text_row_offset + c] = cur_text;
-                front_buffer_valid_[top_row_offset + c] = true;
-                front_buffer_valid_[bottom_row_offset + c] = true;
+                if (commit_front) {
+                    front_buffer_[top_row_offset + c] = cur_top;
+                    front_buffer_[bottom_row_offset + c] = cur_bottom;
+                    front_text_grid_[text_row_offset + c] = cur_text;
+                    front_buffer_valid_[top_row_offset + c] = true;
+                    front_buffer_valid_[bottom_row_offset + c] = true;
+                }
             }
         }
     }
 
     if (!output_buffer_.empty()) {
         output_buffer_ += "\033[0m";
+    }
+    if (commit_front) {
+        force_redraw_ = false;
+    }
+}
+
+void TerminalCanvas::Present() {
+    BuildPresentBuffer(true);
+    if (!output_buffer_.empty()) {
         std::fwrite(output_buffer_.data(), 1, output_buffer_.size(), stdout);
         std::fflush(stdout);
     }
+}
 
-    force_redraw_ = false;
+std::string TerminalCanvas::RenderToAnsiStringForTest(bool commit_front) {
+    BuildPresentBuffer(commit_front);
+    return output_buffer_;
 }
 
 } // namespace retro

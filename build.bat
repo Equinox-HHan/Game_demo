@@ -5,7 +5,7 @@ set "BUILD_DIR=build"
 if not exist "%BUILD_DIR%" mkdir "%BUILD_DIR%"
 
 echo ========================================================
-echo  Terminal Retro Arcade v1.3.1 - Static Build (Windows)
+echo  Terminal Retro Arcade v1.4.0 - Static Build (Windows)
 echo ========================================================
 
 REM Optional: Set RETRO_DEFAULT_CLOUD_URL env var before running build.bat to bake a default Worker URL
@@ -39,11 +39,15 @@ g++ -std=c++17 -O2 -s %CLOUD_URL_DEF% ^
     src/main.cpp ^
     src/engine/TerminalDriver.cpp ^
     src/engine/TerminalCanvas.cpp ^
+    src/engine/UiTheme.cpp ^
+    src/engine/TerminalFont.cpp ^
     src/engine/I18n.cpp ^
     src/engine/RetroAudio.cpp ^
     src/engine/KeyBindings.cpp ^
     src/engine/GhostReplay.cpp ^
     src/engine/GameplayConfig.cpp ^
+    src/ui/UiKit.cpp ^
+    src/ui/FontCheckOverlay.cpp ^
     src/ui/SettingsOverlay.cpp ^
     src/ui/LeaderboardCenter.cpp ^
     src/ui/ManualOverlay.cpp ^
@@ -58,7 +62,7 @@ g++ -std=c++17 -O2 -s %CLOUD_URL_DEF% ^
     src/games/mario/MarioGame.cpp ^
     "%BUILD_DIR%\sqlite3.o" ^
     -static -static-libgcc -static-libstdc++ ^
-    -lkernel32 -luser32 -lshell32 -lwinmm -lwinhttp ^
+    -lkernel32 -luser32 -lgdi32 -lshell32 -lwinmm -lwinhttp ^
     -o "%BUILD_DIR%\retro.exe"
 
 if errorlevel 1 (

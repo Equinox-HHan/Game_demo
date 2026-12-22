@@ -1,8 +1,8 @@
-# 🎮 Terminal Retro Arcade v1.3.1 (极客复古终端街机平台)
+# 🎮 Terminal Retro Arcade v1.4.0 (极客复古终端街机平台)
 
-> **纯终端原生 60 FPS 真彩渲染 · 经典四合一复古矩阵 · 本地优先 + Tier-2 跨设备云存档 & 周/历史榜单 · 一行命令秒级开玩**
+> **纯终端原生 60 FPS 真彩渲染 · 7 套 WCAG 语义主题与统一圆角 UI · 跨终端字体与行高适配 · 经典四合一矩阵 + 云存档排行榜 · 一行命令秒级开玩**
 
-[![Release](https://img.shields.io/badge/Release-v1.3.1-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.4.0-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-cyan?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Database](https://img.shields.io/badge/Database-SQLite%20(Local--First)%20%2B%20Cloudflare%20D1%20(Optional)-orange?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
@@ -27,9 +27,13 @@
   2. 🐍 **经典贪吃蛇（Snake）**：2×2 宝石自适应网格、2 级连按输入缓冲队列防丢键、同帧防反向自毙锁与限时倒计时金苹果。
   3. 🧱 **经典俄罗斯方块（Tetris）**：12×20 街机宽幅容器、7-Bag 公平发牌、完整 SRS 踢墙旋转、0.5s 触底锁死延迟、Ghost 落点虚影、单次锁存 Hold 暂存与 4 行 `TETRIS!` 爆奖。
   4. 🍄 **像素马里奥（Mario 1-1）**：160×14 World 1-1 关卡、分离轴 AABB 物理 + 土狼时间 + 跳跃预输入 + 台阶圆滑吸附、问号砖顶金币、板栗仔巡逻与踩扁反弹、深渊跨越与终点旗杆滑落通关。
-- **交互式 ASCII 艺术大厅 & 4 大复古调色盘热切**：
-  - 无参数运行 `retro` 进入全屏动态卡带大厅（实时精灵预览、个人战绩面板、内置本地名人堂覆盖层）；
-  - 随时按 `T` 键即时切换 **NES TrueColor / Matrix 绿 / GameBoy DMG / 琥珀 CRT** 四套全局色彩滤镜，自动落盘持久化。
+- **v1.4.0 视觉排版美学、7 套 WCAG 主题与跨终端字体适配**：
+  - 🎨 **7 套语义化 WCAG 对比度主题（默认 `Soft Midnight`）**：在保留经典像素滤镜的同时，将 UI 语义色彩与画面滤镜解耦，新增 `Soft Midnight`（护眼深海蓝，新默认）、`Warm Terminal`（暖棕复古）、`Soft Paper`（护眼浅色日间）三套现代主题，并保留 `NES / Matrix / GameBoy / Amber` 四套经典街机主题（老用户已保存主题完整保留）；按 `T` 随时热切，全 7 套均通过 WCAG 对比度门禁；
+  - ✒️ **零泄露 SGR 排版引擎与统一圆角 `UiKit`**：`TerminalCanvas` 支持 `Bold / Dim / Italic / Underline` 排版字重并在切回 `▀` 半字符像素时强制 `\033[0m` 零泄露；支持 `Auto / Rounded (╭─╮) / Sharp (┌─┐) / ASCII (+-+)` 本机边框模式；全面焕新 ASCII 方块渐变大标题、卡带大厅、4 组视觉分组设置面板、6 页签榜单、高亮键帽说明书及四款游戏 HUD（重点修复俄罗斯方块左侧提示暗灰与马里奥蓝天白云顶部 HUD 对比度），且**零改动任何游戏物理手感与像素精灵**；
+  - 🔤 **跨终端字体体检、行高调优与 WT 独立 Profile**：内置 11 类终端宿主识别与本机中英等宽字体扫描，新增设置内实时「字体与排版体检」面板及 `retro font check` / `retro font setup-wt [--dry-run]`（先时间戳备份、兼容 JSONC 注释、幂等写入锁定 `lineHeight: 1.0` 的独立 `"Retro Arcade"` Profile、绝不改动默认配置） / `retro font guide [wt|vscode|macos|linux|conhost]`；传统 `conhost.exe` 启动期临时优选清晰字体并在退出/Ctrl+C 时 100% 还原。
+- **交互式 ASCII 艺术大厅 & 7 大语义/复古主题热切**：
+  - 无参数运行 `retro` 进入全屏动态卡带大厅（5 行渐变方块大标题、实时精灵预览、个人战绩面板、内置 6 页签数据中心）；
+  - 随时按 `T` 键即时切换 **Soft Midnight / Warm Terminal / Soft Paper / NES TrueColor / Matrix 绿 / GameBoy DMG / 琥珀 CRT** 七套主题，自动落盘持久化。
 - **v1.3.0 全量云存档、周/历史排行榜与个人数据中心**：
   - ☁️ **Tier-2 跨设备云存档（私有 `RETRO-XXXX-XXXX` 同步码）**：自动生成匿名身份与可读同步码，支持跨设备认领与双向冲突合并（战绩取 `MAX` 不丢分，昵称/语言/主题/音效/CRT/自定义改键/调优配置按 LWW 时间戳合并）；**每日挑战（`daily_records`）与 `.rghost` 幽灵轨迹保持 100% 纯本地不上云**；
   - 🏆 **方案 A 综合总榜（`0..1000`，四游戏各 25%）+ UTC+8 每周一 00:00 自动周重置**：消除跨游戏分值量纲差（如小恐龙 ~1.5k vs 马里奥 ~16k），同时永久保留历史战绩，并支持按游戏参数组合（`地图 × 速度 × 增速 α`）独立筛选榜单；
@@ -118,8 +122,14 @@ retro stats [game]    # 打印生涯/周汇总与二维参数联表个人最佳�
 retro account show    # 查看昵称、Public ID 与脱敏同步码（加 --reveal 显示完整码）
 retro account link RETRO-XXXX-XXXX  # 跨设备认领云端账户并双向合并存档
 retro sync            # 手动双向同步（云端拉取合并 + 偏好推送 + 参数战绩补交）
-retro config show     # 查看当前数据库路径、账户、主题、调优与云端绑定状态
-retro --test-all      # 一键运行全量离线自动化自测套件（v1.0 ~ v1.3.0）
+retro font check      # 终端宿主识别、本机中英等宽字体推荐、中英 2:1 标尺与 ▀ 行高缝隙检测
+retro font setup-wt --dry-run  # 预览 Windows Terminal 独立 "Retro Arcade" Profile（lineHeight=1.0）
+retro font setup-wt   # 强制时间戳备份后幂等写入独立 WT Profile（不改 defaultProfile）
+retro font guide [wt|vscode|macos|linux|conhost]  # 输出各终端可直接复制的字体与行高配置
+retro config set-theme <midnight|warm|paper|nes|matrix|gameboy|amber>  # 切换 7 套主题
+retro config set-border <auto|rounded|sharp|ascii>  # 切换本机终端边框风格（仅本地生效不上云）
+retro config show     # 查看当前数据库路径、账户、主题、边框、调优与云端绑定状态
+retro --test-all      # 一键运行全量离线自动化自测套件（v1.0 ~ v1.4.0）
 retro --test-cloud <url>  # 对指定本地或线上 Worker 执行全链路 HTTP 联调与方案 A/超时校验
 retro --test-render   # 运行 60 FPS 半字符真彩差量渲染基准测试
 retro help            # 查看完整命令帮助
@@ -135,10 +145,10 @@ retro help            # 查看完整命令帮助
 | `W` / `S` 或 `↑` / `↓`、`1`~`4` | 切换 / 快捷选中卡带 |
 | `Enter` / `Space` | 启动当前选中的游戏 |
 | `D`（可在设置修改） | 切换 **自由模式 / 每日同种挑战（DAILY）** |
-| `O` / `F1` | 打开系统设置与自定义改键界面（含自由模式 PB 幽灵、CRT 扫描线、音效、语言、主题） |
+| `O` / `F1` | 打开分组系统设置与自定义改键界面（含账户同步、主题/框线/实时字体体检、玩法调优、改键） |
 | `H` / `?` | 打开动态双语按键操作说明书 |
 | `G` / `F2` | 即时切换中 / 英文界面（默认跟随系统语言） |
-| `T` | 实时轮播 4 套全局复古调色盘并自动保存 |
+| `T` | 实时轮播 7 套语义与复古主题并自动保存 |
 | `M` | 开关 8-bit 芯片合成音效（静音状态持久化） |
 | `Tab` | 摸鱼老板键（伪装成 CMake 编译日志并冻结游戏与音效） |
 | `L` | 打开 / 关闭全屏 6 页签排行榜与个人数据中心（总榜 / 四游戏参数榜 / 我的数据矩阵） |
@@ -166,7 +176,7 @@ retro help            # 查看完整命令帮助
 本地数据库完整保存：
 - 匿名设备 ID（`retro-<32位十六进制>`）与自定义玩家昵称；
 - 四款游戏各自的 **历史最高分（MAX 保护不降级）、累计游玩局数、累计金币数**；
-- 复古调色盘主题偏好（`nes` / `matrix` / `gameboy` / `amber`）；
+- 7 套主题偏好（`midnight` / `warm` / `paper` / `nes` / `matrix` / `gameboy` / `amber`）与设备本机终端边框/字体配置（`ui_border_style`、`conhost_auto_font`，仅本地存储不上云）；
 - 离线待同步发件箱（`sync_queue`）：日后如绑定云端服务，历史本地成绩可一键补交上榜。
 
 ### 可选：自建 Cloudflare Workers + D1 全球排行榜与云存档
@@ -208,7 +218,7 @@ retro account show
 ```cmd
 build.bat
 ```
-编译成功后将在 `build\retro.exe` 与仓库根目录 `retro.exe` 生成静态链接的独立可执行文件（约 2.6MB，无额外 DLL 依赖）。
+编译成功后将在 `build\retro.exe` 与仓库根目录 `retro.exe` 生成静态链接的独立可执行文件（约 3.5MB，无额外运行时 DLL 依赖）。
 
 ### CMake 构建（跨平台）
 ```bash
@@ -246,8 +256,8 @@ Game_demo/
 │   └── CLOUD_DEPLOY.md         # Cloudflare Workers + D1 保姆级手动部署与运维指南
 └── src/
     ├── main.cpp                # CLI 分发、主循环宿主与全量自动化自测套件
-    ├── engine/                 # TerminalDriver (含 PollTextEvent)、TerminalCanvas、I18n、GameplayConfig、GhostReplay
-    ├── ui/                     # SettingsOverlay (含账户内联编辑)、LeaderboardCenter (6页签)、ManualOverlay、BossScreen
+    ├── engine/                 # TerminalDriver、TerminalCanvas (SGR)、UiTheme (7套WCAG)、TerminalFont、I18n、GameplayConfig、GhostReplay
+    ├── ui/                     # UiKit、FontCheckOverlay、SettingsOverlay、LeaderboardCenter (6页签)、ManualOverlay、BossScreen
     ├── db/                     # 内嵌 sqlite3、CloudTypes、LocalDatabase、CloudSyncWorker (30s 缓存 + 双向同步)
     ├── lobby/                  # AsciiLobby 交互式卡带大厅
     └── games/                  # IGame 接口与 dino / snake / tetris / mario 四款游戏

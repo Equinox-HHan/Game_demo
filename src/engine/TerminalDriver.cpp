@@ -1,10 +1,12 @@
 #include "TerminalDriver.h"
+#include "TerminalFont.h"
 
 #include <algorithm>
 #include <cctype>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <iostream>
 
 #if defined(_WIN32) || defined(_WIN64)
@@ -157,7 +159,7 @@ TerminalDriver::~TerminalDriver() {
 }
 
 bool TerminalDriver::Init() {
-    if (initialized_) return true;
+    if (initialized_.load(std::memory_order_acquire)) return true;
 
 #if defined(_WIN32) || defined(_WIN64)
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -189,7 +191,69 @@ bool TerminalDriver::Init() {
     SetConsoleCP(CP_UTF8);
     SetConsoleOutputCP(CP_UTF8);
 
-    SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
+    // v1.4.0: 仅传统 conhost.exe 且开启自动优选时，临时切至清晰等宽 TrueType 字体（退出/Ctrl+C 100% 还原）
+    has_saved_conhost_font_ = false;
+    conhost_font_modified_.store(false, std::memory_order_release);
+    if (conhost_auto_font_enabled_ && DetectTerminalHost() == TerminalHost::WindowsConhost) {
+        CONSOLE_FONT_INFOEX orig{};
+        orig.cbSize = sizeof(orig);
+        if (GetCurrentConsoleFontEx(hOut, FALSE, &orig)) {
+            saved_conhost_font_.n_font = orig.nFont;
+            saved_conhost_font_.size_x = orig.dwFontSize.X;
+            saved_conhost_font_.size_y = orig.dwFontSize.Y;
+            saved_conhost_font_.font_family = orig.FontFamily;
+            saved_conhost_font_.font_weight = orig.FontWeight;
+            std::wcsncpy(saved_conhost_font_.face_name, orig.FaceName, 31);
+            saved_conhost_font_.face_name[31] = L'\0';
+            has_saved_conhost_font_ = true;
+
+            char utf8_face[128] = {};
+            int flen = WideCharToMultiByte(CP_UTF8, 0, orig.FaceName, -1, utf8_face,
+                                           static_cast<int>(sizeof(utf8_face)), nullptr, nullptr);
+            std::string cur_face = (flen > 1) ? std::string(utf8_face) : std::string();
+
+            if (IsSuboptimalConhostFont(cur_face, static_cast<int>(orig.dwFontSize.Y))) {
+                const wchar_t* kCandidates[] = {
+                    L"Cascadia Mono",
+                    L"Sarasa Mono SC",
+                    L"Sarasa Term SC",
+                    L"JetBrains Mono",
+                    L"Consolas"
+                };
+                SHORT target_y = (orig.dwFontSize.Y >= 18 && orig.dwFontSize.Y <= 24)
+                                     ? orig.dwFontSize.Y
+                                     : static_cast<SHORT>(18);
+                for (const wchar_t* cand : kCandidates) {
+                    CONSOLE_FONT_INFOEX next{};
+                    next.cbSize = sizeof(next);
+                    next.nFont = 0;
+                    next.dwFontSize.X = 0;
+                    next.dwFontSize.Y = target_y;
+                    next.FontFamily = FF_DONTCARE;
+                    next.FontWeight = FW_NORMAL;
+                    std::wcsncpy(next.FaceName, cand, LF_FACESIZE - 1);
+                    next.FaceName[LF_FACESIZE - 1] = L'\0';
+
+                    if (SetCurrentConsoleFontEx(hOut, FALSE, &next)) {
+                        CONSOLE_FONT_INFOEX verify{};
+                        verify.cbSize = sizeof(verify);
+                        if (GetCurrentConsoleFontEx(hOut, FALSE, &verify)) {
+                            if (_wcsicmp(verify.FaceName, orig.FaceName) != 0 ||
+                                verify.dwFontSize.Y != orig.dwFontSize.Y) {
+                                conhost_font_modified_.store(true, std::memory_order_release);
+                            }
+                            if (_wcsicmp(verify.FaceName, cand) == 0) {
+                                break;
+                            }
+                        } else {
+                            conhost_font_modified_.store(true, std::memory_order_release);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     active_terminal_fg_wnd_ = reinterpret_cast<void*>(GetForegroundWindow());
 #else
     termios raw;
@@ -211,7 +275,10 @@ bool TerminalDriver::Init() {
     timeBeginPeriod(1);
 #endif
 
-    initialized_ = true;
+    initialized_.store(true, std::memory_order_release);
+#if defined(_WIN32) || defined(_WIN64)
+    SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
+#endif
 
     std::cout << "\033[?1049h\033[?25l\033[?7l\033[2J\033[H" << std::flush;
 
@@ -219,7 +286,7 @@ bool TerminalDriver::Init() {
 }
 
 void TerminalDriver::Restore() {
-    if (!initialized_) return;
+    if (!initialized_.exchange(false, std::memory_order_acq_rel)) return;
 
     // 统一使用 stdout 原子写出恢复序列，避免与 TerminalCanvas 的 fwrite 缓冲交错导致退出残影/乱码
     std::cout.flush();
@@ -228,9 +295,24 @@ void TerminalDriver::Restore() {
     std::fflush(stdout);
 
 #if defined(_WIN32) || defined(_WIN64)
+    SetConsoleCtrlHandler(ConsoleCtrlHandler, FALSE);
     timeEndPeriod(1);
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
     HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+
+    if (conhost_font_modified_.exchange(false, std::memory_order_acq_rel) &&
+        has_saved_conhost_font_ && hOut != INVALID_HANDLE_VALUE) {
+        CONSOLE_FONT_INFOEX orig{};
+        orig.cbSize = sizeof(orig);
+        orig.nFont = saved_conhost_font_.n_font;
+        orig.dwFontSize.X = saved_conhost_font_.size_x;
+        orig.dwFontSize.Y = saved_conhost_font_.size_y;
+        orig.FontFamily = saved_conhost_font_.font_family;
+        orig.FontWeight = saved_conhost_font_.font_weight;
+        std::wcsncpy(orig.FaceName, saved_conhost_font_.face_name, LF_FACESIZE - 1);
+        orig.FaceName[LF_FACESIZE - 1] = L'\0';
+        SetCurrentConsoleFontEx(hOut, FALSE, &orig);
+    }
 
     if (hIn != INVALID_HANDLE_VALUE) {
         // 清空退出瞬间残留的按键输入缓冲，防止字符泄漏回终端命令行
@@ -256,8 +338,6 @@ void TerminalDriver::Restore() {
         orig_termios_ = nullptr;
     }
 #endif
-
-    initialized_ = false;
 }
 
 void TerminalDriver::HideCursor() {
