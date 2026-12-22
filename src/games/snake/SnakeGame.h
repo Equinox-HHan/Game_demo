@@ -60,7 +60,7 @@ public:
     bool IsGhostVisible() const override { return ghost_visible_; }
     std::string GetLastExportedPath() const override { return exported_ghost_path_; }
 
-    // v1.2.0 速度挡位与增速系数 α 接口
+    // v1.2.0 / v1.4.1 速度挡位、增速系数 α 与固定地图尺寸接口
     void SetGameplayOverride(const GameplayOverride& ov) override;
     void RefreshGameplayConfig() override;
 
@@ -70,18 +70,28 @@ public:
     void ForceSetFoodPos(GridPoint pt) { food_pos_ = pt; }
     int GetScore() const { return score_; }
     int GetSnakeLength() const { return static_cast<int>(snake_.size()); }
+    const std::deque<GridPoint>& GetSnakeSegments() const { return snake_; }
     GridPoint GetHeadPos() const { return snake_.empty() ? GridPoint{0,0} : snake_.front(); }
     GridPoint GetFoodPos() const { return food_pos_; }
     int GetGridW() const { return grid_w_; }
     int GetGridH() const { return grid_h_; }
+    int GetArenaWidth() const { return arena_w_; }
+    int GetArenaHeight() const { return arena_h_; }
+    int GetArenaOffsetX() const { return arena_ox_; }
+    int GetArenaOffsetY() const { return arena_oy_; }
+    int GetBoardOffsetX() const { return board_ox_; }
+    int GetBoardOffsetY() const { return board_oy_; }
+    bool IsArenaClamped() const { return arena_clamped_; }
     float GetStepInterval() const { return step_interval_; }
     SpeedTier GetActiveSpeedTier() const { return active_speed_tier_; }
     float GetActiveAccelAlpha() const { return active_accel_alpha_; }
+    SnakeMapSize GetActiveMapSize() const { return active_map_size_; }
 
 private:
     void ResolveEffectiveTuning();
     void RecomputeStepInterval();
     void ComputeGridLayout();
+    void ClampEntitiesToGrid();
     void FinishRun();
     void SpawnFood();
     void SpawnGoldenApple();
@@ -98,12 +108,20 @@ private:
     int canvas_w_ = 120;
     int canvas_h_ = 80;
 
+    // v1.4.1 居中锁定逻辑场地（终端 >= 地图尺寸时锁死画布，放缩不拉伸网格）
+    int arena_w_ = 80;
+    int arena_h_ = 50;
+    int arena_ox_ = 0;
+    int arena_oy_ = 0;
+    int arena_top_pad_ = 10;
+    bool arena_clamped_ = false;
+
     // 棋盘网格参数 (高精 2x2 像素颗粒度)
     int cell_size_ = 2; // 每个单元格占据 2x2 像素 (颗粒度减小 50%，美感大幅跃升)
-    int grid_w_ = 54;
-    int grid_h_ = 34;
-    int board_ox_ = 6;  // 棋盘在画布中的左偏移
-    int board_oy_ = 8;  // 棋盘在画布中的上偏移
+    int grid_w_ = 36;
+    int grid_h_ = 18;
+    int board_ox_ = 4;  // 棋盘在画布中的左偏移
+    int board_oy_ = 10; // 棋盘在画布中的上偏移
 
     // 贪吃蛇数据
     std::deque<GridPoint> snake_;
@@ -115,12 +133,13 @@ private:
     GoldenApple golden_apple_;
     int foods_eaten_count_ = 0;
 
-    // 节拍时钟与 v1.2.0 速度调优参数
+    // 节拍时钟与 v1.2.0 / v1.4.1 速度及地图调优参数
     float step_timer_ = 0.0f;
     float step_interval_ = 0.095f; // 初始步频 (默认 Medium: 95ms)
     GameplayOverride gameplay_override_;
     SpeedTier active_speed_tier_ = SpeedTier::Medium;
     float active_accel_alpha_ = 1.0f;
+    SnakeMapSize active_map_size_ = SnakeMapSize::Medium;
     SnakeSpeedParams speed_params_;
 
     // 计分与统计
@@ -136,9 +155,7 @@ private:
     float pulse_timer_ = 0.0f;
     float tongue_timer_ = 0.0f;
 
-    // v1.1.0 每日同种挑战与轨迹幽灵状态
-    static constexpr int kDailyGridW = 36;
-    static constexpr int kDailyGridH = 18;
+    // v1.1.0 每日同种挑战与轨迹幽灵状态（每日模式锁定标准中地图 36x18，由 GameplayConfig 提供）
     ChallengeConfig challenge_cfg_;
     GhostRecorder ghost_recorder_;
     GhostPlayer ghost_player_;

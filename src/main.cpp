@@ -842,332 +842,508 @@ void RunGamesSelfTest() {
         std::cout << "  [PASS] Tetris Reset state clean" << std::endl;
     }
 
-    // 4. Pixel Mario Platformer 无头逻辑与物理自测 (Day 4)
-    std::cout << "[TEST] 4. MarioGame LevelMap & AABB Physics..." << std::endl;
+    // 4. Pixel Mario Platformer 全链路无头逻辑与物理自测 (8x8 重构 + 防刷分 + 高摩擦 + 9 类排雷 + 全程通关仿真)
+    std::cout << "[TEST] 4. MarioGame LevelMap, High-Friction Physics, Anti-Exploit & End-to-End..." << std::endl;
     {
         MarioGame mario;
         mario.Init(120, 80);
 
         const LevelMap& map = mario.GetLevelMap();
+        const float ts = static_cast<float>(mario_physics::kTileSize);
+        const float ground_y = map.GetGroundTopY();
+        const float mario_ground_y = ground_y - mario_physics::kMarioH;
 
-        // 4.1 关卡解析验证 (Task 4.1)
-        if (map.GetCols() < 120 || map.GetRows() < 12) {
+        // 4.1 关卡解析验证 (160x14 @ 8x8 = 1280x112)
+        if (map.GetCols() != 160 || map.GetRows() != 14 ||
+            map.GetWidthPixels() != 160 * mario_physics::kTileSize ||
+            map.GetHeightPixels() != 14 * mario_physics::kTileSize) {
             std::cerr << "[FAIL] Mario LevelMap dimensions invalid: " << map.GetCols() << "x" << map.GetRows() << std::endl;
             std::exit(1);
         }
-        if (!map.IsSolid(0, 12) || map.IsSolid(0, 0)) {
+        if (!map.IsSolid(0, map.GetGroundRow()) || map.IsSolid(0, 0) ||
+            !LevelMap::IsTileSolid(TileType::BrickCracked)) {
             std::cerr << "[FAIL] Mario LevelMap solid tile logic error!" << std::endl;
             std::exit(1);
         }
-        if (map.GetEntitySpawns().empty()) {
-            std::cerr << "[FAIL] Mario LevelMap entity spawns empty!" << std::endl;
+        if (map.GetEntitySpawns().size() < 6) {
+            std::cerr << "[FAIL] Mario LevelMap entity spawns insufficient: " << map.GetEntitySpawns().size() << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Mario LevelMap ASCII parsing verified (" << map.GetCols() << "x" << map.GetRows() 
-                  << ", Entities=" << map.GetEntitySpawns().size() << ")" << std::endl;
+        std::cout << "  [PASS] Mario LevelMap 8x8 ASCII parsing verified (" << map.GetCols() << "x" << map.GetRows()
+                  << ", " << map.GetWidthPixels() << "x" << map.GetHeightPixels()
+                  << "px, Entities=" << map.GetEntitySpawns().size() << ")" << std::endl;
 
         // 4.2 初始接地状态验证
         mario.Update(0.016f);
-        if (!mario.IsGrounded()) {
-            std::cerr << "[FAIL] Mario should start grounded on terrain! Y=" << mario.GetMarioY() << std::endl;
+        if (!mario.IsGrounded() || std::abs(mario.GetMarioY() - mario_ground_y) > 0.05f) {
+            std::cerr << "[FAIL] Mario should start grounded on terrain! Y=" << mario.GetMarioY()
+                      << ", expected=" << mario_ground_y << std::endl;
             std::exit(1);
         }
         std::cout << "  [PASS] Mario grounded terrain placement verified (Y=" << mario.GetMarioY() << ")" << std::endl;
 
-        // 4.3 起跳冲量与可变跳跃曲线 (v1.2.0: 柔和截断系数与充裕长跳顶点)
+        // 4.3 起跳冲量、可变跳跃曲线与自然比例高度验证 (~4.5 格 / ~3.6 倍身高，告别浮空超跳)
         mario.SimulateJump();
         float vy_full = mario.GetMarioVy();
         if (vy_full >= 0.0f || mario.IsGrounded()) {
             std::cerr << "[FAIL] Mario jump impulse failed! Vy=" << vy_full << std::endl;
             std::exit(1);
         }
-        mario.SimulateJumpRelease(); // 动态截断
+        mario.SimulateJumpRelease();
         float vy_cutoff = mario.GetMarioVy();
         if (std::abs(vy_cutoff - vy_full * mario_physics::kJumpCutoffFactor) > 0.01f) {
             std::cerr << "[FAIL] Mario jump cutoff factor failed! vy_cutoff=" << vy_cutoff
                       << ", expected=" << vy_full * mario_physics::kJumpCutoffFactor << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Mario variable jump cutoff verified (vy=" << vy_cutoff << ")" << std::endl;
-
-        // 模拟重力下落与落地回弹（并对比短跳与长跳实测顶点高度差）
-        float base_y = 65.0f;
-        float short_min_y = base_y;
-        for (int i = 0; i < 90; ++i) {
+        float short_min_y = mario_ground_y;
+        for (int i = 0; i < 80; ++i) {
             mario.Update(0.016f);
             short_min_y = std::min(short_min_y, mario.GetMarioY());
         }
         if (!mario.IsGrounded() || mario.GetMarioVy() != 0.0f) {
-            std::cerr << "[FAIL] Mario did not land stably after jump! Grounded=" << mario.IsGrounded() << std::endl;
+            std::cerr << "[FAIL] Mario did not land stably after short jump! Grounded=" << mario.IsGrounded() << std::endl;
             std::exit(1);
         }
-        float short_peak = base_y - short_min_y;
+        float short_peak = mario_ground_y - short_min_y;
         mario.SimulateJump();
-        float long_min_y = base_y;
-        for (int i = 0; i < 90; ++i) {
+        float long_min_y = mario_ground_y;
+        for (int i = 0; i < 80; ++i) {
             mario.Update(0.016f);
             long_min_y = std::min(long_min_y, mario.GetMarioY());
         }
-        float long_peak = base_y - long_min_y;
-        if (long_peak < 34.0f || long_peak - short_peak < 20.0f) {
-            std::cerr << "[FAIL] Mario short vs long jump height delta invalid! short=" << short_peak
-                      << ", long=" << long_peak << std::endl;
+        float long_peak = mario_ground_y - long_min_y;
+        float long_tiles = long_peak / ts;
+        if (long_tiles < 4.2f || long_tiles > 4.9f || long_peak - short_peak < 22.0f) {
+            std::cerr << "[FAIL] Mario jump height proportion invalid! short=" << short_peak
+                      << "px, long=" << long_peak << "px (" << long_tiles << " tiles)" << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Mario gravity trajectory & variable jump height verified (short="
-                  << short_peak << "px, long=" << long_peak << "px)" << std::endl;
+        std::cout << "  [PASS] Mario proportional jump curve verified (short=" << short_peak
+                  << "px, long=" << long_peak << "px = " << long_tiles << " tiles)" << std::endl;
 
-        // 4.4 水平走动与固体撞墙阻隔 (X 轴分离轴判定)
-        // 将马里奥放置在水管左侧 (地图中 col 29 为第一根水管，kTileSize=6，pipe Left = 29*6 = 174)
-        mario.ForceSetPosition(166.0f, 65.0f); // 距离水管 8 像素
-        for (int i = 0; i < 30; ++i) {
-            mario.SimulateMove(1.0f); // 向右跑
+        // 4.4 高摩擦力、轻点微移与急停反向刹车验证 (诉求 #3)
+        mario.Reset();
+        mario.ForceClearEntities();
+        float tap_start_x = mario.GetMarioX();
+        mario.SimulateLightTap(1.0f);
+        for (int i = 0; i < 30; ++i) mario.Update(0.016f);
+        float tap_dist = mario.GetMarioX() - tap_start_x;
+        if (tap_dist < 1.2f || tap_dist > 4.2f || std::abs(mario.GetMarioVx()) > 0.01f) {
+            std::cerr << "[FAIL] Mario light-tap micro-step out of range! dist=" << tap_dist
+                      << "px (expected 1.2~4.2px), vx=" << mario.GetMarioVx() << std::endl;
+            std::exit(1);
+        }
+        // 满速行走松手刹车停距 <= 0.55 格 (4.4px)
+        mario.ForceSetPosition(60.0f, mario_ground_y);
+        mario.ForceSetVelocity(mario_physics::kMaxWalkSpeed, 0.0f);
+        float brake_start = mario.GetMarioX();
+        for (int i = 0; i < 30; ++i) mario.Update(0.016f);
+        float walk_brake_dist = mario.GetMarioX() - brake_start;
+        if (walk_brake_dist > 4.5f || std::abs(mario.GetMarioVx()) > 0.01f) {
+            std::cerr << "[FAIL] Mario walk braking distance too slippery! dist=" << walk_brake_dist << "px" << std::endl;
+            std::exit(1);
+        }
+        // 满速疾跑松手刹车停距 <= 1.0 格 (8.0px)，且反向按键急刹距离更短
+        mario.ForceSetPosition(60.0f, mario_ground_y);
+        mario.ForceSetVelocity(mario_physics::kMaxSprintSpeed, 0.0f);
+        float sprint_start = mario.GetMarioX();
+        for (int i = 0; i < 30; ++i) mario.Update(0.016f);
+        float sprint_brake_dist = mario.GetMarioX() - sprint_start;
+        mario.ForceSetPosition(60.0f, mario_ground_y);
+        mario.ForceSetVelocity(mario_physics::kMaxSprintSpeed, 0.0f);
+        float turn_start = mario.GetMarioX();
+        float turn_peak_x = turn_start;
+        for (int i = 0; i < 15; ++i) {
+            mario.SimulateMove(-1.0f);
             mario.Update(0.016f);
+            turn_peak_x = std::max(turn_peak_x, mario.GetMarioX());
+            if (mario.GetMarioVx() <= 0.0f) break;
         }
-        // 马里奥宽度为 5，水管左边界为 174，因此马里奥右边缘必须 <= 174，X 必须 <= 169
-        if (mario.GetMarioX() > 169.1f) {
-            std::cerr << "[FAIL] Mario clipped through solid pipe wall! X=" << mario.GetMarioX() << std::endl;
+        float turn_brake_dist = turn_peak_x - turn_start;
+        if (sprint_brake_dist > 8.0f || turn_brake_dist >= sprint_brake_dist * 0.75f) {
+            std::cerr << "[FAIL] Mario sprint/turnaround friction insufficient! sprint=" << sprint_brake_dist
+                      << "px, turn=" << turn_brake_dist << "px" << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Mario horizontal wall collision & clamping verified (X=" << mario.GetMarioX() << ")" << std::endl;
+        std::cout << "  [PASS] Mario high-friction micro-tap & braking verified (tap=" << tap_dist
+                  << "px, walk_stop=" << walk_brake_dist << "px, sprint_stop=" << sprint_brake_dist
+                  << "px, turn_stop=" << turn_brake_dist << "px)" << std::endl;
 
-        // 4.5 弹性有限回头双向摄像机与正相关回退预算验证 (v1.2.0)
-        float init_cam = mario.GetCameraX();
-        mario.ForceSetPosition(260.0f, 65.0f);
-        for (int i = 0; i < 20; ++i) mario.Update(0.016f);
-        float pushed_cam = mario.GetCameraX();
-        float budget_at_260 = mario.GetBacktrackBudget();
-        float min_cam_at_260 = mario.GetMinCameraX();
-        if (pushed_cam <= init_cam || min_cam_at_260 >= pushed_cam - 10.0f) {
-            std::cerr << "[FAIL] Camera did not scroll right or failed to open elastic backtrack budget! cam="
-                      << pushed_cam << ", min_cam=" << min_cam_at_260 << std::endl;
-            std::exit(1);
-        }
-        // 允许在弹性预算内向左适当回头，镜头应随之平滑回拉
-        mario.ForceSetPosition(pushed_cam - 12.0f, 65.0f);
-        for (int i = 0; i < 25; ++i) mario.Update(0.016f);
-        if (mario.GetCameraX() >= pushed_cam - 5.0f) {
-            std::cerr << "[FAIL] Elastic camera did not pull back when Mario backtracked! cam="
-                      << mario.GetCameraX() << ", pushed_cam=" << pushed_cam << std::endl;
-            std::exit(1);
-        }
-        // 超过动态回退极限 min_camera_x 时应被阻挡止步
-        mario.ForceSetPosition(min_cam_at_260 - 15.0f, 65.0f);
-        mario.Update(0.016f);
-        if (mario.GetMarioX() < min_cam_at_260 - 0.01f) {
-            std::cerr << "[FAIL] Mario breached elastic backtrack limit! MarioX=" << mario.GetMarioX()
-                      << ", MinCamX=" << min_cam_at_260 << std::endl;
-            std::exit(1);
-        }
-        // 继续向前推进至 x=400，回退预算必须随向前移动距离正相关增长
-        mario.ForceSetPosition(400.0f, 65.0f);
-        mario.Update(0.016f);
-        float budget_at_400 = mario.GetBacktrackBudget();
-        if (budget_at_400 <= budget_at_260) {
-            std::cerr << "[FAIL] Backtrack budget did not grow with forward progress! b260="
-                      << budget_at_260 << ", b400=" << budget_at_400 << std::endl;
-            std::exit(1);
-        }
-        std::cout << "  [PASS] Mario elastic limited-backtrack camera verified (budget@260="
-                  << budget_at_260 << "px -> budget@400=" << budget_at_400 << "px)" << std::endl;
-
-        // 4.6 障碍物跳跃越障验证 (24像素高管与跨沟大跳)
-        // 验证 4格高水管 (Col 57 = 342px, PipeTop = 48px, 高24px) 跑跳越障
-        mario.ForceSetPosition(326.0f, 65.0f);
-        mario.SimulateJump();
-        for (int i = 0; i < 45; ++i) {
-            mario.SimulateMove(1.0f); // 持续向右奔跑跳跃
-            mario.Update(0.016f);
-        }
-        if (mario.GetMarioX() < 355.0f || mario.IsGameOver()) {
-            std::cerr << "[FAIL] Mario failed to clear 24px high pipe! X=" << mario.GetMarioX() << std::endl;
-            std::exit(1);
-        }
-        std::cout << "  [PASS] Mario 24px tall pipe obstacle clearance verified (Cleared to X=" << mario.GetMarioX() << ")" << std::endl;
-
-        // 4.7 坑洞深渊跨越与坠落死亡验证 (Col 69-70 = 414~426px 悬崖深渊)
-        mario.ForceSetPosition(400.0f, 65.0f);
-        mario.SimulateJump();
-        for (int i = 0; i < 40; ++i) {
+        // 4.5 水平撞墙阻隔 + 防台阶吸附穿入高管验证
+        // Pipe 1 在 col 29 (X = 29*8 = 232)，高 2 格 (R10-R11)
+        mario.Reset();
+        mario.ForceClearEntities();
+        float pipe1_left = 29.0f * ts;
+        mario.ForceSetPosition(pipe1_left - 16.0f, mario_ground_y);
+        for (int i = 0; i < 35; ++i) {
             mario.SimulateMove(1.0f);
             mario.Update(0.016f);
         }
-        if (mario.GetMarioX() < 430.0f || mario.IsGameOver()) {
-            std::cerr << "[FAIL] Mario failed to jump across chasm! X=" << mario.GetMarioX() << std::endl;
+        if (mario.GetMarioX() + mario_physics::kMarioW > pipe1_left + 0.1f) {
+            std::cerr << "[FAIL] Mario clipped through solid Pipe 1 wall! Right="
+                      << (mario.GetMarioX() + mario_physics::kMarioW) << ", pipe_left=" << pipe1_left << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Mario chasm leap verified (Landed on far bank X=" << mario.GetMarioX() << ")" << std::endl;
+        // 在 Pipe 1 上下两块交界处 (R11 顶部缝隙) 向右撞击，绝不能触发 Ledge Step Assist 卡进 R10 实心管口
+        mario.ForceSetPosition(pipe1_left - mario_physics::kMarioW - 1.0f, 11.0f * ts - mario_physics::kMarioH + 1.5f);
+        mario.ForceSetVelocity(50.0f, 0.0f);
+        mario.Update(0.016f);
+        if (mario.GetMarioX() + mario_physics::kMarioW > pipe1_left + 0.1f ||
+            map.IntersectsAnySolid(RectF(mario.GetMarioX(), mario.GetMarioY(), mario_physics::kMarioW, mario_physics::kMarioH))) {
+            std::cerr << "[FAIL] Ledge step assist clipped Mario into stacked pipe wall!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario wall clamping & stacked-wall ledge-assist safety verified" << std::endl;
 
-        // 4.7b 深渊开放性验证：直接落入 Col 69-70 必须触发坠崖阵亡
+        // 4.6 弹性有限回头双向摄像机与正相关回退预算验证
         mario.Reset();
         mario.ForceClearEntities();
-        mario.ForceSetPosition(416.0f, 65.0f);
-        for (int i = 0; i < 60; ++i) {
+        float init_cam = mario.GetCameraX();
+        mario.ForceSetPosition(320.0f, mario_ground_y);
+        for (int i = 0; i < 20; ++i) mario.Update(0.016f);
+        float pushed_cam = mario.GetCameraX();
+        float budget_at_320 = mario.GetBacktrackBudget();
+        float min_cam_at_320 = mario.GetMinCameraX();
+        if (pushed_cam <= init_cam || min_cam_at_320 >= pushed_cam - 12.0f) {
+            std::cerr << "[FAIL] Camera did not scroll right or open backtrack budget!" << std::endl;
+            std::exit(1);
+        }
+        mario.ForceSetPosition(pushed_cam - 16.0f, mario_ground_y);
+        for (int i = 0; i < 25; ++i) mario.Update(0.016f);
+        if (mario.GetCameraX() >= pushed_cam - 6.0f) {
+            std::cerr << "[FAIL] Elastic camera did not pull back when Mario backtracked!" << std::endl;
+            std::exit(1);
+        }
+        mario.ForceSetPosition(min_cam_at_320 - 15.0f, mario_ground_y);
+        mario.Update(0.016f);
+        if (mario.GetMarioX() < min_cam_at_320 - 0.01f) {
+            std::cerr << "[FAIL] Mario breached elastic backtrack limit!" << std::endl;
+            std::exit(1);
+        }
+        mario.ForceSetPosition(520.0f, mario_ground_y);
+        mario.Update(0.016f);
+        float budget_at_520 = mario.GetBacktrackBudget();
+        if (budget_at_520 <= budget_at_320) {
+            std::cerr << "[FAIL] Backtrack budget did not grow with forward progress!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario elastic backtrack camera verified (budget@320="
+                  << budget_at_320 << "px -> budget@520=" << budget_at_520 << "px)" << std::endl;
+
+        // 4.7 4 格高管 (32px, col 57-58) 越障 + 深渊 (col 69-70) 跨越与坠亡验证
+        mario.Reset();
+        mario.ForceClearEntities();
+        mario.ForceSetPosition(57.0f * ts - 22.0f, mario_ground_y);
+        mario.SimulateJump();
+        for (int i = 0; i < 50; ++i) {
+            mario.SimulateMove(1.0f);
+            mario.Update(0.016f);
+        }
+        if (mario.GetMarioX() < 59.0f * ts || mario.IsGameOver()) {
+            std::cerr << "[FAIL] Mario failed to clear 4-tile (32px) tall pipe! X=" << mario.GetMarioX() << std::endl;
+            std::exit(1);
+        }
+        mario.ForceSetPosition(69.0f * ts - 18.0f, mario_ground_y);
+        mario.SimulateJump();
+        for (int i = 0; i < 45; ++i) {
+            mario.SimulateMove(1.0f);
+            mario.Update(0.016f);
+        }
+        if (mario.GetMarioX() < 71.0f * ts || mario.IsGameOver()) {
+            std::cerr << "[FAIL] Mario failed to leap across pit! X=" << mario.GetMarioX() << std::endl;
+            std::exit(1);
+        }
+        mario.Reset();
+        mario.ForceClearEntities();
+        mario.ForceSetPosition(69.0f * ts + 4.0f, mario_ground_y);
+        for (int i = 0; i < 65; ++i) {
             mario.Update(0.016f);
             if (mario.GetMarioState() == MarioState::Dead) break;
         }
         if (mario.GetMarioState() != MarioState::Dead) {
-            std::cerr << "[FAIL] Mario chasm at Col 69-70 is blocked or failed to trigger fall death! Y="
-                      << mario.GetMarioY() << std::endl;
+            std::cerr << "[FAIL] Mario chasm at col 69-70 failed to trigger fall death!" << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Mario chasm open fall-death verified (State=Dead)" << std::endl;
+        std::cout << "  [PASS] Mario 4-tile pipe clearance, chasm leap & pit fall-death verified" << std::endl;
 
-        // 4.8 问号砖碰撞弹跳与金币跃出/飘字联动测试 (Task 5.1)
+        // 4.8 问号箱首次加分 + 二次空箱零分/不弹跳 + 双砖中心优先顶撞验证
+        // col 15, row 8 为 '?'；col 19..23, row 8 为 'B?B?B'
         mario.Reset();
-        mario.ForceSetPosition(90.0f, 43.0f);
-        int coins_before = mario.GetCoins();
-        int score_before = mario.GetScore();
-        mario.SimulateJump();
-        mario.Update(0.016f); // 向上冲顶撞砖
-        if (mario.GetCoins() != coins_before + 1 || mario.GetScore() < score_before + 200) {
-            std::cerr << "[FAIL] Question block hit did not grant coin (+1) or score (+200)! Coins=" 
-                      << mario.GetCoins() << ", Score=" << mario.GetScore() << std::endl;
-            std::exit(1);
-        }
-        if (mario.GetBouncingBlockCount() == 0 || mario.GetBouncingCoinCount() == 0 || mario.GetFloatingTextCount() == 0) {
-            std::cerr << "[FAIL] Question block hit did not generate bouncing block/coin/text effects!" << std::endl;
-            std::exit(1);
-        }
-        // 推进 0.5s 物理模拟，验证砖块弹性复位与金币回落消散
-        for (int i = 0; i < 35; ++i) {
-            mario.Update(0.016f);
-        }
-        if (mario.GetBouncingBlockCount() != 0 || mario.GetBouncingCoinCount() != 0) {
-            std::cerr << "[FAIL] Bouncing block/coin did not cleanly settle and despawn!" << std::endl;
-            std::exit(1);
-        }
-        std::cout << "  [PASS] Question block hit, block bounce & coin pop-up verified (Coins=" 
-                  << mario.GetCoins() << ", Score=" << mario.GetScore() << ")" << std::endl;
-
-        // 4.9 普通红砖震颤弹跳与加分测试 (Task 5.1)
-        // Col 19 处为普通 Brick (X=114, Y=36, col=19, row=6)
-        mario.Reset();
-        mario.ForceSetPosition(114.0f, 43.0f);
-        score_before = mario.GetScore();
+        mario.ForceClearEntities();
+        const float r8_bottom = 9.0f * ts; // 72.0f
+        mario.ForceSetPosition(15.0f * ts + 0.5f, r8_bottom + 1.0f);
         mario.SimulateJump();
         mario.Update(0.016f);
-        if (mario.GetScore() != score_before + 50 || mario.GetBouncingBlockCount() == 0) {
-            std::cerr << "[FAIL] Brick bump failed to add score (+50) or trigger bounce! Score=" 
-                      << mario.GetScore() << ", Blocks=" << mario.GetBouncingBlockCount() << std::endl;
+        if (mario.GetCoins() != 1 || mario.GetScore() != 200 ||
+            mario.GetLevelMap().GetTile(15, 8) != TileType::QuestionEmpty ||
+            mario.GetBouncingBlockCount() == 0 || mario.GetBouncingCoinCount() == 0) {
+            std::cerr << "[FAIL] First Question block hit failed! Coins=" << mario.GetCoins()
+                      << ", Score=" << mario.GetScore() << std::endl;
+            std::exit(1);
+        }
+        for (int i = 0; i < 35; ++i) mario.Update(0.016f);
+        if (mario.GetBouncingBlockCount() != 0 || mario.GetBouncingCoinCount() != 0) {
+            std::cerr << "[FAIL] Bouncing block/coin did not cleanly despawn!" << std::endl;
+            std::exit(1);
+        }
+        // 二次顶已空问号箱：不加分、不加金币、不产生弹跳动画
+        mario.ForceSetPosition(15.0f * ts + 0.5f, r8_bottom + 1.0f);
+        mario.SimulateJump();
+        mario.Update(0.016f);
+        if (mario.GetScore() != 200 || mario.GetCoins() != 1 || mario.GetBouncingBlockCount() != 0) {
+            std::cerr << "[FAIL] QuestionEmpty should not award score or bounce!" << std::endl;
+            std::exit(1);
+        }
+        // 双砖中心优先判定：左缘轻搭 col 19 ('B')，头顶中心位于 col 20 ('?') 下方 -> 必须命中 col 20 ('?') 而非左侧 'B'
+        mario.ForceSetPosition(20.0f * ts - 1.0f, r8_bottom + 1.0f);
+        int score_before_center = mario.GetScore();
+        int coins_before_center = mario.GetCoins();
+        mario.SimulateJump();
+        mario.Update(0.016f);
+        if (mario.GetCoins() != coins_before_center + 1 || mario.GetScore() != score_before_center + 200 ||
+            mario.GetLevelMap().GetTile(19, 8) != TileType::Brick ||
+            mario.GetLevelMap().GetTile(20, 8) != TileType::QuestionEmpty) {
+            std::cerr << "[FAIL] Dual-ceiling center-priority head hit failed!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Question block one-time reward, empty silent block & center-priority head hit verified" << std::endl;
+
+        // 4.9 普通红砖 2 级耐久破砖防刷分 + 碎砖粒子 + 顶砖震杀上方板栗仔验证 (诉求 #2)
+        mario.Reset();
+        mario.ForceClearEntities();
+        // 在 col 19, row 8 砖块正上方放置一只巡逻板栗仔
+        mario.ForceAddGoomba(19.0f * ts, 8.0f * ts - mario_physics::kGoombaH, 0.0f);
+        // 第 1 击：Brick -> BrickCracked (+30) 并顺带震杀上方板栗仔 (+200)
+        mario.ForceSetPosition(19.0f * ts + 0.5f, r8_bottom + 1.0f);
+        mario.SimulateJump();
+        mario.Update(0.016f);
+        if (mario.GetLevelMap().GetTile(19, 8) != TileType::BrickCracked ||
+            mario.GetScore() != 230 || !mario.GetGoombas()[0].is_squished) {
+            std::cerr << "[FAIL] Brick Tier-1 crack (+30) or top-Goomba bump (+200) failed! Score="
+                      << mario.GetScore() << std::endl;
             std::exit(1);
         }
         for (int i = 0; i < 30; ++i) mario.Update(0.016f);
-        std::cout << "  [PASS] Brick head bump & block tremor verified (Score=" << mario.GetScore() << ")" << std::endl;
+        // 第 2 击：BrickCracked -> Air (+20) + 4 块碎砖粒子，单砖封顶 50 分
+        int score_before_break = mario.GetScore();
+        mario.ForceSetPosition(19.0f * ts + 0.5f, r8_bottom + 1.0f);
+        mario.SimulateJump();
+        mario.Update(0.016f);
+        if (mario.GetLevelMap().GetTile(19, 8) != TileType::Air ||
+            mario.GetScore() != score_before_break + 20 ||
+            mario.GetBrickDebrisCount() != 4) {
+            std::cerr << "[FAIL] Brick Tier-2 shatter (+20 & 4 debris) failed! ScoreDelta="
+                      << (mario.GetScore() - score_before_break)
+                      << ", Debris=" << mario.GetBrickDebrisCount() << std::endl;
+            std::exit(1);
+        }
+        for (int i = 0; i < 50; ++i) mario.Update(0.016f);
+        if (mario.GetBrickDebrisCount() != 0) {
+            std::cerr << "[FAIL] Brick debris did not despawn!" << std::endl;
+            std::exit(1);
+        }
+        // 第 3 次在同一位置起跳：已空，严禁再刷一分！
+        int score_after_break = mario.GetScore();
+        mario.ForceSetPosition(19.0f * ts + 0.5f, r8_bottom + 1.0f);
+        mario.SimulateJump();
+        mario.Update(0.016f);
+        if (mario.GetScore() != score_after_break) {
+            std::cerr << "[FAIL] Shattered brick still awarded score (farming exploit)!" << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] 2-tier Brick crack (+30) -> shatter (+20, max 50, anti-farm) & top-Goomba bump verified" << std::endl;
 
-        // 4.10 板栗仔巡逻遇阻掉头 AI 与重力着陆验证 (Task 5.2)
+        // 4.10 精确金币 AABB 拾取（贴边不隔空吃币）与板栗仔双怪同帧连踩/高速下落防误杀验证
         mario.Reset();
         mario.ForceClearEntities();
-        // 在空中 (Y=50) 生成一只板栗仔，验证其受重力平稳落至地面 (Y=67)
-        mario.ForceAddGoomba(60.0f, 50.0f, -18.0f);
-        for (int i = 0; i < 30; ++i) {
-            mario.Update(0.016f);
-        }
-        if (mario.GetGoombas().empty() || !mario.GetGoombas()[0].is_grounded || mario.GetGoombas()[0].box.y < 66.0f) {
-            std::cerr << "[FAIL] Goomba gravity or ground landing failed! Grounded=" 
-                      << (mario.GetGoombas().empty() ? false : mario.GetGoombas()[0].is_grounded)
-                      << ", Y=" << (mario.GetGoombas().empty() ? 0 : mario.GetGoombas()[0].box.y) << std::endl;
+        // 金币在 col 33, row 7 (x=264..272, y=56..64)；放置马里奥右缘紧贴 264.0f (无相交)
+        mario.ForceSetPosition(33.0f * ts - mario_physics::kMarioW, 7.0f * ts);
+        mario.ForceSetVelocity(0.0f, 0.0f);
+        // 仅检一步：不移动 X 时不应隔空吃币
+        int coins_edge = mario.GetCoins();
+        mario.Update(0.001f);
+        if (mario.GetCoins() != coins_edge) {
+            std::cerr << "[FAIL] Mario picked up adjacent coin across exact tile boundary!" << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Goomba patrol movement & gravity landing verified (Grounded Y=" 
-                  << mario.GetGoombas()[0].box.y << ")" << std::endl;
+        mario.ForceSetPosition(33.0f * ts + 1.0f, 7.0f * ts);
+        mario.Update(0.001f);
+        if (mario.GetCoins() != coins_edge + 1) {
+            std::cerr << "[FAIL] Mario failed to pick up intersecting coin!" << std::endl;
+            std::exit(1);
+        }
 
-        // 4.11 板栗仔踩怪压扁、马里奥腾空反弹与飘字验证 (Task 5.2)
+        // 双板栗仔同帧踩踏：两怪并排放在地面，马里奥高速下落同时踩中两只 -> 必须两只全踩扁、+200/+400=+600 连击、绝不误杀！
         mario.Reset();
         mario.ForceClearEntities();
-        mario.ForceAddGoomba(50.0f, 67.0f, 0.0f); // 放置在平地 X=50
-        // 将马里奥放置在板栗仔头顶上方并处于下落状态
-        mario.ForceSetPosition(50.0f, 61.0f);
-        score_before = mario.GetScore();
-        // 模拟连续推进几帧下落踩压
-        for (int i = 0; i < 5; ++i) {
-            mario.Update(0.016f);
-            if (!mario.GetGoombas().empty() && mario.GetGoombas()[0].is_squished) break;
-        }
-        if (mario.GetGoombas().empty() || !mario.GetGoombas()[0].is_squished) {
-            std::cerr << "[FAIL] Goomba was not squished upon Mario head stomp!" << std::endl;
+        const float goomba_ground_y = ground_y - mario_physics::kGoombaH;
+        mario.ForceAddGoomba(80.0f, goomba_ground_y, 0.0f);
+        mario.ForceAddGoomba(85.0f, goomba_ground_y, 0.0f);
+        mario.ForceSetPosition(82.0f, goomba_ground_y - mario_physics::kMarioH - 1.0f);
+        mario.ForceSetVelocity(0.0f, mario_physics::kMaxFallSpeed); // 最极端满速下落帧
+        mario.Update(0.05f); // 最大钳位帧间隔 (50ms)
+        if (mario.GetMarioState() != MarioState::Normal ||
+            !mario.GetGoombas()[0].is_squished || !mario.GetGoombas()[1].is_squished ||
+            mario.GetStompCombo() != 2 || mario.GetScore() != 600 || mario.GetMarioVy() >= 0.0f) {
+            std::cerr << "[FAIL] Dual-Goomba high-speed simultaneous stomp failed! State="
+                      << static_cast<int>(mario.GetMarioState()) << ", Combo=" << mario.GetStompCombo()
+                      << ", Score=" << mario.GetScore() << ", Vy=" << mario.GetMarioVy() << std::endl;
             std::exit(1);
         }
-        if (mario.GetMarioVy() >= 0.0f) {
-            std::cerr << "[FAIL] Mario did not rebound upward after squishing Goomba! Vy=" << mario.GetMarioVy() << std::endl;
+        // 薄饼自动消除与落地连击清零
+        for (int i = 0; i < 60; ++i) mario.Update(0.016f);
+        if (mario.GetGoombas()[0].is_alive || mario.GetStompCombo() != 0) {
+            std::cerr << "[FAIL] Squished Goomba despawn or combo reset on landing failed!" << std::endl;
             std::exit(1);
         }
-        if (mario.GetScore() < score_before + 200) {
-            std::cerr << "[FAIL] Squishing Goomba did not grant +200 score!" << std::endl;
-            std::exit(1);
-        }
-        std::cout << "  [PASS] Goomba stomp & squish reaction verified (Squished=true, Rebound Vy=" 
-                  << mario.GetMarioVy() << ", Score=" << mario.GetScore() << ")" << std::endl;
-
-        // 验证 0.4s 之后薄饼残影自动消除
-        for (int i = 0; i < 30; ++i) mario.Update(0.016f);
-        if (mario.GetGoombas()[0].is_alive) {
-            std::cerr << "[FAIL] Squished Goomba pancake did not despawn after timer!" << std::endl;
-            std::exit(1);
-        }
-        std::cout << "  [PASS] Squished Goomba pancake auto-despawn verified" << std::endl;
-
-        // 4.12 板栗仔侧面碰撞触发马里奥阵亡测试 (Task 5.2)
+        // 侧面撞击触发阵亡
         mario.Reset();
         mario.ForceClearEntities();
-        mario.ForceAddGoomba(70.0f, 67.0f, 0.0f);
-        mario.ForceSetPosition(66.0f, 65.0f); // 侧向贴合发生横向擦碰
+        mario.ForceAddGoomba(90.0f, goomba_ground_y, 0.0f);
+        mario.ForceSetPosition(85.0f, mario_ground_y);
         mario.Update(0.016f);
         if (mario.GetMarioState() != MarioState::Dead) {
-            std::cerr << "[FAIL] Mario failed to trigger death upon side collision with Goomba!" << std::endl;
+            std::cerr << "[FAIL] Goomba side collision did not trigger Dead state!" << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Goomba side hit Mario death trigger verified (State=Dead)" << std::endl;
+        std::cout << "  [PASS] Exact coin AABB, dual-Goomba high-speed stomp combo (+600) & side-hit death verified" << std::endl;
 
-        // 4.13 终点旗杆碰撞、顺杆滑落、旗帜降落、漫步终点与时间折算结算测试 (Task 5.3)
+        // 4.11 暂停功能 (P) + 30 行矮屏平滑垂直跟镜防裁顶验证
         mario.Reset();
         mario.ForceClearEntities();
-        // 放置在旗杆左侧
-        float pole_x = map.GetFlagpoleX();
-        mario.ForceSetPosition(pole_x - 1.0f, 30.0f);
-        mario.Update(0.016f); // 触碰旗杆
-        if (mario.GetMarioState() != MarioState::FlagSliding) {
-            std::cerr << "[FAIL] Touching flagpole failed to trigger FlagSliding state!" << std::endl;
+        mario.OnResize(120, 58); // 30 行终端 (58px 像素高 < 112px 关卡高)
+        float time_before_pause = mario.GetTimeRemaining();
+        mario.HandleInput(KeyBindings::Instance().GetKey(ActionId::Pause));
+        if (!mario.IsPaused()) {
+            std::cerr << "[FAIL] Mario Pause hotkey did not enter paused state!" << std::endl;
             std::exit(1);
         }
-        float flag_init_y = mario.GetFlagY();
-        // 模拟沿杆滑落 30 帧
-        for (int i = 0; i < 30; ++i) mario.Update(0.016f);
-        if (mario.GetFlagY() <= flag_init_y) {
-            std::cerr << "[FAIL] Flag did not slide down the pole! FlagY=" << mario.GetFlagY() << std::endl;
+        for (int i = 0; i < 20; ++i) mario.Update(0.016f);
+        if (std::abs(mario.GetTimeRemaining() - time_before_pause) > 0.001f) {
+            std::cerr << "[FAIL] Mario timer ticked while paused!" << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Flagpole touch & slide animation verified (FlagY=" << mario.GetFlagY() << ")" << std::endl;
+        mario.HandleInput(KeyBindings::Instance().GetKey(ActionId::Pause));
+        if (mario.IsPaused()) {
+            std::cerr << "[FAIL] Mario Pause hotkey did not resume!" << std::endl;
+            std::exit(1);
+        }
+        // 站上 7 级高台阶顶 (col 128, R5 top = 40px) 验证矮屏垂直镜头柔和上推、马里奥屏幕 Y 位于 HUD 下方绝不裁顶
+        float cam_y_ground = mario.GetCameraY();
+        mario.ForceSetPosition(128.0f * ts, 5.0f * ts - mario_physics::kMarioH);
+        for (int i = 0; i < 40; ++i) mario.Update(0.016f);
+        float cam_y_stair = mario.GetCameraY();
+        float mario_screen_y = mario.GetMarioY() - cam_y_stair;
+        if (cam_y_stair >= cam_y_ground - 10.0f || mario_screen_y < static_cast<float>(mario_physics::kHudHeightPx)) {
+            std::cerr << "[FAIL] Vertical camera failed on 30-row terminal! cam_ground=" << cam_y_ground
+                      << ", cam_stair=" << cam_y_stair << ", screen_y=" << mario_screen_y << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Mario Pause toggle & 30-row smooth vertical camera verified (camY "
+                  << cam_y_ground << " -> " << cam_y_stair << ", screenY=" << mario_screen_y << ")" << std::endl;
 
-        // 模拟滑落至地面，进入 WalkingToCastle
-        for (int i = 0; i < 60; ++i) mario.Update(0.016f);
-        if (mario.GetMarioState() != MarioState::WalkingToCastle && mario.GetMarioState() != MarioState::LevelClear) {
-            std::cerr << "[FAIL] Mario did not transition to WalkingToCastle after landing!" << std::endl;
+        // 4.12 终点旗杆高度分级 (+1000 顶 vs +200 底)、防穿底座、旗帜落底与进城堡持久化验证
+        mario.Reset();
+        mario.ForceClearEntities();
+        mario.ForceSetPosition(map.GetFlagpoleX() - 2.0f, map.GetFlagpoleTopY() + 2.0f);
+        mario.Update(0.016f);
+        if (mario.GetMarioState() != MarioState::FlagSliding || mario.GetLastFlagpoleBonus() != 1000) {
+            std::cerr << "[FAIL] Top flagpole grab did not award +1000 tier! Bonus=" << mario.GetLastFlagpoleBonus() << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Mario reached ground & walking to castle verified" << std::endl;
-
-        // 模拟漫步完成进入 LevelClear 并快速折算时间
-        for (int i = 0; i < 50; ++i) mario.Update(0.016f);
+        // 低处抓杆测试：奖励 +200，且旗帜必须完整滑至底部后才切 WalkingToCastle，并站在底座右侧绝不穿底座
+        mario.Reset();
+        mario.ForceClearEntities();
+        mario.ForceSetPosition(map.GetFlagpoleX() - 2.0f, map.GetFlagpoleBaseY() - mario_physics::kMarioH);
+        mario.Update(0.016f);
+        if (mario.GetMarioState() != MarioState::FlagSliding || mario.GetLastFlagpoleBonus() != 200) {
+            std::cerr << "[FAIL] Low flagpole grab did not award +200 tier! Bonus=" << mario.GetLastFlagpoleBonus() << std::endl;
+            std::exit(1);
+        }
+        for (int i = 0; i < 120; ++i) {
+            mario.Update(0.016f);
+            if (mario.GetMarioState() == MarioState::WalkingToCastle) break;
+        }
+        if (mario.GetMarioState() != MarioState::WalkingToCastle ||
+            mario.GetFlagY() < map.GetFlagpoleBaseY() - 7.0f ||
+            mario.GetMarioX() < map.GetFlagpoleX() + ts) {
+            std::cerr << "[FAIL] Flagpole transition failed! State=" << static_cast<int>(mario.GetMarioState())
+                      << ", FlagY=" << mario.GetFlagY() << ", MarioX=" << mario.GetMarioX() << std::endl;
+            std::exit(1);
+        }
+        // 走入城堡门洞并完成倒计时折算与 SQLite 落盘
+        for (int i = 0; i < 160; ++i) {
+            mario.Update(0.016f);
+            if (mario.GetMarioState() == MarioState::LevelClear) break;
+        }
+        if (mario.GetMarioState() != MarioState::LevelClear) {
+            std::cerr << "[FAIL] Mario did not reach castle door for LevelClear! X=" << mario.GetMarioX() << std::endl;
+            std::exit(1);
+        }
         mario.ForceFinishTimeTally();
-        if (!mario.IsGameOver()) {
-            std::cerr << "[FAIL] Level clear time tally did not complete with GameOver flag!" << std::endl;
-            std::exit(1);
-        }
-        // 验证数据库持久化与新纪录标志
         int mario_high = db.GetHighScore("mario");
-        if (mario_high < 1000 || !mario.GetReport().is_new_record) {
-            std::cerr << "[FAIL] Level clear score/new-record was not persisted! HighScore=" << mario_high
-                      << ", is_new_record=" << mario.GetReport().is_new_record << std::endl;
+        if (!mario.IsGameOver() || mario_high < 1000 || !mario.GetReport().is_new_record) {
+            std::cerr << "[FAIL] Level clear score/SQLite persistence failed! HighScore=" << mario_high << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Level clear time score tally & SQLite persistence verified (Score=" 
-                  << mario.GetScore() << ", HighScore=" << mario_high << ")" << std::endl;
+        std::cout << "  [PASS] Flagpole height tiers (+200~+1000), flag settle, castle entry & SQLite persistence verified" << std::endl;
+
+        // 4.13 全程端到端通关仿真：从起点 col 4 跑完 160 列全部水管/深渊/板栗仔/7 级台阶直达城堡通关 + 渲染无崩溃
+        mario.Reset();
+        mario.OnResize(120, 58); // 用最严苛的 30 行终端验证全流程渲染
+        mario.SetSprintActive(true);
+        TerminalCanvas sim_canvas(120, 58);
+        bool reached_clear = false;
+        for (int frame = 0; frame < 3600; ++frame) {
+            if (mario.GetMarioState() == MarioState::Dead) {
+                std::cerr << "[FAIL] End-to-end 1-1 bot died unexpectedly at X=" << mario.GetMarioX()
+                          << ", Y=" << mario.GetMarioY() << ", frame=" << frame << std::endl;
+                std::exit(1);
+            }
+            if (mario.GetMarioState() == MarioState::Normal) {
+                mario.SimulateMove(1.0f);
+                // 自动检测前方固体障碍、深渊缺口或迫近的板栗仔，以真实跳跃指令越障
+                int front_col = static_cast<int>(std::floor((mario.GetMarioX() + mario_physics::kMarioW + 6.0f) / ts));
+                int foot_row = static_cast<int>(std::floor((mario.GetMarioY() + mario_physics::kMarioH - 1.0f) / ts));
+                bool wall_ahead = map.IsSolid(front_col, foot_row) || map.IsSolid(front_col + 1, foot_row);
+                bool pit_ahead = !map.IsSolid(front_col, map.GetGroundRow()) && !map.IsSolid(front_col, foot_row + 1);
+                bool goomba_ahead = false;
+                for (const auto& g : mario.GetGoombas()) {
+                    if (!g.is_alive || g.is_squished) continue;
+                    float dx = g.box.Left() - (mario.GetMarioX() + mario_physics::kMarioW);
+                    if (dx > -2.0f && dx < 22.0f && std::abs(g.box.Bottom() - (mario.GetMarioY() + mario_physics::kMarioH)) < 16.0f) {
+                        goomba_ahead = true;
+                        break;
+                    }
+                }
+                if (mario.IsGrounded() && (wall_ahead || pit_ahead || goomba_ahead)) {
+                    mario.SimulateJump();
+                }
+            }
+            mario.Update(0.016f);
+            if (frame % 30 == 0) {
+                mario.Render(sim_canvas);
+            }
+            if (mario.GetMarioState() == MarioState::LevelClear && mario.IsGameOver()) {
+                reached_clear = true;
+                break;
+            }
+        }
+        if (!reached_clear || mario.GetScore() < 2000) {
+            std::cerr << "[FAIL] End-to-end 1-1 playthrough did not clear level! State="
+                      << static_cast<int>(mario.GetMarioState()) << ", X=" << mario.GetMarioX()
+                      << ", Score=" << mario.GetScore() << std::endl;
+            std::exit(1);
+        }
+        std::cout << "  [PASS] Full start-to-castle World 1-1 autonomous playthrough verified (Clear Score="
+                  << mario.GetScore() << ", FlagBonus=+" << mario.GetLastFlagpoleBonus() << ")" << std::endl;
 
         // 4.14 状态复位验证
         mario.Reset();
         if (mario.GetScore() != 0 || mario.GetCoins() != 0 || mario.GetCameraX() != 0.0f ||
-            mario.GetBouncingBlockCount() != 0 || mario.GetBouncingCoinCount() != 0) {
+            mario.GetBouncingBlockCount() != 0 || mario.GetBrickDebrisCount() != 0 ||
+            mario.GetBouncingCoinCount() != 0 || mario.IsPaused()) {
             std::cerr << "[FAIL] Mario Reset failed!" << std::endl;
             std::exit(1);
         }
@@ -1293,6 +1469,7 @@ void RunGameSession(std::unique_ptr<IGame> game,
         }
 
         // 2. 轮询并分发输入 (最高优先级：内联文本编辑 -> 老板键 -> 设置/说明书覆盖层 -> 全局热键 -> 游戏逻辑)
+        const bool was_overlay_open = boss.IsActive() || settings.IsOpen() || manual.IsOpen();
         const KeyBindings& kb = KeyBindings::Instance();
         if (settings.IsOpen() && settings.IsEditingText()) {
             TextInputEvent tev;
@@ -1373,6 +1550,11 @@ void RunGameSession(std::unique_ptr<IGame> game,
             }
         }
         if (game->ShouldExit()) break;
+
+        const bool is_overlay_open = boss.IsActive() || settings.IsOpen() || manual.IsOpen();
+        if (was_overlay_open && !is_overlay_open) {
+            game->OnOverlayClosed();
+        }
 
         // 后台云端存档合并或设置账户认领完成时，在主线程帧间安全重载内存偏好（老板键伪装期间延后，避免覆盖伪装主题）
         if (!boss.IsActive() &&
@@ -1980,7 +2162,7 @@ void RunCloudSelfTest(const std::string& mock_url = "") {
         CleanupSqliteTestFiles(db_b);
         CleanupSqliteTestFiles(db_a2);
 
-        // Player A: Standard Dino=2000 (top1), Custom Dino (small/high/137)=9999, Profile ts=1800000500
+        // Player A: Standard Dino=2000 (top1), Custom Dino (small/high/137)=9999, Custom Snake (small/medium/100)=4444, Profile ts=1800000500
         db.Close();
         db.Open(db_a);
         cloud.SetEndpoint(mock_url);
@@ -1996,8 +2178,9 @@ void RunCloudSelfTest(const std::string& mock_url = "") {
         }
         db.SaveRunRecord("dino", RunParamKey{"medium", "medium", 100}, 2000, 10, false);
         db.SaveRunRecord("dino", RunParamKey{"small", "high", 137}, 9999, 5, false);
+        db.SaveRunRecord("snake", RunParamKey{"small", "medium", 100}, 4444, 2, false);
         SyncSummary sa = cloud.SyncAllBlocking(false);
-        if (sa.failed != 0 || sa.succeeded < 2) {
+        if (sa.failed != 0 || sa.succeeded < 3) {
             std::cerr << "[FAIL] Alpha score sync failed! ok=" << sa.succeeded << ", fail=" << sa.failed << std::endl;
             std::exit(1);
         }
@@ -2045,21 +2228,27 @@ void RunCloudSelfTest(const std::string& mock_url = "") {
         std::cout << "  [PASS] Plan-A Overall normalization exact math verified (Alpha=250, Beta=375, top1_dino="
                   << ov_weekly.top1_dino << ", top1_mario=" << ov_weekly.top1_mario << ")" << std::endl;
 
-        // Verify parameter isolation: standard Dino top is 2000 (NOT 9999), custom (small/high/137) top is 9999
-        GameBoardSnapshot dino_std, dino_custom;
+        // Verify parameter isolation: standard Dino top is 2000 (NOT 9999), custom (small/high/137) top is 9999,
+        // custom Snake small map (4444) stays strictly isolated from standard Snake medium map (and legacy map=default query works)
+        GameBoardSnapshot dino_std, dino_custom, snake_small, snake_legacy_default;
         if (!cloud.FetchGameLeaderboardBlocking("dino", LeaderboardScope::Weekly, StandardParamKeyForGame("dino"), 10, dino_std) ||
-            !cloud.FetchGameLeaderboardBlocking("dino", LeaderboardScope::AllTime, RunParamKey{"small", "high", 137}, 10, dino_custom)) {
+            !cloud.FetchGameLeaderboardBlocking("dino", LeaderboardScope::AllTime, RunParamKey{"small", "high", 137}, 10, dino_custom) ||
+            !cloud.FetchGameLeaderboardBlocking("snake", LeaderboardScope::AllTime, RunParamKey{"small", "medium", 100}, 10, snake_small) ||
+            !cloud.FetchGameLeaderboardBlocking("snake", LeaderboardScope::AllTime, RunParamKey{"default", "medium", 100}, 10, snake_legacy_default)) {
             std::cerr << "[FAIL] GET /api/leaderboard/game failed!" << std::endl;
             std::exit(1);
         }
         if (dino_std.entries.empty() || dino_std.entries[0].high_score != 2000 ||
-            dino_custom.entries.empty() || dino_custom.entries[0].high_score != 9999 || dino_custom.is_standard) {
+            dino_custom.entries.empty() || dino_custom.entries[0].high_score != 9999 || dino_custom.is_standard ||
+            snake_small.entries.empty() || snake_small.entries[0].high_score != 4444 || snake_small.is_standard ||
+            !snake_legacy_default.is_standard) {
             std::cerr << "[FAIL] Parameter bucket isolation failed! std_top="
                       << (dino_std.entries.empty() ? -1 : dino_std.entries[0].high_score)
-                      << ", custom_top=" << (dino_custom.entries.empty() ? -1 : dino_custom.entries[0].high_score) << std::endl;
+                      << ", custom_top=" << (dino_custom.entries.empty() ? -1 : dino_custom.entries[0].high_score)
+                      << ", snake_small=" << (snake_small.entries.empty() ? -1 : snake_small.entries[0].high_score) << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Per-game Weekly/AllTime & param bucket isolation verified (std=2000, custom 1.37x=9999)" << std::endl;
+        std::cout << "  [PASS] Per-game Weekly/AllTime & param bucket isolation verified (dino std=2000, custom 1.37x=9999, snake small=4444)" << std::endl;
 
         // 3.7 跨设备 Sync Code 认领合并 + 404 不覆盖原码 + 服务端 LWW 防旧覆盖
         db.Close();
@@ -2196,7 +2385,7 @@ int RunSyncCommand() {
     WeekInfo week = GetCurrentUtc8WeekInfo();
 
     std::cout << "\n===============================================================\n";
-    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C  v1.4.0\n";
+    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C  v1.4.1\n";
     std::cout << "===============================================================\n";
     std::cout << "  Player    : " << db.GetNickname() << " (#" << db.GetPublicId() << ")\n";
     std::cout << "  Sync Code : " << MaskSyncCode(db.GetSyncCode(), true) << "\n";
@@ -2237,7 +2426,7 @@ int RunSyncCommand() {
         for (const auto& item : summary.items) {
             std::string ptag = (item.game_id == "mario")
                 ? "std"
-                : ((item.game_id == "dino" ? (item.params.map_size.substr(0, 1) + "/") : "") +
+                : ((GameHasMapSize(item.game_id) ? (item.params.map_size.substr(0, 1) + "/") : "") +
                    item.params.speed_tier + "/" + item.params.FormatAccelLabel());
             std::cout << "  " << std::left << std::setw(8) << item.game_id
                       << std::setw(18) << ptag
@@ -2292,13 +2481,13 @@ int RunRankCommand(int argc, char* argv[]) {
                 return 1;
             }
         } else if (al == "--map" && i + 1 < argc) {
-            DinoMapSize ms = DinoMapSize::Medium;
-            if (!GameplayConfig::TryParseDinoMapSize(argv[++i], ms)) {
+            ArenaMapSize ms = ArenaMapSize::Medium;
+            if (!GameplayConfig::TryParseArenaMapSize(argv[++i], ms)) {
                 std::cerr << "[ERROR] Invalid --map value (use: small | medium | large)\n";
                 db.Close();
                 return 1;
             }
-            map_arg = GameplayConfig::DinoMapSizeToString(ms);
+            map_arg = GameplayConfig::ArenaMapSizeToString(ms);
             has_map = true;
         } else if (al == "--speed" && i + 1 < argc) {
             SpeedTier st = SpeedTier::Medium;
@@ -2428,7 +2617,7 @@ int RunRankCommand(int argc, char* argv[]) {
             break;
         }
         RunParamKey key = StandardParamKeyForGame(g);
-        if (has_map && g == "dino") key.map_size = map_arg;
+        if (has_map && GameHasMapSize(g)) key.map_size = map_arg;
         if (has_speed && g != "mario") key.speed_tier = speed_arg;
         if (has_accel && g != "mario") key.accel_bps = accel_bps_arg;
         key = NormalizeParamKey(g, key);
@@ -2523,7 +2712,8 @@ int RunStatsCommand(int argc, char* argv[]) {
             continue;
         }
 
-        std::vector<std::string> maps = (gid == "dino")
+        bool has_maps = GameHasMapSize(gid);
+        std::vector<std::string> maps = has_maps
             ? std::vector<std::string>{"small", "medium", "large"}
             : std::vector<std::string>{"default"};
 
@@ -2538,7 +2728,7 @@ int RunStatsCommand(int argc, char* argv[]) {
                     overflow.push_back(r);
                 }
             }
-            if (gid == "dino" && map_sz != "medium" && grid.empty() && overflow.empty()) {
+            if (has_maps && map_sz != "medium" && grid.empty() && overflow.empty()) {
                 continue; // Keep CLI concise: always print standard medium map; print small/large when played
             }
             std::cout << "\n  [ " << gid << " | map=" << map_sz << " ] (* = Standard Ranked)\n";
@@ -2549,7 +2739,7 @@ int RunStatsCommand(int argc, char* argv[]) {
             }
             std::cout << "\n";
 
-            bool is_std_map = (gid != "dino" || map_sz == "medium");
+            bool is_std_map = (!has_maps || map_sz == "medium");
             for (int s = 0; s < 4; ++s) {
                 std::cout << "    " << speed_labels[s] << "  ";
                 for (int bps : kPresetAccelBps) {
@@ -2922,24 +3112,54 @@ int RunConfigCommand(int argc, char* argv[]) {
         std::cout << "[OK] " << gid << " accel alpha saved: " << GameplayConfig::FormatAccelAlpha(alpha) << "\n";
         std::cout << "     Effect: " << GameplayConfig::DescribeAccelAlphaEffect(gid, alpha) << "\n";
     } else if (action == "set-map" && argc >= 4) {
-        DinoMapSize sz = DinoMapSize::Medium;
-        if (!GameplayConfig::TryParseDinoMapSize(argv[3], sz)) {
-            std::cerr << "[ERROR] Invalid Dino map size: " << argv[3]
+        std::string gid = "dino";
+        std::string raw_sz;
+        if (argc >= 5) {
+            gid = toLowerAscii(argv[3]);
+            if (gid != "dino" && gid != "snake") {
+                std::cerr << "[ERROR] Map size supports: dino, snake (use: retro config set-map <dino|snake> <small|medium|large>)\n";
+                db.Close();
+                return 1;
+            }
+            raw_sz = argv[4];
+        } else {
+            std::string arg3_l = toLowerAscii(argv[3]);
+            if (arg3_l == "dino" || arg3_l == "snake") {
+                std::cerr << "[ERROR] Missing map size for " << arg3_l
+                          << " (use: retro config set-map " << arg3_l << " <small|medium|large>)\n";
+                db.Close();
+                return 1;
+            }
+            raw_sz = argv[3];
+        }
+        ArenaMapSize sz = ArenaMapSize::Medium;
+        if (!GameplayConfig::TryParseArenaMapSize(raw_sz, sz)) {
+            std::cerr << "[ERROR] Invalid " << gid << " map size: " << raw_sz
                       << " (use: small | medium | large)\n";
             db.Close();
             return 1;
         }
         GameplayConfig::Instance().LoadFromDatabase();
-        GameplayConfig::Instance().SetDinoMapSize(sz, true);
-        db.MarkProfileDirty();
-        DinoMapDims dims = GameplayConfig::GetDinoMapDims(sz);
-        std::cout << "[OK] Dino fixed map size saved: " << GameplayConfig::DinoMapSizeToString(sz)
-                  << " (" << dims.width << "x" << dims.height << ")\n";
-        std::cout << "     Effect: " << GameplayConfig::DescribeDinoMapSizeEffect(sz) << "\n";
+        if (gid == "snake") {
+            GameplayConfig::Instance().SetSnakeMapSize(sz, true);
+            db.MarkProfileDirty();
+            SnakeMapDims dims = GameplayConfig::GetSnakeMapDims(sz);
+            std::cout << "[OK] Snake fixed map size saved: " << GameplayConfig::SnakeMapSizeToString(sz)
+                      << " (" << dims.grid_w << "x" << dims.grid_h << " grid, "
+                      << dims.arena_w << "x" << dims.arena_h << " locked canvas)\n";
+            std::cout << "     Effect: " << GameplayConfig::DescribeSnakeMapSizeEffect(sz) << "\n";
+        } else {
+            GameplayConfig::Instance().SetDinoMapSize(sz, true);
+            db.MarkProfileDirty();
+            DinoMapDims dims = GameplayConfig::GetDinoMapDims(sz);
+            std::cout << "[OK] Dino fixed map size saved: " << GameplayConfig::DinoMapSizeToString(sz)
+                      << " (" << dims.width << "x" << dims.height << ")\n";
+            std::cout << "     Effect: " << GameplayConfig::DescribeDinoMapSizeEffect(sz) << "\n";
+        }
     } else if (action == "reset-tuning") {
         GameplayConfig::Instance().ResetToDefaults(true);
         db.MarkProfileDirty();
-        std::cout << "[OK] All game speed tiers, accel alpha (1.0x) & Dino map size (medium) reset to defaults.\n";
+        std::cout << "[OK] All game speed tiers, accel alpha (1.0x) & Dino/Snake map sizes (medium) reset to defaults.\n";
     } else if (action == "show") {
         std::string ep = cloud.GetEndpoint();
         std::string key = cloud.GetApiKey();
@@ -2953,11 +3173,12 @@ int RunConfigCommand(int argc, char* argv[]) {
         GameSpeedConfig ss = gc.GetSpeedConfig("snake");
         GameSpeedConfig ts = gc.GetSpeedConfig("tetris");
         DinoMapDims ddims = GameplayConfig::GetDinoMapDims(gc.GetDinoMapSize());
+        SnakeMapDims sdims = GameplayConfig::GetSnakeMapDims(gc.GetSnakeMapSize());
         DinoSpeedParams dp = GameplayConfig::GetDinoSpeedParams(ds.tier);
         SnakeSpeedParams sp = GameplayConfig::GetSnakeSpeedParams(ss.tier);
         TetrisSpeedParams tp = GameplayConfig::GetTetrisSpeedParams(ts.tier);
         std::cout << "\n=======================================================\n";
-        std::cout << "   R E T R O   A R C A D E   //   C O N F I G  v1.4.0\n";
+        std::cout << "   R E T R O   A R C A D E   //   C O N F I G  v1.4.1\n";
         std::cout << "=======================================================\n";
         std::cout << "  DB Path        : " << db.GetDbPath() << "\n";
         std::cout << "  Device ID      : " << db.GetDeviceId() << "\n";
@@ -2990,7 +3211,10 @@ int RunConfigCommand(int argc, char* argv[]) {
         std::cout << "  Snake          : speed=" << GameplayConfig::SpeedTierToString(ss.tier)
                   << " (" << static_cast<int>(std::round(sp.base_interval * 1000.0f)) << "->"
                   << static_cast<int>(std::round(sp.min_interval * 1000.0f)) << " ms)"
-                  << ", alpha=" << GameplayConfig::FormatAccelAlpha(ss.accel_alpha) << "\n";
+                  << ", alpha=" << GameplayConfig::FormatAccelAlpha(ss.accel_alpha)
+                  << ", map=" << GameplayConfig::SnakeMapSizeToString(gc.GetSnakeMapSize())
+                  << " (" << sdims.grid_w << "x" << sdims.grid_h << " grid / "
+                  << sdims.arena_w << "x" << sdims.arena_h << ")\n";
         std::cout << "  Tetris         : speed=" << GameplayConfig::SpeedTierToString(ts.tier)
                   << " (" << static_cast<int>(std::round(tp.base_interval * 1000.0f)) << "->"
                   << static_cast<int>(std::round(tp.min_interval * 1000.0f)) << " ms)"
@@ -3014,7 +3238,7 @@ int RunConfigCommand(int argc, char* argv[]) {
            << "  retro config show\n"
            << "  retro config set-speed <dino|snake|tetris> <low|medium|high|extra_high>\n"
            << "  retro config set-accel <dino|snake|tetris> <0.0..3.0>\n"
-           << "  retro config set-map <small|medium|large>\n"
+           << "  retro config set-map [dino|snake] <small|medium|large>\n"
            << "  retro config reset-tuning\n"
            << "  retro config set-url <https://your-worker.workers.dev>\n"
            << "  retro config clear-url\n"
@@ -3135,17 +3359,22 @@ int RunDirectGameCli(const std::string& game_id,
             gameplay_ov.has_accel_alpha = true;
             gameplay_ov.accel_alpha = alpha;
         } else if (opt == "--map" && i + 1 < argc) {
-            if (game_id != "dino") {
-                std::cerr << "[Retro Arcade] --map is only supported for dino (small | medium | large).\n";
+            if (!GameHasMapSize(game_id)) {
+                std::cerr << "[Retro Arcade] --map is supported for dino and snake (small | medium | large).\n";
                 return 1;
             }
-            DinoMapSize sz = DinoMapSize::Medium;
-            if (!GameplayConfig::TryParseDinoMapSize(argv[++i], sz)) {
+            ArenaMapSize sz = ArenaMapSize::Medium;
+            if (!GameplayConfig::TryParseArenaMapSize(argv[++i], sz)) {
                 std::cerr << "[Retro Arcade] Invalid --map value (use: small | medium | large).\n";
                 return 1;
             }
-            gameplay_ov.has_dino_map_size = true;
-            gameplay_ov.dino_map_size = sz;
+            if (game_id == "dino") {
+                gameplay_ov.has_dino_map_size = true;
+                gameplay_ov.dino_map_size = sz;
+            } else {
+                gameplay_ov.has_snake_map_size = true;
+                gameplay_ov.snake_map_size = sz;
+            }
         } else {
             std::cerr << "[Retro Arcade] Unknown or incomplete option: " << opt << "\n";
             return 1;
@@ -3190,7 +3419,7 @@ int RunDirectGameCli(const std::string& game_id,
     }
 
     if (cfg.IsDaily() && gameplay_ov.HasAny()) {
-        std::cout << "[Retro Arcade] Note: Daily Challenge locks standard speed (medium), accel (1.0x) and Dino map (medium).\n";
+        std::cout << "[Retro Arcade] Note: Daily Challenge locks standard speed (medium), accel (1.0x) and fixed map (medium).\n";
     }
 
     RunGameHost(std::move(game), custom_w, custom_h, &cfg, ext_ptr,
@@ -3536,13 +3765,13 @@ void RunDailyDeterminismAndGhostGamesSelfTest() {
         std::exit(1);
     }
 
-    // 验证 Mario 阵亡瞬间立即封存幽灵（无需等 2 秒坠落，且坐标未坠出屏幕）
+    // 验证 Mario 阵亡瞬间立即封存幽灵（无需等 2 秒坠落，且坐标未坠出地面以下）
     mario.Reset();
     mario.Update(0.05f);
-    mario.ForceAddGoomba(mario.GetMarioX() + 1.0f, mario.GetMarioY() + 1.0f, -18.0f);
+    mario.ForceAddGoomba(mario.GetMarioX() + 1.0f, mario.GetMarioY() + 1.0f, -mario_physics::kGoombaSpeed);
     mario.Update(0.016f);
     if (mario.GetMarioState() != MarioState::Dead || !mario.HasExportableGhost() ||
-        mario.GetLastRecordedGhost()->samples.back().y > 85.0f) {
+        mario.GetLastRecordedGhost()->samples.back().y > mario.GetLevelMap().GetGroundTopY()) {
         std::cerr << "[FAIL] Mario death did not immediately finalize accurate ghost!" << std::endl;
         std::exit(1);
     }
@@ -3802,9 +4031,9 @@ void RunV120TuningAndFixesSelfTest() {
             std::exit(1);
         }
 
-        // 4. 每日同种挑战强制锁定标准参数 (Medium / α=1.0x / Dino Medium 120x54)
+        // 4. 每日同种挑战强制锁定标准参数 (Medium / α=1.0x / Dino Medium 120x54 / Snake Medium 36x18)
         ChallengeConfig daily_cfg{RunMode::Daily, "2026-12-20", 12345u, true, false};
-        GameplayOverride cli_ov{true, SpeedTier::ExtraHigh, true, 2.5f, true, DinoMapSize::Large};
+        GameplayOverride cli_ov{true, SpeedTier::ExtraHigh, true, 2.5f, true, DinoMapSize::Large, true, SnakeMapSize::Large};
 
         DinoGame d_daily;
         d_daily.ConfigureChallenge(daily_cfg);
@@ -3824,8 +4053,11 @@ void RunV120TuningAndFixesSelfTest() {
         s_daily.Init(120, 80);
         if (s_daily.GetActiveSpeedTier() != SpeedTier::Medium ||
             std::abs(s_daily.GetActiveAccelAlpha() - 1.0f) > 0.001f ||
+            s_daily.GetActiveMapSize() != SnakeMapSize::Medium ||
+            s_daily.GetGridW() != 36 || s_daily.GetGridH() != 18 ||
+            s_daily.GetArenaWidth() != 80 || s_daily.GetArenaHeight() != 50 ||
             std::abs(s_daily.GetStepInterval() - 0.095f) > 0.001f) {
-            std::cerr << "[FAIL] Snake Daily mode failed to lock standard Medium/1.0x!" << std::endl;
+            std::cerr << "[FAIL] Snake Daily mode failed to lock standard Medium/1.0x/Medium!" << std::endl;
             std::exit(1);
         }
 
@@ -3982,7 +4214,7 @@ void RunV120TuningAndFixesSelfTest() {
         MarioGame mario_resize;
         mario_resize.Init(60, 80);
         mario_resize.ForceClearEntities();
-        mario_resize.ForceSetPosition(810.0f, 65.0f);
+        mario_resize.ForceSetPosition(1040.0f, mario_resize.GetLevelMap().GetPlayerStartY());
         for (int i = 0; i < 15; ++i) mario_resize.Update(0.016f);
         mario_resize.OnResize(340, 80);
         mario_resize.Update(0.016f);
@@ -4044,17 +4276,25 @@ void RunCloudTypesAndWeekSelfTest() {
     RunParamKey std_snake = StandardParamKeyForGame("snake");
     if (!IsStandardRankedConfig("dino", std_dino) ||
         !IsStandardRankedConfig("snake", std_snake) ||
+        std_snake.map_size != "medium" ||
         IsStandardRankedConfig("dino", RunParamKey{"small", "medium", 100}) ||
+        IsStandardRankedConfig("snake", RunParamKey{"large", "medium", 100}) ||
         IsStandardRankedConfig("tetris", RunParamKey{"default", "high", 100})) {
         std::cerr << "[FAIL] IsStandardRankedConfig predicate failed!" << std::endl;
         std::exit(1);
     }
     RunParamKey norm_mario = NormalizeParamKey("mario", RunParamKey{"large", "extra_high", 250});
     RunParamKey norm_snake = NormalizeParamKey("snake", RunParamKey{"small", "xhigh", 999});
+    RunParamKey norm_snake_legacy = NormalizeParamKey("snake", RunParamKey{"default", "medium", 100});
+    RunParamKey norm_tetris = NormalizeParamKey("tetris", RunParamKey{"small", "high", 150});
     if (!(norm_mario == RunParamKey{"default", "medium", 100}) ||
-        norm_snake.map_size != "default" || norm_snake.speed_tier != "extra_high" || norm_snake.accel_bps != 300) {
+        norm_snake.map_size != "small" || norm_snake.speed_tier != "extra_high" || norm_snake.accel_bps != 300 ||
+        norm_snake_legacy.map_size != "medium" ||
+        norm_tetris.map_size != "default") {
         std::cerr << "[FAIL] NormalizeParamKey failed! mario=" << norm_mario.ToCanonicalKey()
-                  << ", snake=" << norm_snake.ToCanonicalKey() << std::endl;
+                  << ", snake=" << norm_snake.ToCanonicalKey()
+                  << ", snake_legacy=" << norm_snake_legacy.ToCanonicalKey()
+                  << ", tetris=" << norm_tetris.ToCanonicalKey() << std::endl;
         std::exit(1);
     }
 
@@ -4974,10 +5214,361 @@ void RunTerminalFontAdapterSelfTest() {
     std::cout << "[PASS] SettingsOverlay grouped rows, local-only border toggle & FontCheckOverlay multi-viewport verified" << std::endl;
 }
 
+// v1.4.1 自测套件: 贪吃蛇三挡固定地图 (S/M/L)、终端 >= 地图锁死画布、窄屏夹紧、旧库 default->medium 迁移与设置/榜单联动
+void RunV141SnakeFixedArenaSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.4.1] Running Snake Fixed S/M/L Arena, Canvas Lock & Migration Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    const std::string db_file = "test_v141_snake_map.db";
+    CleanupSqliteTestFiles(db_file);
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open(db_file)) {
+        std::cerr << "[FAIL] Failed to open " << db_file << std::endl;
+        std::exit(1);
+    }
+    CloudSyncWorker::Instance().SetEndpoint("offline");
+
+    GameplayConfig& gc = GameplayConfig::Instance();
+    gc.ResetToDefaults(true);
+
+    // 1. 三挡地图尺寸、居中锁定与放缩不变性（终端 >= 地图尺寸时锁死画布与网格）
+    {
+        struct Case {
+            SnakeMapSize sz;
+            int exp_gw, exp_gh, exp_aw, exp_ah;
+        };
+        const Case cases[3] = {
+            {SnakeMapSize::Small,  28, 14,  64, 42},
+            {SnakeMapSize::Medium, 36, 18,  80, 50},
+            {SnakeMapSize::Large,  48, 24, 104, 62},
+        };
+        for (const auto& c : cases) {
+            gc.SetSnakeMapSize(c.sz, true);
+            SnakeGame snake;
+            snake.Init(140, 80);
+            if (snake.GetActiveMapSize() != c.sz ||
+                snake.GetGridW() != c.exp_gw || snake.GetGridH() != c.exp_gh ||
+                snake.GetArenaWidth() != c.exp_aw || snake.GetArenaHeight() != c.exp_ah ||
+                snake.IsArenaClamped()) {
+                std::cerr << "[FAIL] Snake map dims mismatch for " << GameplayConfig::SnakeMapSizeToString(c.sz)
+                          << "! grid=" << snake.GetGridW() << "x" << snake.GetGridH()
+                          << ", arena=" << snake.GetArenaWidth() << "x" << snake.GetArenaHeight() << std::endl;
+                std::exit(1);
+            }
+            GridPoint head_before = snake.GetHeadPos();
+            GridPoint food_before = snake.GetFoodPos();
+
+            // 拖拽放大终端至 180x96：网格与逻辑画布严格锁死，仅重新居中，蛇与食物坐标纹丝不动
+            snake.OnResize(180, 96);
+            int exp_ox = (180 - c.exp_aw) / 2;
+            int exp_oy = ((96 - c.exp_ah) / 2) & ~1;
+            if (snake.GetGridW() != c.exp_gw || snake.GetGridH() != c.exp_gh ||
+                snake.GetArenaWidth() != c.exp_aw || snake.GetArenaHeight() != c.exp_ah ||
+                snake.GetArenaOffsetX() != exp_ox || snake.GetArenaOffsetY() != exp_oy ||
+                snake.IsArenaClamped() ||
+                snake.GetHeadPos() != head_before || snake.GetFoodPos() != food_before) {
+                std::cerr << "[FAIL] Snake canvas/grid was not locked on terminal enlarge! grid="
+                          << snake.GetGridW() << "x" << snake.GetGridH()
+                          << ", ox=" << snake.GetArenaOffsetX() << ", oy=" << snake.GetArenaOffsetY() << std::endl;
+                std::exit(1);
+            }
+
+            // 缩小终端但仍等于地图尺寸：依然锁死不夹紧
+            snake.OnResize(c.exp_aw, c.exp_ah);
+            if (snake.IsArenaClamped() ||
+                snake.GetGridW() != c.exp_gw || snake.GetGridH() != c.exp_gh ||
+                snake.GetArenaOffsetX() != 0 || snake.GetArenaOffsetY() != 0) {
+                std::cerr << "[FAIL] Snake exact-fit terminal should not clamp!" << std::endl;
+                std::exit(1);
+            }
+
+            // 7 套主题全量渲染无越界（含 Soft Paper 浅色主题）
+            TerminalCanvas rc(140, 80);
+            snake.OnResize(140, 80);
+            for (int ti = 0; ti < kPaletteThemeCount; ++ti) {
+                rc.SetPalette(static_cast<PaletteTheme>(ti));
+                snake.Render(rc);
+            }
+        }
+    }
+    std::cout << "[PASS] Snake S/M/L fixed grids (28x14 / 36x18 / 48x24), canvas lock & 7-theme render verified" << std::endl;
+
+    // 2. 窄终端安全夹紧、极矮画布 (24x20) 边界守卫与局内大->小热切夹紧
+    {
+        gc.SetSnakeMapSize(SnakeMapSize::Large, true);
+        SnakeGame snake;
+        snake.Init(120, 80);
+        snake.OnResize(80, 44);
+        if (!snake.IsArenaClamped() || snake.GetArenaWidth() != 80 || snake.GetArenaHeight() != 44 ||
+            snake.GetGridW() > 36 || snake.GetGridH() > 15) {
+            std::cerr << "[FAIL] Snake Large arena did not safely clamp on 80x44! arena="
+                      << snake.GetArenaWidth() << "x" << snake.GetArenaHeight()
+                      << ", grid=" << snake.GetGridW() << "x" << snake.GetGridH() << std::endl;
+            std::exit(1);
+        }
+        TerminalCanvas c_narrow(80, 44);
+        snake.Render(c_narrow);
+
+        // 极小视口 (24x20) 必须严守 arena <= canvas 且出生蛇身无负坐标
+        SnakeGame tiny;
+        tiny.Init(24, 20);
+        if (!tiny.IsArenaClamped() || tiny.GetArenaWidth() > 24 || tiny.GetArenaHeight() > 20 ||
+            tiny.GetHeadPos().x < 0 || tiny.GetHeadPos().x >= tiny.GetGridW() ||
+            tiny.GetHeadPos().y < 0 || tiny.GetHeadPos().y >= tiny.GetGridH()) {
+            std::cerr << "[FAIL] Snake tiny viewport (24x20) violated bounds!" << std::endl;
+            std::exit(1);
+        }
+        TerminalCanvas c_tiny(24, 20);
+        tiny.Render(c_tiny);
+
+        // CLI --map Large 启动后，将蛇走出 Small (28x14) 边界并拐弯，再局内 [O] 切至 Small 触发 RefreshGameplayConfig：
+        // 必须安全平移保持所有蛇身互不重叠、不越界，且下一步不会发生冤死自撞
+        GameplayOverride ov{true, SpeedTier::High, true, 1.5f, false, DinoMapSize::Medium, true, SnakeMapSize::Large};
+        SnakeGame live_switch;
+        live_switch.SetGameplayOverride(ov);
+        live_switch.Init(140, 80);
+        if (live_switch.GetActiveMapSize() != SnakeMapSize::Large || live_switch.GetGridW() != 48) {
+            std::cerr << "[FAIL] Snake CLI GameplayOverride --map Large did not apply!" << std::endl;
+            std::exit(1);
+        }
+        // 先向右推进至 x >= 34 (远超 Small 28 宽边界)，再向下弯折并吃果增长，模拟真实越界蛇形
+        live_switch.ForceSetFoodPos({0, 0}); // 避开路径
+        for (int s = 0; s < 18; ++s) live_switch.ForceStep();
+        live_switch.SimulateDirection(SnakeDir::Down);
+        live_switch.ForceStep();
+        live_switch.ForceStep();
+        live_switch.SimulateDirection(SnakeDir::Left);
+        live_switch.ForceStep();
+        if (live_switch.IsGameOver() || live_switch.GetHeadPos().x < 30) {
+            std::cerr << "[FAIL] Snake failed to advance into Large outer zone before live shrink!" << std::endl;
+            std::exit(1);
+        }
+        gc.SetSnakeMapSize(SnakeMapSize::Small, true);
+        live_switch.RefreshGameplayConfig();
+        const auto& segs = live_switch.GetSnakeSegments();
+        if (live_switch.GetActiveMapSize() != SnakeMapSize::Small || live_switch.GetGridW() != 28 ||
+            live_switch.GetGridH() != 14 || segs.size() != 4 ||
+            live_switch.GetFoodPos().x < 0 || live_switch.GetFoodPos().x >= 28 ||
+            live_switch.GetFoodPos().y < 0 || live_switch.GetFoodPos().y >= 14) {
+            std::cerr << "[FAIL] Snake RefreshGameplayConfig did not switch Large->Small safely!" << std::endl;
+            std::exit(1);
+        }
+        for (size_t i = 0; i < segs.size(); ++i) {
+            if (segs[i].x < 0 || segs[i].x >= 28 || segs[i].y < 0 || segs[i].y >= 14) {
+                std::cerr << "[FAIL] Snake segment out of bounds after Large->Small switch!" << std::endl;
+                std::exit(1);
+            }
+            for (size_t j = i + 1; j < segs.size(); ++j) {
+                if (segs[i] == segs[j]) {
+                    std::cerr << "[FAIL] Snake segments collapsed into duplicate cells on shrink!" << std::endl;
+                    std::exit(1);
+                }
+            }
+        }
+        // 切换后继续推进一步，绝不能因重叠导致误判自撞死亡
+        live_switch.ForceStep();
+        if (live_switch.IsGameOver()) {
+            std::cerr << "[FAIL] Snake suffered unfair self/wall collision right after Large->Small shrink!" << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] Snake narrow clamp, tiny 24x20 bounds & live Large->Small rigid-shift verified" << std::endl;
+
+    // 3. SnakeGame 自定义地图落盘至对应参数桶 + tuning.snake.map_size SQLite/Profile 持久化 + 旧库 default->medium 迁移
+    {
+        gc.ResetToDefaults(true);
+        gc.SetSnakeMapSize(SnakeMapSize::Small, true);
+        gc.ResetToDefaults(false);
+        gc.LoadFromDatabase();
+        if (gc.GetSnakeMapSize() != SnakeMapSize::Small) {
+            std::cerr << "[FAIL] tuning.snake.map_size SQLite reload failed!" << std::endl;
+            std::exit(1);
+        }
+        ProfileSnapshot prof_snap = db.ExportProfileSnapshot();
+        if (prof_snap.profile_json.find("\"tuning.snake.map_size\":\"small\"") == std::string::npos) {
+            std::cerr << "[FAIL] ExportProfileSnapshot missing tuning.snake.map_size! json="
+                      << prof_snap.profile_json << std::endl;
+            std::exit(1);
+        }
+        SnakeMapSize parsed = SnakeMapSize::Medium;
+        if (!GameplayConfig::TryParseSnakeMapSize("s", parsed) || parsed != SnakeMapSize::Small ||
+            !GameplayConfig::TryParseSnakeMapSize("large", parsed) || parsed != SnakeMapSize::Large ||
+            GameplayConfig::TryParseSnakeMapSize("xxl", parsed)) {
+            std::cerr << "[FAIL] TryParseSnakeMapSize strict parser failed!" << std::endl;
+            std::exit(1);
+        }
+
+        // 验证 Snake 吃果后撞墙死亡，自动落盘至 (snake, small, high, 150) 桶
+        GameplayOverride ov{true, SpeedTier::High, true, 1.5f, false, DinoMapSize::Medium, true, SnakeMapSize::Small};
+        SnakeGame s_run;
+        s_run.SetGameplayOverride(ov);
+        s_run.Init(120, 80);
+        GridPoint h = s_run.GetHeadPos();
+        s_run.ForceSetFoodPos({h.x + 1, h.y});
+        s_run.ForceStep(); // score = 100
+        for (int step = 0; step < 40 && !s_run.IsGameOver(); ++step) {
+            s_run.ForceStep();
+        }
+        if (!s_run.IsGameOver() || db.GetParamHighScore("snake", RunParamKey{"small", "high", 150}) < 100) {
+            std::cerr << "[FAIL] SnakeGame did not persist score under active (small, high, 150) bucket!" << std::endl;
+            std::exit(1);
+        }
+
+        // 验证旧版 v1.3.0/v1.4.0 数据库中 snake (map_size='default') 与已有 'medium' 冲突时 MAX 合并迁移全表覆盖
+        db.Close();
+        {
+            sqlite3* raw = nullptr;
+            if (sqlite3_open(db_file.c_str(), &raw) != SQLITE_OK || !raw) {
+                std::cerr << "[FAIL] Raw sqlite open failed for snake migration test!" << std::endl;
+                std::exit(1);
+            }
+            const char* seed_legacy = R"(
+                INSERT OR REPLACE INTO personal_records
+                    (game_id, map_size, speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared)
+                VALUES ('snake', 'medium', 'medium', 100, 1200, 12, 5, 0);
+                INSERT OR REPLACE INTO personal_records
+                    (game_id, map_size, speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared)
+                VALUES ('snake', 'default', 'medium', 100, 2750, 9, 14, 0);
+                INSERT OR REPLACE INTO weekly_records
+                    (week_id, game_id, map_size, speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared)
+                VALUES ('2026-W52', 'snake', 'medium', 'medium', 100, 900, 6, 3, 0);
+                INSERT OR REPLACE INTO weekly_records
+                    (week_id, game_id, map_size, speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared)
+                VALUES ('2026-W52', 'snake', 'default', 'medium', 100, 1850, 4, 6, 0);
+                INSERT OR REPLACE INTO record_sync_queue
+                    (game_id, map_size, speed_tier, accel_bps, week_id, synced, retry_count, last_error)
+                VALUES ('snake', 'medium', 'medium', 100, '2026-W52', 1, 0, '');
+                INSERT OR REPLACE INTO record_sync_queue
+                    (game_id, map_size, speed_tier, accel_bps, week_id, synced, retry_count, last_error)
+                VALUES ('snake', 'default', 'medium', 100, '2026-W52', 0, 0, '');
+            )";
+            sqlite3_exec(raw, seed_legacy, nullptr, nullptr, nullptr);
+            sqlite3_close(raw);
+        }
+        if (!db.Open(db_file)) {
+            std::cerr << "[FAIL] Reopen failed after injecting legacy snake default rows!" << std::endl;
+            std::exit(1);
+        }
+        if (db.GetParamHighScore("snake", StandardParamKeyForGame("snake")) != 2750) {
+            std::cerr << "[FAIL] Legacy snake map_size='default' did not MAX-merge to 'medium'! got="
+                      << db.GetParamHighScore("snake", StandardParamKeyForGame("snake")) << std::endl;
+            std::exit(1);
+        }
+        auto all_snake = db.GetPersonalRecords("snake");
+        bool checked_personal_max = false;
+        for (const auto& r : all_snake) {
+            if (r.params.map_size == "default") {
+                std::cerr << "[FAIL] Stale snake map_size='default' row remained in personal_records!" << std::endl;
+                std::exit(1);
+            }
+            if (r.params == StandardParamKeyForGame("snake") &&
+                r.high_score == 2750 && r.play_count == 12 && r.total_coins == 14) {
+                checked_personal_max = true;
+            }
+        }
+        auto wk_snake = db.GetWeeklyRecords("2026-W52", "snake");
+        bool checked_weekly_max = false;
+        for (const auto& r : wk_snake) {
+            if (r.params.map_size == "default") {
+                std::cerr << "[FAIL] Stale snake map_size='default' row remained in weekly_records!" << std::endl;
+                std::exit(1);
+            }
+            if (r.params == StandardParamKeyForGame("snake") &&
+                r.high_score == 1850 && r.play_count == 6 && r.total_coins == 6) {
+                checked_weekly_max = true;
+            }
+        }
+        auto pending_q = db.GetPendingParamSyncRecords();
+        bool checked_queue_migrated = false;
+        for (const auto& q : pending_q) {
+            if (q.game_id == "snake" && q.params.map_size == "default") {
+                std::cerr << "[FAIL] Stale snake map_size='default' row remained in record_sync_queue!" << std::endl;
+                std::exit(1);
+            }
+            if (q.game_id == "snake" && q.params == StandardParamKeyForGame("snake")) {
+                checked_queue_migrated = true;
+            }
+        }
+        if (!checked_personal_max || !checked_weekly_max || !checked_queue_migrated) {
+            std::cerr << "[FAIL] Snake default->medium conflict MAX merge incomplete! personal=" << checked_personal_max
+                      << ", weekly=" << checked_weekly_max << ", queue=" << checked_queue_migrated << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] Snake map/profile persistence, custom-bucket SaveRunRecord & full 3-table default->medium MAX migration verified" << std::endl;
+
+    // 4. SettingsOverlay RowSnakeMapSize 与 LeaderboardCenter Snake [M] 地图筛选联动验证
+    {
+        gc.ResetToDefaults(true);
+        TerminalCanvas canvas(100, 56);
+        SettingsOverlay settings;
+        settings.Open();
+        settings.SelectRow(SettingsOverlay::RowSnakeMapSize);
+        settings.HandleInput(KeyCode::Right, canvas); // Medium -> Large
+        if (gc.GetSnakeMapSize() != SnakeMapSize::Large || !settings.ConsumeTuningChanged()) {
+            std::cerr << "[FAIL] SettingsOverlay RowSnakeMapSize right-step failed!" << std::endl;
+            std::exit(1);
+        }
+        I18n::Instance().SetPreference(LangPreference::Zh, false);
+        std::string zh_h = settings.GetCurrentRowHint();
+        I18n::Instance().SetPreference(LangPreference::En, false);
+        std::string en_h = settings.GetCurrentRowHint();
+        if (zh_h.empty() || en_h.empty()) {
+            std::cerr << "[FAIL] SettingsOverlay RowSnakeMapSize bilingual hint missing!" << std::endl;
+            std::exit(1);
+        }
+        settings.Render(canvas);
+        settings.SelectRow(SettingsOverlay::RowResetTuning);
+        settings.HandleInput(KeyCode::Enter, canvas);
+        if (gc.GetSnakeMapSize() != SnakeMapSize::Medium) {
+            std::cerr << "[FAIL] RowResetTuning did not restore SnakeMapSize to Medium!" << std::endl;
+            std::exit(1);
+        }
+        settings.Close();
+
+        LeaderboardCenter lb;
+        lb.Open(LeaderboardTab::Snake);
+        if (!IsStandardRankedConfig("snake", lb.GetGameFilter("snake"))) {
+            std::cerr << "[FAIL] Snake leaderboard tab did not default to standard Medium map!" << std::endl;
+            std::exit(1);
+        }
+        lb.HandleInput(KeyCode::KeyM); // medium -> small
+        if (lb.GetGameFilter("snake").map_size != "small") {
+            std::cerr << "[FAIL] Snake leaderboard tab [M] map filter failed!" << std::endl;
+            std::exit(1);
+        }
+        lb.HandleInput(KeyCode::Key0); // reset to standard
+        if (lb.GetGameFilter("snake").map_size != "medium") {
+            std::cerr << "[FAIL] Snake leaderboard tab [0] reset failed!" << std::endl;
+            std::exit(1);
+        }
+        lb.HandleInput(KeyCode::Key6); // MyData
+        lb.HandleInput(KeyCode::Down); // dino -> snake
+        lb.HandleInput(KeyCode::KeyM); // medium -> small
+        if (lb.GetMyDataSnakeMap() != "small") {
+            std::cerr << "[FAIL] MyData Snake [M] map filter failed! got=" << lb.GetMyDataSnakeMap() << std::endl;
+            std::exit(1);
+        }
+        lb.Render(canvas);
+        lb.Close();
+    }
+    std::cout << "[PASS] SettingsOverlay RowSnakeMapSize & LeaderboardCenter Snake [M] map filter verified" << std::endl;
+
+    gc.ResetToDefaults(true);
+    I18n::Instance().SetPreference(LangPreference::Auto, true);
+    db.Close();
+    CleanupSqliteTestFiles(db_file);
+    std::cout << "----------------------------------------" << std::endl;
+    std::cout << "[SUCCESS] ALL v1.4.1 Snake Fixed Arena Tests Passed!" << std::endl;
+    std::cout << "========================================" << std::endl;
+}
+
 // CLI 帮助手册
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.4.0\n";
+    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.4.1\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Interactive Lobby & Direct Game Dispatch:\n";
     std::cout << "    retro                 Launch Interactive ASCII Art Lobby\n";
@@ -5001,16 +5592,16 @@ void ShowRetroGuide() {
     std::cout << "    retro sync            Bidirectional sync (pull+merge & push records)\n";
     std::cout << "    retro config          Configure cloud URL, nickname, theme, border & tuning\n";
     std::cout << "    retro help            Display this command reference\n\n";
-    std::cout << "  Per-Game Speed Tiers, Accel Alpha & Dino Map Size (v1.2.0):\n";
+    std::cout << "  Per-Game Speed Tiers, Accel Alpha & Fixed Map Size (v1.2.0 / v1.4.1):\n";
     std::cout << "    retro <dino|snake|tetris> --speed <low|medium|high|extra_high>\n";
     std::cout << "                              --accel <0.0..3.0>  (0.0=flat, 1.0=std)\n";
-    std::cout << "    retro dino --map <small|medium|large>  (Fixed centered arena)\n\n";
+    std::cout << "    retro <dino|snake> --map <small|medium|large>  (Locked centered arena)\n\n";
     std::cout << "  Daily Seed Challenge & Ghost Racing (v1.1.0, local-only):\n";
     std::cout << "    retro daily <game> [--seed <word>] [--ghost <file.rghost>]\n";
     std::cout << "    retro <game> --ghost <file.rghost>   Auto-match ghost's seed & race\n";
     std::cout << "    retro ghost info <file.rghost>       Inspect .rghost metadata & CRC32\n\n";
     std::cout << "  Automated Verification:\n";
-    std::cout << "    retro --test-all      Run full offline automated suite (v1.4.0 + All)\n";
+    std::cout << "    retro --test-all      Run full offline automated suite (v1.4.1 + All)\n";
     std::cout << "    retro --test-cloud [url]  Run cloud sync & E2E mock HTTP tests\n";
     std::cout << "    retro --test-games    Run headless automated tests for all 4 games\n";
     std::cout << "    retro --test-lobby    Run ASCII lobby & 7-theme palette tests\n";
@@ -5088,11 +5679,12 @@ int main(int argc, char* argv[]) {
         RunLeaderboardCenterAndSettingsAccountSelfTest();
         RunTypographyAndThemeSelfTest();
         RunTerminalFontAdapterSelfTest();
+        RunV141SnakeFixedArenaSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();
         RunCloudSelfTest("");
-        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.4.0 SELF-TEST SUITE PASSED 100%!\n";
+        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.4.1 SELF-TEST SUITE PASSED 100%!\n";
         return 0;
     } else if (command == "--test-games") {
         RunGamesSelfTest();

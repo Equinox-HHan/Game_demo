@@ -73,6 +73,7 @@ enum class TextId {
     SettingsDinoMapSize,
     SettingsSnakeSpeed,
     SettingsSnakeAccel,
+    SettingsSnakeMapSize,
     SettingsTetrisSpeed,
     SettingsTetrisAccel,
     SettingsResetTuning,

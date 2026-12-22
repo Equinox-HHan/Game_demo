@@ -18,7 +18,7 @@ namespace retro {
 // ---------- Parameter Composite Key (map_size x speed_tier x accel_bps) ----------
 
 struct RunParamKey {
-    std::string map_size = "default";   // Dino: "small" | "medium" | "large"; Snake/Tetris/Mario: "default"
+    std::string map_size = "default";   // Dino & Snake: "small" | "medium" | "large"; Tetris/Mario: "default"
     std::string speed_tier = "medium";  // "low" | "medium" | "high" | "extra_high" (Mario always "medium")
     int accel_bps = 100;                // round(accel_alpha * 100), range 0..300 (Mario always 100)
 
@@ -84,9 +84,13 @@ inline std::string ToLowerAsciiTrimmed(const std::string& raw) {
     return out;
 }
 
-inline RunParamKey StandardParamKeyForGame(const std::string& game_id) {
+inline bool GameHasMapSize(const std::string& game_id) {
     std::string g = ToLowerAsciiTrimmed(game_id);
-    if (g == "dino") {
+    return g == "dino" || g == "snake";
+}
+
+inline RunParamKey StandardParamKeyForGame(const std::string& game_id) {
+    if (GameHasMapSize(game_id)) {
         return RunParamKey{"medium", "medium", 100};
     }
     return RunParamKey{"default", "medium", 100};
@@ -99,7 +103,7 @@ inline RunParamKey NormalizeParamKey(const std::string& game_id, const RunParamK
     }
 
     RunParamKey out;
-    if (g == "dino") {
+    if (GameHasMapSize(g)) {
         std::string m = ToLowerAsciiTrimmed(raw.map_size);
         if (m == "s" || m == "small") out.map_size = "small";
         else if (m == "l" || m == "large" || m == "big") out.map_size = "large";

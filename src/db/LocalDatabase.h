@@ -153,6 +153,7 @@ private:
     std::string ResolveDefaultDbPath();
     bool InitSchema();
     void MigrateLegacyLeaderboardsLocked();
+    void MigrateLegacySnakeMapSizeLocked();
     std::string GenerateDeviceId();
     bool SetNicknameInternalLocked(const std::string& clean_nick);
     bool EnqueueSyncRecordLocked(const std::string& game_id, int high_score, int play_count, int total_coins);

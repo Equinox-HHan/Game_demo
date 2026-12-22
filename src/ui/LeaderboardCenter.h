@@ -40,6 +40,7 @@ public:
     RunParamKey GetGameFilter(const std::string& game_id) const;
     int GetMyDataGameIndex() const { return my_data_game_idx_; }
     std::string GetMyDataDinoMap() const { return my_data_dino_map_; }
+    std::string GetMyDataSnakeMap() const { return my_data_snake_map_; }
     const std::string& GetToastMessage() const { return toast_msg_; }
 
     // 触发当前页签缓存检查或手动强刷
@@ -68,6 +69,7 @@ private:
     // [My Data] 交互游标状态
     int my_data_game_idx_ = 0; // 0=dino, 1=snake, 2=tetris, 3=mario
     std::string my_data_dino_map_ = "medium";
+    std::string my_data_snake_map_ = "medium";
     int my_data_col_offset_ = 0;
     int last_max_col_offset_ = 0;
 

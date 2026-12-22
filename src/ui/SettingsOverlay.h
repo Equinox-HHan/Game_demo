@@ -32,10 +32,11 @@ public:
         RowDinoMapSize = 13,
         RowSnakeSpeed = 14,
         RowSnakeAccel = 15,
-        RowTetrisSpeed = 16,
-        RowTetrisAccel = 17,
-        RowResetTuning = 18,
-        kPrefRowCount = 19
+        RowSnakeMapSize = 16,
+        RowTetrisSpeed = 17,
+        RowTetrisAccel = 18,
+        RowResetTuning = 19,
+        kPrefRowCount = 20
     };
 
     enum class EditTarget : uint8_t {

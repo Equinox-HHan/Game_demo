@@ -347,16 +347,17 @@ std::string SettingsOverlay::GetCurrentRowHint() const {
         case RowFreeGhost:
             return zh ? "自由模式是否显示个人最佳轨迹幽灵（每日同种挑战默认开启，纯本地不上云）"
                       : "Show personal-best trajectory ghost in Free Play (local-only, never synced)";
-        case RowDinoSpeed:   return GameplayConfig::DescribeSpeedTierEffect("dino", gc.GetSpeedConfig("dino").tier);
-        case RowDinoAccel:   return GameplayConfig::DescribeAccelAlphaEffect("dino", gc.GetSpeedConfig("dino").accel_alpha);
-        case RowDinoMapSize: return GameplayConfig::DescribeDinoMapSizeEffect(gc.GetDinoMapSize());
-        case RowSnakeSpeed:  return GameplayConfig::DescribeSpeedTierEffect("snake", gc.GetSpeedConfig("snake").tier);
-        case RowSnakeAccel:  return GameplayConfig::DescribeAccelAlphaEffect("snake", gc.GetSpeedConfig("snake").accel_alpha);
-        case RowTetrisSpeed: return GameplayConfig::DescribeSpeedTierEffect("tetris", gc.GetSpeedConfig("tetris").tier);
-        case RowTetrisAccel: return GameplayConfig::DescribeAccelAlphaEffect("tetris", gc.GetSpeedConfig("tetris").accel_alpha);
+        case RowDinoSpeed:    return GameplayConfig::DescribeSpeedTierEffect("dino", gc.GetSpeedConfig("dino").tier);
+        case RowDinoAccel:    return GameplayConfig::DescribeAccelAlphaEffect("dino", gc.GetSpeedConfig("dino").accel_alpha);
+        case RowDinoMapSize:  return GameplayConfig::DescribeDinoMapSizeEffect(gc.GetDinoMapSize());
+        case RowSnakeSpeed:   return GameplayConfig::DescribeSpeedTierEffect("snake", gc.GetSpeedConfig("snake").tier);
+        case RowSnakeAccel:   return GameplayConfig::DescribeAccelAlphaEffect("snake", gc.GetSpeedConfig("snake").accel_alpha);
+        case RowSnakeMapSize: return GameplayConfig::DescribeSnakeMapSizeEffect(gc.GetSnakeMapSize());
+        case RowTetrisSpeed:  return GameplayConfig::DescribeSpeedTierEffect("tetris", gc.GetSpeedConfig("tetris").tier);
+        case RowTetrisAccel:  return GameplayConfig::DescribeAccelAlphaEffect("tetris", gc.GetSpeedConfig("tetris").accel_alpha);
         case RowResetTuning:
-            return zh ? "将三款游戏的起始速度、增速系数 α 与小恐龙地图尺寸全部还原为默认 (中速 / 1.0x)"
-                      : "Reset speed tiers, accel factor a & Dino arena size to Medium / 1.0x";
+            return zh ? "将三款游戏的起始速度、增速系数 α 与小恐龙/贪吃蛇地图尺寸全部还原为默认 (中速 / 1.0x)"
+                      : "Reset speed tiers, accel factor a & Dino/Snake arena sizes to Medium / 1.0x";
         default:
             return "";
     }
@@ -524,6 +525,16 @@ void SettingsOverlay::ActivateCurrentRow(TerminalCanvas& canvas, int dir) {
         profile_changed_ = true;
         audio.Play(SfxId::MenuSelect);
         SetStatus(GameplayConfig::DescribeDinoMapSizeEffect(next_map), colors::RetroGreen, 4.0f);
+        return;
+    }
+
+    if (selected_row_ == RowSnakeMapSize) {
+        SnakeMapSize next_map = GameplayConfig::StepSnakeMapSize(gc.GetSnakeMapSize(), dir);
+        gc.SetSnakeMapSize(next_map, true);
+        tuning_changed_ = true;
+        profile_changed_ = true;
+        audio.Play(SfxId::MenuSelect);
+        SetStatus(GameplayConfig::DescribeSnakeMapSizeEffect(next_map), colors::RetroGreen, 4.0f);
         return;
     }
 
@@ -892,6 +903,10 @@ void SettingsOverlay::Render(TerminalCanvas& canvas) {
             left_label = Tr(TextId::SettingsSnakeAccel);
             right_val = "< " + GameplayConfig::FormatAccelAlpha(gc.GetSpeedConfig("snake").accel_alpha) + " >";
             val_col = theme.accent_primary;
+        } else if (idx == RowSnakeMapSize) {
+            left_label = Tr(TextId::SettingsSnakeMapSize);
+            right_val = "< " + GameplayConfig::SnakeMapSizeDisplayName(gc.GetSnakeMapSize()) + " >";
+            val_col = theme.accent_success;
         } else if (idx == RowTetrisSpeed) {
             left_label = Tr(TextId::SettingsTetrisSpeed);
             right_val = "< " + GameplayConfig::SpeedTierDisplayName(gc.GetSpeedConfig("tetris").tier) + " >";

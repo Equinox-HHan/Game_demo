@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Terminal Retro Arcade v1.4.0 - Windows One-Line Bootstrap Launcher
+    Terminal Retro Arcade v1.4.1 - Windows One-Line Bootstrap Launcher
 .DESCRIPTION
     Supports both remote one-line installation / auto-upgrade:
       irm https://raw.githubusercontent.com/Equinox-HHan/Game_demo/main/play.ps1 | iex
@@ -21,7 +21,7 @@ param(
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-$TargetVersion = "v1.4.0"
+$TargetVersion = "v1.4.1"
 $InstallDir = Join-Path $env:LOCALAPPDATA "RetroArcade\bin"
 $InstalledExe = Join-Path $InstallDir "retro.exe"
 $VersionFile = Join-Path $InstallDir "retro.version"

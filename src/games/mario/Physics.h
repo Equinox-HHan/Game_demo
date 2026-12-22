@@ -32,31 +32,61 @@ struct RectF {
 };
 
 namespace mario_physics {
-    // 像素马里奥物理与动力学校准常数 (针对 60 FPS 终端画布手感与障碍物越障标定)
-    inline constexpr float kGravity = 250.0f;          // 重力加速度 (px/s^2, 按住跳跃键上升与下落基准重力)
-    inline constexpr float kJumpReleaseGravity = 380.0f; // 松开跳跃键后上升阶段加强重力 (px/s^2, 手感自然且长短跳层次分明)
-    inline constexpr float kRunAccel = 260.0f;         // 跑动水平加速度 (px/s^2, 响应灵敏迅捷)
-    inline constexpr float kMaxWalkSpeed = 54.0f;      // 正常行走最大水平速度 (px/s)
-    inline constexpr float kMaxSprintSpeed = 82.0f;    // 冲刺/疾跑最大水平速度 (px/s)
-    inline constexpr float kFriction = 260.0f;         // 地面滑动阻尼摩擦力 (px/s^2, 紧凑刹车手感)
-    inline constexpr float kAirFriction = 30.0f;       // 空中水平阻尼 (px/s^2, 保持腾空惯性冲量)
-    inline constexpr float kJumpImpulse = 136.0f;      // 起跳垂直初速度 (px/s, 长按顶点跃升达 37.0 像素，超 6 格高)
-    inline constexpr float kJumpCutoffFactor = 0.62f;  // 提前松开跳跃键速度衰减系数 (保留顺滑上冲感，避免暴力砍死)
-    inline constexpr float kMinJumpHoldTime = 0.055f;  // 实时键态判定的最小上升保护期 (~3 帧，防止首帧误截断成超矮跳)
-    inline constexpr float kMaxFallSpeed = 160.0f;     // 最大下落终端速度 (px/s)
-    inline constexpr int kTileSize = 6;                // 单个图块像素宽高 (6x6 像素网格)
-    inline constexpr float kMarioW = 5.0f;             // 马里奥碰撞盒宽度 (5 像素)
-    inline constexpr float kMarioH = 7.0f;             // 马里奥碰撞盒高度 (7 像素)
-    inline constexpr float kCoyoteTime = 0.12f;        // 土狼时间 (离台滞空可跳跃缓冲期，约 7 帧)
-    inline constexpr float kJumpBufferTime = 0.14f;    // 预输入跳跃缓冲期 (着陆前约 8 帧输入记忆)
-    inline constexpr float kLedgeStepAssist = 2.2f;    // 边缘斜向圆滑防卡角吸附深度 (px)
+    // 像素马里奥物理与动力学校准常数 (8x8 图块 + 8x10 马里奥精灵 / 7x10 判定盒 + 高摩擦紧凑手感)
+    inline constexpr int kTileSize = 8;                  // 单个图块像素宽高 (8x8 像素网格，120 列约展示 15 格宽，接近 FC 原版 16 格比例)
+    inline constexpr float kMarioW = 7.0f;               // 马里奥碰撞盒宽度 (7 像素，比 8 像素图块略窄，穿缝顺滑不卡角)
+    inline constexpr float kMarioH = 10.0f;              // 马里奥碰撞盒高度 (10 像素，1.25 格高)
+    inline constexpr int kMarioSpriteW = 8;              // 马里奥视觉建模宽度 (8x10 精细像素)
+    inline constexpr int kMarioSpriteH = 10;             // 马里奥视觉建模高度
+    inline constexpr float kGoombaW = 8.0f;              // 板栗仔碰撞盒宽度 (8 像素)
+    inline constexpr float kGoombaH = 7.0f;              // 板栗仔碰撞盒高度 (7 像素)
+    inline constexpr float kGoombaSpeed = 24.0f;         // 板栗仔巡逻速度 (3.0 格/秒)
 
-    // v1.2.0 弹性有限回头摄像机常数：回退预算 B(d) = clamp(Base + Slope * d_forward, Base, Cap)
-    inline constexpr float kCameraRightAnchorRatio = 0.42f; // 向右推进死区右缘 (42% 视口宽)
-    inline constexpr float kCameraLeftAnchorRatio = 0.26f;  // 向左弹性回拉死区左缘 (26% 视口宽)
-    inline constexpr float kCameraBacktrackBase = 24.0f;    // 基础最小回退距离 (4 格)
-    inline constexpr float kCameraBacktrackSlope = 0.22f;   // 向前每推进 100px 增加 22px 可回退预算
-    inline constexpr float kCameraBacktrackCapRatio = 0.90f; // 回退上限比例 (约 0.9 屏，下限 96px)
+    // 垂直重力与可变跳跃曲线：满跳约 36.4px (~4.55 格 / ~3.64 倍身高)，轻松越过 4 格高管，告别飘浮感
+    inline constexpr float kGravity = 340.0f;            // 按住跳跃键上升与下落基准重力 (px/s^2)
+    inline constexpr float kJumpReleaseGravity = 680.0f; // 提前松开跳跃键上升阶段双倍重力 (px/s^2，长短跳层次分明)
+    inline constexpr float kJumpImpulse = 160.0f;        // 起跳垂直初速度 (px/s)
+    inline constexpr float kJumpCutoffFactor = 0.52f;    // 松开跳跃键上升速度衰减系数
+    inline constexpr float kMinJumpHoldTime = 0.055f;    // 实时键态最小上升保护期 (~3 帧，防止首帧误截断)
+    inline constexpr float kMaxFallSpeed = 220.0f;       // 最大下落终端速度 (px/s，配合分步防穿模)
+    inline constexpr float kStompBounceNormal = 112.0f;  // 踩怪普通反弹速度
+    inline constexpr float kStompBounceHigh = 152.0f;    // 踩怪按住跳跃高反弹速度
+
+    // 水平运动与高摩擦紧凑急停标定
+    inline constexpr float kMaxWalkSpeed = 68.0f;        // 正常行走最大水平速度 (8.5 格/秒)
+    inline constexpr float kMaxSprintSpeed = 100.0f;     // 疾跑最大水平速度 (12.5 格/秒)
+    inline constexpr float kRunAccel = 420.0f;           // 地面水平加速度 (px/s^2)
+    inline constexpr float kAirAccel = 300.0f;           // 空中水平转向加速度 (px/s^2)
+    inline constexpr float kFriction = 720.0f;           // 高地面摩擦系数 (px/s^2：满走停距 ~0.4 格，满冲停距 ~0.87 格)
+    inline constexpr float kTurnDecel = 1200.0f;         // 反向按方向键急刹牵引力 (px/s^2，迅速刹停绝不打滑)
+    inline constexpr float kAirFriction = 110.0f;        // 空中水平阻尼 (px/s^2，保跳坑弧线又不过度漂移)
+    inline constexpr float kTapStartSpeed = 28.0f;       // 地面静止起步静摩擦克服初速 (px/s，保证轻点即刻可见位移)
+    inline constexpr float kMicroTapSpeed = 64.0f;       // 超短帧内轻点微移单帧脉冲突速 (~2.3px = 0.29 格即刹停)
+    inline constexpr float kPosixTapHoldSec = 0.085f;    // POSIX 无实时键态终端单次按键保持窗口 (收紧防滑行)
+
+    // 平台手感辅助与防卡角标定
+    inline constexpr float kCoyoteTime = 0.11f;          // 土狼时间 (~6-7 帧)
+    inline constexpr float kJumpBufferTime = 0.13f;      // 预输入跳跃缓冲 (~7-8 帧)
+    inline constexpr float kLedgeStepAssist = 2.5f;      // 台阶上沿防卡角吸附深度 (px，吸附前严格校验头顶无实心障碍)
+    inline constexpr float kCeilingCornerNudge = 2.2f;   // 顶头单侧擦角滑入容错深度 (px，滑入前严格校验侧向无实心障碍)
+    inline constexpr float kMaxPhysicsSubStep = 0.02f;   // 物理子步长上限 (防低帧率穿墙/穿怪)
+
+    // 顶部 HUD 与横竖双向镜头常数
+    inline constexpr int kHudHeightPx = 5;               // 顶部 2 终端行 + 1px 底边线
+    inline constexpr float kCameraRightAnchorRatio = 0.42f;  // 向右推进死区右缘
+    inline constexpr float kCameraLeftAnchorRatio = 0.26f;   // 向左弹性回拉死区左缘
+    inline constexpr float kCameraBacktrackBase = 32.0f;     // 基础最小回退距离 (4 格)
+    inline constexpr float kCameraBacktrackSlope = 0.22f;    // 向前推进增加回退预算比例
+    inline constexpr float kCameraBacktrackCapRatio = 0.90f; // 回退上限比例 (下限 128px)
+    inline constexpr float kCameraTopAnchorRatio = 0.28f;    // 垂直镜头上推触发线
+    inline constexpr float kCameraBottomAnchorRatio = 0.72f; // 垂直镜头回落触发线
+
+    // 经典分级计分常数 (杜绝刷分)
+    inline constexpr int kScoreBrickCrack = 30;          // 普通砖第 1 击裂纹 (+30)
+    inline constexpr int kScoreBrickBreak = 20;          // 普通砖第 2 击击碎 (+20，单砖封顶 50)
+    inline constexpr int kScoreCoin = 200;               // 问号箱 / 悬浮金币 (+200)
+    inline constexpr int kScoreTimePerSec = 50;          // 通关剩余时间每秒折算 (+50)
+    inline constexpr int kScoreStageClearBonus = 1000;   // 通关城堡大奖 (+1000)
 }
 
 } // namespace retro

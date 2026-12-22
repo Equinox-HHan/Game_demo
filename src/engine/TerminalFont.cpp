@@ -1266,7 +1266,7 @@ int RunFontCheckCli(const std::string& configured_border_style) {
         : pref;
 
     std::cout << "\n===================================================================\n";
-    std::cout << "  TERMINAL RETRO ARCADE v1.4.0 — FONT & TERMINAL DIAGNOSTIC\n";
+    std::cout << "  TERMINAL RETRO ARCADE v1.4.1 — FONT & TERMINAL DIAGNOSTIC\n";
     std::cout << "===================================================================\n";
     std::cout << "  Host Terminal      : " << rep.host_name << "\n";
     std::cout << "  24-bit TrueColor   : " << (rep.supports_truecolor ? "YES" : "LIMITED (fallback recommended)") << "\n";
@@ -1398,7 +1398,7 @@ int RunFontGuideCli(const std::string& target) {
 
     const std::string& font = rep.best_recommended_font;
     std::cout << "\n===================================================================\n";
-    std::cout << "  TERMINAL RETRO ARCADE v1.4.0 — FONT & LINE-HEIGHT GUIDE (" << section << ")\n";
+    std::cout << "  TERMINAL RETRO ARCADE v1.4.1 — FONT & LINE-HEIGHT GUIDE (" << section << ")\n";
     std::cout << "  Detected Local Font Pick: " << font << "\n";
     std::cout << "===================================================================\n\n";
 

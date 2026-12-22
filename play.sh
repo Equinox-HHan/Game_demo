@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Terminal Retro Arcade v1.4.0 - Linux / macOS One-Line Bootstrap Launcher
+# Terminal Retro Arcade v1.4.1 - Linux / macOS One-Line Bootstrap Launcher
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Equinox-HHan/Game_demo/main/play.sh | bash
 #   ./play.sh [dino|snake|tetris|mario|rank|sync|font|help]
 
 set -euo pipefail
 
-TARGET_VERSION="v1.4.0"
+TARGET_VERSION="v1.4.1"
 INSTALL_DIR="${HOME}/.local/bin"
 INSTALLED_BIN="${INSTALL_DIR}/retro"
 VERSION_FILE="${INSTALL_DIR}/.retro.version"

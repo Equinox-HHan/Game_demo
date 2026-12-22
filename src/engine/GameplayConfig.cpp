@@ -65,6 +65,7 @@ void GameplayConfig::ResetToDefaults(bool persist) {
     snake_speed_ = GameSpeedConfig{};
     tetris_speed_ = GameSpeedConfig{};
     dino_map_size_ = DinoMapSize::Medium;
+    snake_map_size_ = SnakeMapSize::Medium;
     if (persist) {
         SaveToDatabase();
     }
@@ -92,9 +93,14 @@ void GameplayConfig::LoadFromDatabase() {
         }
     }
 
-    std::string raw_map = db.GetConfig("tuning.dino.map_size", "");
-    if (!raw_map.empty()) {
-        dino_map_size_ = DinoMapSizeFromString(raw_map);
+    std::string raw_dino_map = db.GetConfig("tuning.dino.map_size", "");
+    if (!raw_dino_map.empty()) {
+        dino_map_size_ = DinoMapSizeFromString(raw_dino_map);
+    }
+
+    std::string raw_snake_map = db.GetConfig("tuning.snake.map_size", "");
+    if (!raw_snake_map.empty()) {
+        snake_map_size_ = SnakeMapSizeFromString(raw_snake_map);
     }
 }
 
@@ -113,6 +119,7 @@ void GameplayConfig::SaveToDatabase() const {
     }
 
     db.SetConfig("tuning.dino.map_size", DinoMapSizeToString(dino_map_size_));
+    db.SetConfig("tuning.snake.map_size", SnakeMapSizeToString(snake_map_size_));
 }
 
 GameSpeedConfig GameplayConfig::GetSpeedConfig(const std::string& game_id) const {
@@ -147,6 +154,13 @@ void GameplayConfig::SetDinoMapSize(DinoMapSize size, bool persist) {
     }
 }
 
+void GameplayConfig::SetSnakeMapSize(SnakeMapSize size, bool persist) {
+    snake_map_size_ = size;
+    if (persist && LocalDatabase::Instance().IsOpen()) {
+        LocalDatabase::Instance().SetConfig("tuning.snake.map_size", SnakeMapSizeToString(size));
+    }
+}
+
 SpeedTier GameplayConfig::StepSpeedTier(SpeedTier current, int dir) {
     int idx = static_cast<int>(current);
     int step = (dir < 0) ? -1 : 1;
@@ -178,6 +192,10 @@ DinoMapSize GameplayConfig::StepDinoMapSize(DinoMapSize current, int dir) {
     int step = (dir < 0) ? -1 : 1;
     idx = (idx + step + 3) % 3;
     return static_cast<DinoMapSize>(idx);
+}
+
+SnakeMapSize GameplayConfig::StepSnakeMapSize(SnakeMapSize current, int dir) {
+    return StepDinoMapSize(current, dir);
 }
 
 DinoSpeedParams GameplayConfig::GetDinoSpeedParams(SpeedTier tier) {
@@ -216,6 +234,16 @@ DinoMapDims GameplayConfig::GetDinoMapDims(DinoMapSize size) {
         case DinoMapSize::Large: return {160, 64};
         case DinoMapSize::Medium:
         default:                 return {120, 54};
+    }
+}
+
+SnakeMapDims GameplayConfig::GetSnakeMapDims(SnakeMapSize size) {
+    // 每格 2x2 像素；锁定居中画布宽 = grid_w * 2 + 8，高 = grid_h * 2 + 14（含 3 行 HUD 与双层边框）
+    switch (size) {
+        case SnakeMapSize::Small: return {28, 14, 64, 42};
+        case SnakeMapSize::Large: return {48, 24, 104, 62};
+        case SnakeMapSize::Medium:
+        default:                  return {36, 18, 80, 50};
     }
 }
 
@@ -276,6 +304,14 @@ std::string GameplayConfig::SpeedTierShortTag(SpeedTier tier) {
     }
 }
 
+std::string GameplayConfig::ArenaMapSizeToString(ArenaMapSize size) {
+    return DinoMapSizeToString(size);
+}
+
+bool GameplayConfig::TryParseArenaMapSize(const std::string& raw, ArenaMapSize& out) {
+    return TryParseDinoMapSize(raw, out);
+}
+
 std::string GameplayConfig::DinoMapSizeToString(DinoMapSize size) {
     switch (size) {
         case DinoMapSize::Small: return "small";
@@ -324,6 +360,31 @@ std::string GameplayConfig::DinoMapSizeShortTag(DinoMapSize size) {
         case DinoMapSize::Medium:
         default:                 return "M";
     }
+}
+
+std::string GameplayConfig::SnakeMapSizeToString(SnakeMapSize size) {
+    return DinoMapSizeToString(size);
+}
+
+bool GameplayConfig::TryParseSnakeMapSize(const std::string& raw, SnakeMapSize& out) {
+    return TryParseDinoMapSize(raw, out);
+}
+
+SnakeMapSize GameplayConfig::SnakeMapSizeFromString(const std::string& raw) {
+    return DinoMapSizeFromString(raw);
+}
+
+std::string GameplayConfig::SnakeMapSizeDisplayName(SnakeMapSize size) {
+    switch (size) {
+        case SnakeMapSize::Small:  return TrPick("Small (28x14)", "小 (28x14)");
+        case SnakeMapSize::Large:  return TrPick("Large (48x24)", "大 (48x24)");
+        case SnakeMapSize::Medium:
+        default:                   return TrPick("Medium (36x18)", "中 (36x18)");
+    }
+}
+
+std::string GameplayConfig::SnakeMapSizeShortTag(SnakeMapSize size) {
+    return DinoMapSizeShortTag(size);
 }
 
 bool GameplayConfig::TryParseAccelAlpha(const std::string& raw, float& out) {
@@ -520,6 +581,46 @@ std::string GameplayConfig::DescribeDinoMapSizeEffect(DinoMapSize size) {
     return buf;
 }
 
+std::string GameplayConfig::DescribeSnakeMapSizeEffect(SnakeMapSize size) {
+    bool zh = I18n::Instance().IsZh();
+    SnakeMapDims d = GetSnakeMapDims(size);
+    char buf[224];
+    if (size == SnakeMapSize::Small) {
+        if (zh) {
+            std::snprintf(buf, sizeof(buf),
+                          "小地图 %dx%d格 (锁定画布 %dx%d): 紧凑快节奏竞技盘；终端>=地图时锁死居中画框",
+                          d.grid_w, d.grid_h, d.arena_w, d.arena_h);
+        } else {
+            std::snprintf(buf, sizeof(buf),
+                          "Small %dx%d grid (%dx%d canvas): Tight fast arena; locks centered when terminal fits",
+                          d.grid_w, d.grid_h, d.arena_w, d.arena_h);
+        }
+        return buf;
+    }
+    if (size == SnakeMapSize::Large) {
+        if (zh) {
+            std::snprintf(buf, sizeof(buf),
+                          "大地图 %dx%d格 (锁定画布 %dx%d): 宽阔耐力盘；终端>=地图时锁死居中画框",
+                          d.grid_w, d.grid_h, d.arena_w, d.arena_h);
+        } else {
+            std::snprintf(buf, sizeof(buf),
+                          "Large %dx%d grid (%dx%d canvas): Spacious marathon arena; locks centered when terminal fits",
+                          d.grid_w, d.grid_h, d.arena_w, d.arena_h);
+        }
+        return buf;
+    }
+    if (zh) {
+        std::snprintf(buf, sizeof(buf),
+                      "中地图 %dx%d格 (锁定画布 %dx%d): 标准竞技盘(与每日同规格)；终端>=地图时锁死居中画框",
+                      d.grid_w, d.grid_h, d.arena_w, d.arena_h);
+    } else {
+        std::snprintf(buf, sizeof(buf),
+                      "Medium %dx%d grid (%dx%d canvas): Standard ranked & Daily arena; locks centered when fits",
+                      d.grid_w, d.grid_h, d.arena_w, d.arena_h);
+    }
+    return buf;
+}
+
 RunParamKey GameplayConfig::GetActiveRunParamKey(const std::string& game_id, const GameplayOverride* ov) const {
     if (game_id == "mario") {
         return RunParamKey{"default", "medium", 100};
@@ -531,6 +632,9 @@ RunParamKey GameplayConfig::GetActiveRunParamKey(const std::string& game_id, con
     if (game_id == "dino") {
         DinoMapSize sz = (ov && ov->has_dino_map_size) ? ov->dino_map_size : dino_map_size_;
         map_size = DinoMapSizeToString(sz);
+    } else if (game_id == "snake") {
+        SnakeMapSize sz = (ov && ov->has_snake_map_size) ? ov->snake_map_size : snake_map_size_;
+        map_size = SnakeMapSizeToString(sz);
     }
     return NormalizeParamKey(game_id, RunParamKey{map_size, SpeedTierToString(tier), AccelAlphaToBps(alpha)});
 }
