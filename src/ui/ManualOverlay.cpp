@@ -159,7 +159,7 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
             (zh ? "  切换疾跑加速   : " : "  Toggle Sprint    : ") + keyTag(ActionId::ActionSecondary) + " / " + keyTag(ActionId::ActionHold),
             colors::RetroGreen, ManualTone::AccentSuccess});
         lines.push_back({
-            (zh ? "  立即重开本关   : " : "  Restart Stage    : ") + keyTag(ActionId::Restart),
+            (zh ? "  暂停 / 重开    : " : "  Pause / Restart  : ") + keyTag(ActionId::Pause) + " / " + keyTag(ActionId::Restart),
             colors::LightGray, ManualTone::Secondary});
     } else {
         lines.push_back({
@@ -221,9 +221,10 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
         lines.push_back({zh ? "  - 一次消 4 行触发 TETRIS 爆奖与额外金币奖励。" : "  - Clear 4 lines at once for TETRIS bonus & extra coins.", colors::LightGray, ManualTone::Secondary});
         lines.push_back({zh ? "  - 在设置 [O] 可独立调四挡起始下落速度与升级增速系数 α。" : "  - Tune Gravity Speed Tier & Accel a in [O] Settings (Daily locked).", colors::CyberCyan, ManualTone::Primary});
     } else if (context_id_ == "mario") {
-        lines.push_back({zh ? "  - 轻点跳跃短跳、按住跳跃高跳；踩怪瞬间按住跳跃触发高反弹！" : "  - Tap for short hop, hold for high jump; hold on stomp for high bounce!", colors::RetroGreen, ManualTone::AccentSuccess});
-        lines.push_back({zh ? "  - 镜头支持弹性有限回退，可适当后退助跑或补吃漏掉的金币。" : "  - Elastic camera lets you backtrack proportionally to your forward progress.", colors::CyberCyan, ManualTone::Primary});
-        lines.push_back({zh ? "  - 开启疾跑 [RUN] 后冲刺助跑可轻松飞越深渊与高管。" : "  - Toggle Sprint [RUN] to leap effortlessly over wide pits.", colors::LightGray, ManualTone::Secondary});
+        lines.push_back({zh ? "  - 轻点方向键微移即稳停，松手高摩擦急刹；长按跳跃高跳，轻点短跳。" : "  - Crisp high-friction stops on micro-taps; tap/hold Jump for arc height.", colors::RetroGreen, ManualTone::AccentSuccess});
+        lines.push_back({zh ? "  - 普通红砖 2 级破砖：首击裂纹 +30，次击碎裂 +20（单砖封顶 50，禁刷分）。" : "  - 2-hit Bricks: Crack (+30) -> Shatter (+20, max 50/brick, anti-farm).", colors::CoinGold, ManualTone::AccentGold});
+        lines.push_back({zh ? "  - 空中不落地连踩板栗仔享 +200/+400/+800 连击；从阶梯顶疾跑抓旗顶 +1000！" : "  - Mid-air stomp combos (+200/+400/+800) & sprint off stairs for +1000 flag!", colors::CyberCyan, ManualTone::Primary});
+        lines.push_back({zh ? "  - 镜头支持横向弹性有限回退与低矮终端平滑垂直跟镜，绝不裁顶。" : "  - Elastic horizontal backtrack & smooth vertical camera keep sky/ground clear.", colors::LightGray, ManualTone::Secondary});
     } else {
         lines.push_back({zh ? "  - 按 [O] 进入分组设置：支持字体体检、边框风格、7套主题与速度调优。" : "  - Press [O] for grouped Settings: Font Check, Borders, 7 Themes & Tuning.", colors::RetroGreen, ManualTone::AccentSuccess});
         lines.push_back({zh ? "  - 命令行运行 retro font check 可检测终端字体与 lineHeight=1.0 对齐。" : "  - Run 'retro font check' in CLI to inspect fonts & lineHeight=1.0 seams.", colors::CyberCyan, ManualTone::Primary});
