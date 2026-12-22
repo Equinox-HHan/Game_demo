@@ -305,10 +305,11 @@ bool LeaderboardCenter::HandleInput(KeyCode key) {
             audio.Play(SfxId::MenuMove);
             return true;
         }
-        if (key == KeyCode::KeyM && my_data_game_idx_ == 0) {
-            if (my_data_dino_map_ == "medium") my_data_dino_map_ = "small";
-            else if (my_data_dino_map_ == "small") my_data_dino_map_ = "large";
-            else my_data_dino_map_ = "medium";
+        if (key == KeyCode::KeyM && (my_data_game_idx_ == 0 || my_data_game_idx_ == 1)) {
+            std::string& map_ref = (my_data_game_idx_ == 0) ? my_data_dino_map_ : my_data_snake_map_;
+            if (map_ref == "medium") map_ref = "small";
+            else if (map_ref == "small") map_ref = "large";
+            else map_ref = "medium";
             RefreshLocalCache();
             audio.Play(SfxId::MenuMove);
             return true;
@@ -360,7 +361,7 @@ bool LeaderboardCenter::HandleInput(KeyCode key) {
             audio.Play(SfxId::MenuSelect);
             return true;
         }
-        if (key == KeyCode::KeyM && gid == "dino") {
+        if (key == KeyCode::KeyM && GameHasMapSize(gid)) {
             if (f.map_size == "medium") f.map_size = "small";
             else if (f.map_size == "small") f.map_size = "large";
             else f.map_size = "medium";
@@ -638,7 +639,7 @@ void LeaderboardCenter::RenderGameTab(TerminalCanvas& canvas,
     std::string param_desc;
     if (game_id == "mario") {
         param_desc = "1-1";
-    } else if (game_id == "dino") {
+    } else if (GameHasMapSize(game_id)) {
         param_desc = ShortMapLabel(filter.map_size, zh) + "/" +
                      ShortSpeedLabel(filter.speed_tier) + "/" + filter.FormatAccelLabel();
     } else {
@@ -647,7 +648,7 @@ void LeaderboardCenter::RenderGameTab(TerminalCanvas& canvas,
     std::string badge = "[" + scope_tag + "] [" +
                         std::string(is_std ? Tr(TextId::LbStandardBadge) : Tr(TextId::LbCustomBadge)) +
                         ": " + param_desc + "]";
-    std::string filter_keys = (game_id == "dino")
+    std::string filter_keys = GameHasMapSize(game_id)
         ? (zh ? " [M]图[S]速[F]α[0]标" : " [M]Map[S]Spd[F]a[0]Std")
         : (game_id == "mario" ? "" : (zh ? " [S]速[F]α[0]标" : " [S]Spd[F]a[0]Std"));
     std::string cache_tag = FormatCacheStatus(configured, snap.is_loading, age_sec, snap.error, zh);
@@ -809,8 +810,9 @@ void LeaderboardCenter::RenderMyDataTab(TerminalCanvas& canvas, int ox, int ow, 
         if (i == my_data_game_idx_) gbar << "[" << gname << "] ";
         else gbar << gname << " ";
     }
-    if (sel_gid == "dino") {
-        gbar << "| " << (zh ? "[M]地图:" : "[M]Map:") << ShortMapLabel(my_data_dino_map_, zh);
+    if (GameHasMapSize(sel_gid)) {
+        const std::string& cur_map = (sel_gid == "dino") ? my_data_dino_map_ : my_data_snake_map_;
+        gbar << "| " << (zh ? "[M]地图:" : "[M]Map:") << ShortMapLabel(cur_map, zh);
     }
     std::string scope_s = (my_data_scope_ == LeaderboardScope::Weekly)
         ? (zh ? "[本周]" : "[WK]") : (zh ? "[历史]" : "[ALL]");
@@ -866,7 +868,8 @@ void LeaderboardCenter::RenderMyDataTab(TerminalCanvas& canvas, int ox, int ow, 
     }
 
     // 3B. 2D Parameter High-Score Matrix
-    std::string target_map = (sel_gid == "dino") ? my_data_dino_map_ : "default";
+    std::string target_map = (sel_gid == "dino") ? my_data_dino_map_
+                           : ((sel_gid == "snake") ? my_data_snake_map_ : "default");
     std::map<std::string, int> grid_pb;
     std::vector<ParamRecord> custom_overflow;
 
@@ -901,7 +904,7 @@ void LeaderboardCenter::RenderMyDataTab(TerminalCanvas& canvas, int ox, int ow, 
                            theme.accent_warning, theme.bg_panel, false, StyleBold);
     }
 
-    bool std_map_match = (sel_gid != "dino") || (target_map == "medium");
+    bool std_map_match = !GameHasMapSize(sel_gid) || (target_map == "medium");
     for (int s = 0; s < 4 && row <= end_row; ++s) {
         std::string speed_key = kSpeedOrder[s];
         Pixel stripe = (s % 2 == 1) ? theme.bg_card : theme.bg_panel;

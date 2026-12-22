@@ -14,11 +14,14 @@ enum class SpeedTier : uint8_t {
     ExtraHigh = 3
 };
 
-enum class DinoMapSize : uint8_t {
+enum class ArenaMapSize : uint8_t {
     Small = 0,
     Medium = 1,
     Large = 2
 };
+
+using DinoMapSize = ArenaMapSize;
+using SnakeMapSize = ArenaMapSize;
 
 struct GameSpeedConfig {
     SpeedTier tier = SpeedTier::Medium;
@@ -33,9 +36,11 @@ struct GameplayOverride {
     float accel_alpha = 1.0f;
     bool has_dino_map_size = false;
     DinoMapSize dino_map_size = DinoMapSize::Medium;
+    bool has_snake_map_size = false;
+    SnakeMapSize snake_map_size = SnakeMapSize::Medium;
 
     bool HasAny() const {
-        return has_speed_tier || has_accel_alpha || has_dino_map_size;
+        return has_speed_tier || has_accel_alpha || has_dino_map_size || has_snake_map_size;
     }
 };
 
@@ -62,6 +67,14 @@ struct DinoMapDims {
     int height = 54;
 };
 
+// v1.4.1: 贪吃蛇三挡固定竞技场地（2x2 单元格网格 + 锁定居中逻辑画布像素尺寸）
+struct SnakeMapDims {
+    int grid_w = 36;
+    int grid_h = 18;
+    int arena_w = 80;
+    int arena_h = 50;
+};
+
 class GameplayConfig {
 public:
     static constexpr float kMinAccelAlpha = 0.0f;
@@ -80,10 +93,14 @@ public:
     DinoMapSize GetDinoMapSize() const { return dino_map_size_; }
     void SetDinoMapSize(DinoMapSize size, bool persist = true);
 
+    SnakeMapSize GetSnakeMapSize() const { return snake_map_size_; }
+    void SetSnakeMapSize(SnakeMapSize size, bool persist = true);
+
     // 步进调整辅助（供设置界面左右键 / 回车使用）
     static SpeedTier StepSpeedTier(SpeedTier current, int dir);
     static float StepAccelAlpha(float current, int dir);
     static DinoMapSize StepDinoMapSize(DinoMapSize current, int dir);
+    static SnakeMapSize StepSnakeMapSize(SnakeMapSize current, int dir);
     static float ClampAccelAlpha(float alpha);
 
     // 查表获取各游戏具体物理与速度参数
@@ -91,6 +108,7 @@ public:
     static SnakeSpeedParams GetSnakeSpeedParams(SpeedTier tier);
     static TetrisSpeedParams GetTetrisSpeedParams(SpeedTier tier);
     static DinoMapDims GetDinoMapDims(DinoMapSize size);
+    static SnakeMapDims GetSnakeMapDims(SnakeMapSize size);
 
     // 序列化与解析（严格解析供 CLI 校验，容错解析供 DB 读回）
     static std::string SpeedTierToString(SpeedTier tier);
@@ -99,11 +117,20 @@ public:
     static std::string SpeedTierDisplayName(SpeedTier tier);
     static std::string SpeedTierShortTag(SpeedTier tier);
 
+    static std::string ArenaMapSizeToString(ArenaMapSize size);
+    static bool TryParseArenaMapSize(const std::string& raw, ArenaMapSize& out);
+
     static std::string DinoMapSizeToString(DinoMapSize size);
     static bool TryParseDinoMapSize(const std::string& raw, DinoMapSize& out);
     static DinoMapSize DinoMapSizeFromString(const std::string& raw);
     static std::string DinoMapSizeDisplayName(DinoMapSize size);
     static std::string DinoMapSizeShortTag(DinoMapSize size);
+
+    static std::string SnakeMapSizeToString(SnakeMapSize size);
+    static bool TryParseSnakeMapSize(const std::string& raw, SnakeMapSize& out);
+    static SnakeMapSize SnakeMapSizeFromString(const std::string& raw);
+    static std::string SnakeMapSizeDisplayName(SnakeMapSize size);
+    static std::string SnakeMapSizeShortTag(SnakeMapSize size);
 
     static bool TryParseAccelAlpha(const std::string& raw, float& out);
     static std::string FormatAccelAlpha(float alpha);
@@ -112,6 +139,7 @@ public:
     static std::string DescribeSpeedTierEffect(const std::string& game_id, SpeedTier tier);
     static std::string DescribeAccelAlphaEffect(const std::string& game_id, float alpha);
     static std::string DescribeDinoMapSizeEffect(DinoMapSize size);
+    static std::string DescribeSnakeMapSizeEffect(SnakeMapSize size);
 
     // v1.3.0: 参数联表键与标准排位配置辅助
     RunParamKey GetActiveRunParamKey(const std::string& game_id, const GameplayOverride* ov = nullptr) const;
@@ -130,6 +158,7 @@ private:
     GameSpeedConfig snake_speed_;
     GameSpeedConfig tetris_speed_;
     DinoMapSize dino_map_size_ = DinoMapSize::Medium;
+    SnakeMapSize snake_map_size_ = SnakeMapSize::Medium;
 };
 
 } // namespace retro

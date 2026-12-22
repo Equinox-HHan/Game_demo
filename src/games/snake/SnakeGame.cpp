@@ -17,14 +17,17 @@ SnakeGame::SnakeGame()
 
 void SnakeGame::ResolveEffectiveTuning() {
     if (challenge_cfg_.IsDaily()) {
-        // 每日同种挑战锁定标准速度与增速系数，保证全球竞速公平一致
+        // 每日同种挑战锁定标准速度、增速系数与中地图 (36x18)，保证全球竞速公平一致
         active_speed_tier_ = SpeedTier::Medium;
         active_accel_alpha_ = 1.0f;
+        active_map_size_ = SnakeMapSize::Medium;
     } else {
-        GameSpeedConfig sc = GameplayConfig::Instance().GetSpeedConfig("snake");
+        const GameplayConfig& gc = GameplayConfig::Instance();
+        GameSpeedConfig sc = gc.GetSpeedConfig("snake");
         active_speed_tier_ = gameplay_override_.has_speed_tier ? gameplay_override_.speed_tier : sc.tier;
         active_accel_alpha_ = GameplayConfig::ClampAccelAlpha(
             gameplay_override_.has_accel_alpha ? gameplay_override_.accel_alpha : sc.accel_alpha);
+        active_map_size_ = gameplay_override_.has_snake_map_size ? gameplay_override_.snake_map_size : gc.GetSnakeMapSize();
     }
     speed_params_ = GameplayConfig::GetSnakeSpeedParams(active_speed_tier_);
 }
@@ -42,8 +45,14 @@ void SnakeGame::SetGameplayOverride(const GameplayOverride& ov) {
 }
 
 void SnakeGame::RefreshGameplayConfig() {
+    int old_grid_w = grid_w_;
+    int old_grid_h = grid_h_;
     gameplay_override_ = GameplayOverride{};
     ResolveEffectiveTuning();
+    ComputeGridLayout();
+    if (grid_w_ != old_grid_w || grid_h_ != old_grid_h) {
+        ClampEntitiesToGrid();
+    }
     RecomputeStepInterval();
 }
 
@@ -72,24 +81,108 @@ bool SnakeGame::ExportLastGhost(std::string& out_path) {
 
 void SnakeGame::ComputeGridLayout() {
     cell_size_ = 2;
-    int max_w = std::max(20, (canvas_w_ - 8) / cell_size_);
-    int max_h = std::max(14, (canvas_h_ - 12) / cell_size_);
-    if (challenge_cfg_.IsDaily()) {
-        // 每日挑战锁定统一标准竞技网格 36x18，保证 80x25 紧凑终端与宽屏终端 100% 公平同种
-        grid_w_ = std::min(kDailyGridW, max_w);
-        grid_h_ = std::min(kDailyGridH, max_h);
-    } else {
-        grid_w_ = max_w;
-        grid_h_ = max_h;
+    SnakeMapDims dims = GameplayConfig::GetSnakeMapDims(active_map_size_);
+
+    int max_avail_w = std::max(1, canvas_w_);
+    int max_avail_h = std::max(2, canvas_h_ & ~1);
+    arena_clamped_ = (canvas_w_ < dims.arena_w) || (canvas_h_ < dims.arena_h);
+
+    // 终端尺寸 >= 所选地图尺寸时严格锁死逻辑画布并居中；终端过小时安全夹紧并提示
+    arena_w_ = std::min(dims.arena_w, max_avail_w);
+    arena_h_ = std::min(dims.arena_h, max_avail_h) & ~1;
+    if (arena_h_ < 2) arena_h_ = max_avail_h;
+
+    arena_ox_ = std::max(0, (canvas_w_ - arena_w_) / 2);
+    arena_oy_ = std::max(0, ((canvas_h_ - arena_h_) / 2) & ~1);
+
+    arena_top_pad_ = (arena_h_ >= 28) ? 10 : ((arena_h_ >= 22) ? 8 : 6);
+    int bottom_pad = (arena_h_ >= 20) ? 4 : 2;
+
+    int max_fit_w = std::max(1, (arena_w_ - 8) / cell_size_);
+    int max_fit_h = std::max(1, (arena_h_ - arena_top_pad_ - bottom_pad) / cell_size_);
+
+    grid_w_ = std::min(dims.grid_w, max_fit_w);
+    grid_h_ = std::min(dims.grid_h, max_fit_h);
+
+    board_ox_ = arena_ox_ + std::max(1, (arena_w_ - grid_w_ * cell_size_) / 2);
+    board_oy_ = arena_oy_ + arena_top_pad_;
+}
+
+void SnakeGame::ClampEntitiesToGrid() {
+    if (!snake_.empty()) {
+        // 1. 先尝试整体刚体平移，保留完整蛇身拓扑与连贯性，避免直接逐段 clamp 造成堆叠自撞
+        int min_x = snake_.front().x;
+        int max_x = snake_.front().x;
+        int min_y = snake_.front().y;
+        int max_y = snake_.front().y;
+        for (const auto& pt : snake_) {
+            min_x = std::min(min_x, pt.x);
+            max_x = std::max(max_x, pt.x);
+            min_y = std::min(min_y, pt.y);
+            max_y = std::max(max_y, pt.y);
+        }
+
+        int dx = 0;
+        if (max_x >= grid_w_) dx = (grid_w_ - 1) - max_x;
+        if (min_x + dx < 0) dx = -min_x;
+
+        int dy = 0;
+        if (max_y >= grid_h_) dy = (grid_h_ - 1) - max_y;
+        if (min_y + dy < 0) dy = -min_y;
+
+        // 若平移后蛇头恰好顶在当前前进方向边界且后方仍有富余，多内退 1 格给玩家留出转向反应窗口
+        GridPoint shifted_head{snake_.front().x + dx, snake_.front().y + dy};
+        if (current_dir_ == SnakeDir::Right && shifted_head.x >= grid_w_ - 1 && min_x + dx > 0) {
+            dx -= 1;
+        } else if (current_dir_ == SnakeDir::Left && shifted_head.x <= 0 && max_x + dx < grid_w_ - 1) {
+            dx += 1;
+        } else if (current_dir_ == SnakeDir::Down && shifted_head.y >= grid_h_ - 1 && min_y + dy > 0) {
+            dy -= 1;
+        } else if (current_dir_ == SnakeDir::Up && shifted_head.y <= 0 && max_y + dy < grid_h_ - 1) {
+            dy += 1;
+        }
+
+        // 2. 应用平移与边界夹紧，并在极端超小视口下从蛇头起去重，确保任意两节绝不重叠导致冤死
+        std::deque<GridPoint> compacted;
+        for (const auto& pt : snake_) {
+            GridPoint np{
+                std::clamp(pt.x + dx, 0, grid_w_ - 1),
+                std::clamp(pt.y + dy, 0, grid_h_ - 1)
+            };
+            bool dup = false;
+            for (const auto& kept : compacted) {
+                if (kept == np) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                compacted.push_back(np);
+            }
+        }
+        if (!compacted.empty()) {
+            snake_ = std::move(compacted);
+        }
     }
-    board_ox_ = (canvas_w_ - grid_w_ * cell_size_) / 2;
-    board_oy_ = 8;
+
+    food_pos_.x = std::clamp(food_pos_.x, 0, grid_w_ - 1);
+    food_pos_.y = std::clamp(food_pos_.y, 0, grid_h_ - 1);
+    if (IsOccupiedBySnake(food_pos_)) {
+        SpawnFood();
+    }
+    if (golden_apple_.active) {
+        golden_apple_.pos.x = std::clamp(golden_apple_.pos.x, 0, grid_w_ - 1);
+        golden_apple_.pos.y = std::clamp(golden_apple_.pos.y, 0, grid_h_ - 1);
+        if (IsOccupiedBySnake(golden_apple_.pos) || golden_apple_.pos == food_pos_) {
+            golden_apple_.active = false;
+        }
+    }
 }
 
 void SnakeGame::Init(int canvas_w, int canvas_h) {
     canvas_w_ = canvas_w;
     canvas_h_ = canvas_h;
-
+    ResolveEffectiveTuning();
     ComputeGridLayout();
 
     high_score_ = LocalDatabase::Instance().GetHighScore("snake");
@@ -98,20 +191,16 @@ void SnakeGame::Init(int canvas_w, int canvas_h) {
 }
 
 void SnakeGame::OnResize(int new_w, int new_h) {
+    int old_grid_w = grid_w_;
+    int old_grid_h = grid_h_;
     canvas_w_ = new_w;
     canvas_h_ = new_h;
 
     ComputeGridLayout();
 
-    for (auto& pt : snake_) {
-        pt.x = std::clamp(pt.x, 0, grid_w_ - 1);
-        pt.y = std::clamp(pt.y, 0, grid_h_ - 1);
-    }
-    food_pos_.x = std::clamp(food_pos_.x, 0, grid_w_ - 1);
-    food_pos_.y = std::clamp(food_pos_.y, 0, grid_h_ - 1);
-    if (golden_apple_.active) {
-        golden_apple_.pos.x = std::clamp(golden_apple_.pos.x, 0, grid_w_ - 1);
-        golden_apple_.pos.y = std::clamp(golden_apple_.pos.y, 0, grid_h_ - 1);
+    // 终端 >= 地图尺寸时网格锁定不变，仅重新居中；仅在夹紧导致网格尺寸变动时安全裁剪实体
+    if (grid_w_ != old_grid_w || grid_h_ != old_grid_h) {
+        ClampEntitiesToGrid();
     }
 }
 
@@ -128,14 +217,14 @@ void SnakeGame::Reset() {
         rng_.seed(seed);
     }
 
-    int start_x = grid_w_ / 3;
+    int start_x = std::clamp(grid_w_ / 3, std::min(3, grid_w_ - 1), grid_w_ - 1);
     int start_y = grid_h_ / 2;
 
-    // 初始生成 4 格长的水平贪吃蛇 (朝右)
-    snake_.push_front({start_x - 3, start_y});
-    snake_.push_front({start_x - 2, start_y});
-    snake_.push_front({start_x - 1, start_y});
-    snake_.push_front({start_x,     start_y});
+    // 初始生成 4 格长的水平贪吃蛇 (朝右，极窄夹紧视口下保证不越界)
+    int init_len = std::min(4, start_x + 1);
+    for (int i = init_len - 1; i >= 0; --i) {
+        snake_.push_front({start_x - i, start_y});
+    }
 
     current_dir_ = SnakeDir::Right;
 
@@ -311,7 +400,7 @@ void SnakeGame::FinishRun() {
         is_new_record_ = true;
     }
     RunParamKey run_key{
-        "default",
+        GameplayConfig::SnakeMapSizeToString(active_map_size_),
         GameplayConfig::SpeedTierToString(active_speed_tier_),
         AccelAlphaToBps(active_accel_alpha_)
     };
@@ -421,9 +510,19 @@ void SnakeGame::SpawnFood() {
     int attempts = 0;
     while (attempts++ < 300) {
         GridPoint pt{x_dist(rng_), y_dist(rng_)};
-        if (!IsOccupiedBySnake(pt)) {
+        if (!IsOccupiedBySnake(pt) && !(golden_apple_.active && pt == golden_apple_.pos)) {
             food_pos_ = pt;
             return;
+        }
+    }
+    // 高占有率兜底线性扫描，防止小地图长蛇时食物重叠在蛇身上
+    for (int y = 0; y < grid_h_; ++y) {
+        for (int x = 0; x < grid_w_; ++x) {
+            GridPoint pt{x, y};
+            if (!IsOccupiedBySnake(pt) && !(golden_apple_.active && pt == golden_apple_.pos)) {
+                food_pos_ = pt;
+                return;
+            }
         }
     }
 }
@@ -449,8 +548,13 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
     const UiTheme& theme = GetUiTheme(canvas.GetPalette());
     canvas.Clear(theme.bg_canvas);
 
-    // 1. 柔和主题外框
-    canvas.DrawRect(0, 0, canvas_w_, canvas_h_, theme.border_subtle);
+    // 1. 居中锁定逻辑场地画框（外围留白与主题协调，与小恐龙 S/M/L 锁定视觉保持一致）
+    canvas.FillRect(arena_ox_, arena_oy_, arena_w_, arena_h_, theme.bg_panel);
+    if (arena_ox_ >= 1 && arena_oy_ >= 1 &&
+        arena_ox_ + arena_w_ + 1 <= canvas_w_ && arena_oy_ + arena_h_ + 1 <= canvas_h_) {
+        canvas.DrawRect(arena_ox_ - 1, arena_oy_ - 1, arena_w_ + 2, arena_h_ + 2, theme.border_subtle);
+    }
+    canvas.DrawRect(arena_ox_, arena_oy_, arena_w_, arena_h_, theme.border_panel);
 
     // 2. 绘制棋盘底色与边框（深色游乐盘确保宝石蛇身与金苹果在所有主题下鲜明易辨）
     int bx = board_ox_ - 1;
@@ -460,7 +564,10 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
 
     canvas.FillRect(board_ox_, board_oy_, grid_w_ * cell_size_, grid_h_ * cell_size_, Pixel{10, 14, 22});
     canvas.DrawRect(bx, by, bw, bh, theme.border_focus);
-    canvas.DrawRect(bx - 1, by - 1, bw + 2, bh + 2, theme.border_panel);
+    if (bx - 1 > arena_ox_ && by - 1 > arena_oy_ &&
+        bx + bw < arena_ox_ + arena_w_ - 1 && by + bh < arena_oy_ + arena_h_ - 1) {
+        canvas.DrawRect(bx - 1, by - 1, bw + 2, bh + 2, theme.border_subtle);
+    }
 
     // 3. 绘制普通食物 (精细 2x2 鲜红苹果带绿叶与高光)
     DrawFood(canvas, food_pos_.x, food_pos_.y, colors::ClassicRed, false);
@@ -475,17 +582,19 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
 
     // 5. 绘制蛇身 (自尾向头平滑渐变：Cyber Green 到 Deep Electric Blue)
     size_t len = snake_.size();
-    for (size_t i = len - 1; i > 0; --i) {
-        float ratio = static_cast<float>(i) / static_cast<float>(len);
-        uint8_t r = static_cast<uint8_t>(10 + ratio * 20);
-        uint8_t g = static_cast<uint8_t>(240 - ratio * 150);
-        uint8_t b = static_cast<uint8_t>(140 + ratio * 100);
+    if (len > 1) {
+        for (size_t i = len - 1; i > 0; --i) {
+            float ratio = static_cast<float>(i) / static_cast<float>(len);
+            uint8_t r = static_cast<uint8_t>(10 + ratio * 20);
+            uint8_t g = static_cast<uint8_t>(240 - ratio * 150);
+            uint8_t b = static_cast<uint8_t>(140 + ratio * 100);
 
-        Pixel body_col{r, g, b};
-        if (i == len - 1) {
-            DrawSnakeTail(canvas, snake_[i].x, snake_[i].y, current_dir_, body_col);
-        } else {
-            DrawCell(canvas, snake_[i].x, snake_[i].y, body_col, true);
+            Pixel body_col{r, g, b};
+            if (i == len - 1) {
+                DrawSnakeTail(canvas, snake_[i].x, snake_[i].y, current_dir_, body_col);
+            } else {
+                DrawCell(canvas, snake_[i].x, snake_[i].y, body_col, true);
+            }
         }
     }
 
@@ -673,44 +782,17 @@ void SnakeGame::DrawFood(TerminalCanvas& canvas, int gx, int gy, Pixel color, bo
 void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
     const UiTheme& theme = GetUiTheme(canvas.GetPalette());
     const KeyBindings& kb = KeyBindings::Instance();
+    const Pixel hud_bg = theme.bg_panel;
+    const int top_row = arena_oy_ / 2;
+
     std::string mode_tag = challenge_cfg_.IsDaily()
         ? ""
         : (" [" + GameplayConfig::SpeedTierShortTag(active_speed_tier_) +
-           " a" + GameplayConfig::FormatAccelAlpha(active_accel_alpha_) + "]");
+           " a" + GameplayConfig::FormatAccelAlpha(active_accel_alpha_) +
+           " " + GameplayConfig::SnakeMapSizeShortTag(active_map_size_) + "]");
     std::string title = challenge_cfg_.IsDaily()
         ? (std::string(TrPick("DAILY SNAKE // SEED ", "每日贪吃蛇 // 种子 ")) + challenge_cfg_.seed_key)
         : (std::string(TrPick("RETRO SNAKE", "经典贪吃蛇")) + mode_tag);
-    canvas.DrawTextRow(2, 1, TruncateUtf8Cols(title, std::max(20, canvas_w_ - 30)),
-                       challenge_cfg_.IsDaily() ? theme.accent_gold : theme.game_snake,
-                       theme.bg_canvas, false, StyleBold);
-    ui::BoxGlyphs sg = ui::GetBoxGlyphs(canvas.GetResolvedBorderStyle());
-    std::string sep = std::string(" ") + sg.dot + " ";
-    std::string ctrl = "[" + kb.GetKeyLabel(ActionId::MoveUp) + kb.GetKeyLabel(ActionId::MoveLeft) +
-                       kb.GetKeyLabel(ActionId::MoveDown) + kb.GetKeyLabel(ActionId::MoveRight) + "] " + TrPick("MOVE", "移动") +
-                       sep + "[" + kb.GetKeyLabel(ActionId::ToggleGhost) + "] " + TrPick("GHOST", "幽灵") +
-                       sep + "[" + kb.GetKeyLabel(ActionId::OpenManual) + "] " + TrPick("HELP", "说明书");
-    canvas.DrawTextRow(2, 2, TruncateUtf8Cols(ctrl, std::max(20, canvas_w_ - 30)),
-                       theme.text_secondary, theme.bg_canvas, false, StyleDim);
-
-    // 金苹果限时平滑进度条 或 实时幽灵配速条
-    if (golden_apple_.active) {
-        float ratio = std::clamp(golden_apple_.timer / golden_apple_.max_timer, 0.0f, 1.0f);
-        std::string g_lbl = TrPick("GOLD ", "金苹果 ");
-        canvas.DrawTextRow(2, 3, g_lbl, theme.accent_gold, theme.bg_canvas, false, StyleBold);
-        int gx = 2 + DisplayWidthUtf8(g_lbl);
-        ui::DrawProgressBar(canvas, gx, 3, 10, ratio, theme.accent_gold, theme.border_subtle, theme.bg_canvas);
-        std::string sec_s = " " + std::to_string(static_cast<int>(golden_apple_.timer + 0.9f)) + "s";
-        canvas.DrawTextRow(gx + 10, 3, sec_s, theme.accent_gold, theme.bg_canvas, false, StyleBold);
-    } else if (ghost_visible_ && ghost_player_.HasReplay()) {
-        GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
-        int diff = score_ - gs.score;
-        std::string sign = (diff >= 0) ? "+" : "";
-        std::string pace = "VS [" + TruncateUtf8Cols(ghost_player_.GetReplay().player_name, 12) + "]: " +
-                           sign + std::to_string(diff);
-        canvas.DrawTextRow(2, 3, pace,
-                           diff >= 0 ? theme.accent_success : theme.accent_warning,
-                           theme.bg_canvas, false, StyleBold);
-    }
 
     // 右侧积分看板
     std::string score_str = std::to_string(score_);
@@ -719,12 +801,85 @@ void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
 
     std::string sc = std::string(TrPick("SCORE ", "得分 ")) + score_str + TrPick("  HI ", "  最高 ") + high_str;
     std::string extra = std::string(TrPick("COINS ", "金币 ")) + coins_str + TrPick("  LEN ", "  长度 ") + std::to_string(snake_.size());
+    int sc_w = DisplayWidthUtf8(sc);
+    int extra_w = DisplayWidthUtf8(extra);
 
-    if (canvas_w_ >= 55) {
-        canvas.DrawTextRow(canvas_w_ - DisplayWidthUtf8(sc) - 2, 1, sc,
-                           theme.text_primary, theme.bg_canvas, false, StyleBold);
-        canvas.DrawTextRow(canvas_w_ - DisplayWidthUtf8(extra) - 2, 2, extra,
-                           theme.accent_gold, theme.bg_canvas, false, StyleNone);
+    // 第 1 行 HUD：标题 + 得分/最高（极矮视口仅 1 行 HUD 时追加 [!] 夹紧角标）
+    std::string header_title = title;
+    if (arena_top_pad_ < 8 && arena_clamped_) {
+        header_title = "[!] " + header_title;
+    }
+    int max_title_w = std::max(8, arena_w_ - ((arena_w_ >= sc_w + 18) ? (sc_w + 6) : 4));
+    canvas.DrawTextRow(arena_ox_ + 2, top_row + 1, TruncateUtf8Cols(header_title, max_title_w),
+                       (arena_top_pad_ < 8 && arena_clamped_) ? theme.accent_warning
+                       : (challenge_cfg_.IsDaily() ? theme.accent_gold : theme.game_snake),
+                       hud_bg, false, StyleBold);
+    if (arena_w_ >= sc_w + 18) {
+        canvas.DrawTextRow(arena_ox_ + arena_w_ - sc_w - 2, top_row + 1, sc,
+                           theme.text_primary, hud_bg, false, StyleBold);
+    }
+
+    auto drawClampWarning = [&](int row) {
+        SnakeMapDims want = GameplayConfig::GetSnakeMapDims(active_map_size_);
+        std::string warn = std::string(TrPick("[!] Terminal < map (", "[!] 终端小于所选地图 (")) +
+                           std::to_string(want.arena_w) + "x" + std::to_string(want.arena_h) +
+                           TrPick("), resize larger", ")，建议放大窗口");
+        canvas.DrawTextRow(arena_ox_ + 2, row,
+                           TruncateUtf8Cols(warn, std::max(8, arena_w_ - 4)),
+                           theme.accent_warning, hud_bg, false, StyleBold);
+    };
+
+    // 第 2 行 HUD：操作指引 + 金币/长度（超矮夹紧视口下优先显示夹紧提示）
+    if (arena_top_pad_ >= 8) {
+        if (arena_top_pad_ < 10 && arena_clamped_) {
+            drawClampWarning(top_row + 2);
+        } else {
+            ui::BoxGlyphs sg = ui::GetBoxGlyphs(canvas.GetResolvedBorderStyle());
+            std::string sep = std::string(" ") + sg.dot + " ";
+            std::string ctrl = "[" + kb.GetKeyLabel(ActionId::MoveUp) + kb.GetKeyLabel(ActionId::MoveLeft) +
+                               kb.GetKeyLabel(ActionId::MoveDown) + kb.GetKeyLabel(ActionId::MoveRight) + "] " + TrPick("MOVE", "移动") +
+                               sep + "[" + kb.GetKeyLabel(ActionId::ToggleGhost) + "] " + TrPick("GHOST", "幽灵") +
+                               sep + "[" + kb.GetKeyLabel(ActionId::OpenSettings) + "] " + TrPick("SET", "设置");
+            int max_ctrl_w = std::max(10, arena_w_ - ((arena_w_ >= extra_w + 18) ? (extra_w + 6) : 4));
+            canvas.DrawTextRow(arena_ox_ + 2, top_row + 2, TruncateUtf8Cols(ctrl, max_ctrl_w),
+                               theme.text_secondary, hud_bg, false, StyleDim);
+            if (arena_w_ >= extra_w + 18) {
+                canvas.DrawTextRow(arena_ox_ + arena_w_ - extra_w - 2, top_row + 2, extra,
+                                   theme.accent_gold, hud_bg, false, StyleNone);
+            }
+        }
+    }
+
+    // 第 3 行 HUD：金苹果限时进度条 / 实时幽灵配速条 / 窄终端夹紧提示
+    if (arena_top_pad_ >= 10) {
+        int status_row = top_row + 3;
+        int max_status_w = std::max(8, arena_w_ - 4);
+        if (golden_apple_.active) {
+            float ratio = std::clamp(golden_apple_.timer / golden_apple_.max_timer, 0.0f, 1.0f);
+            std::string g_lbl = TrPick("GOLD ", "金苹果 ");
+            canvas.DrawTextRow(arena_ox_ + 2, status_row, TruncateUtf8Cols(g_lbl, max_status_w),
+                               theme.accent_gold, hud_bg, false, StyleBold);
+            int gx = arena_ox_ + 2 + DisplayWidthUtf8(g_lbl);
+            int bar_w = std::min(10, std::max(0, arena_ox_ + arena_w_ - 6 - gx));
+            if (bar_w >= 4) {
+                ui::DrawProgressBar(canvas, gx, status_row, bar_w, ratio, theme.accent_gold, theme.border_subtle, hud_bg);
+                std::string sec_s = " " + std::to_string(static_cast<int>(golden_apple_.timer + 0.9f)) + "s";
+                if (gx + bar_w + DisplayWidthUtf8(sec_s) <= arena_ox_ + arena_w_ - 2) {
+                    canvas.DrawTextRow(gx + bar_w, status_row, sec_s, theme.accent_gold, hud_bg, false, StyleBold);
+                }
+            }
+        } else if (ghost_visible_ && ghost_player_.HasReplay()) {
+            GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
+            int diff = score_ - gs.score;
+            std::string sign = (diff >= 0) ? "+" : "";
+            std::string pace = "VS [" + TruncateUtf8Cols(ghost_player_.GetReplay().player_name, 12) + "]: " +
+                               sign + std::to_string(diff);
+            canvas.DrawTextRow(arena_ox_ + 2, status_row, TruncateUtf8Cols(pace, max_status_w),
+                               diff >= 0 ? theme.accent_success : theme.accent_warning,
+                               hud_bg, false, StyleBold);
+        } else if (arena_clamped_) {
+            drawClampWarning(status_row);
+        }
     }
 }
 

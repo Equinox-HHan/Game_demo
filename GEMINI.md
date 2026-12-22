@@ -6,7 +6,7 @@
 
 ## 0. 当前项目进度总览（Progress Dashboard）
 
-> **最后同步基线**：**v1.4.0 视觉排版与跨终端字体优化就绪（`version_1.4.0` 分支）** · **演进里程碑**：`v1.0.0` → `v1.0.2` → `v1.1.0` → `v1.2.0` → `v1.3.0` → `v1.3.1` → **`v1.4.0`（SGR 排版零泄露引擎、7 套 WCAG 语义主题、跨终端字体体检与 WT 独立 Profile、统一 `UiKit` 换装与四游戏 HUD 精修）** · **当前状态**：`build.bat` 零警告静态编译（零运行时 DLL 依赖），`--test-all` 全量离线回归 100% 绿灯通过。
+> **最后同步基线**：**v1.4.1 贪吃蛇三挡固定地图与画布锁定开发就绪（`version_1.4.1` 分支）** · **演进里程碑**：`v1.0.0` → `v1.0.2` → `v1.1.0` → `v1.2.0` → `v1.3.0` → `v1.3.1` → `v1.4.0` → **`v1.4.1`（贪吃蛇 S/M/L 三挡居中固定竞技盘、终端 >= 地图时锁死画布、设置/榜单/CLI/云端参数桶与旧库无损迁移）** · **当前状态**：`build.bat` 零警告静态编译（零运行时 DLL 依赖），`--test-all` 全量离线回归 100% 绿灯通过。
 
 ### 0.1 七日里程碑状态看板
 
@@ -24,7 +24,8 @@
 | **v1.2.0** | 玩家体验精修、独立四挡速度/增速 α 与恐龙固定地图 | ✅ 已完成 | `v1.2.0` | `GameplayConfig`、恐龙宽容碰撞盒与 S/M/L 固定跑道、马里奥长跳与弹性回头镜头 |
 | **v1.3.0** | Tier-2 云存档、方案 A 总榜、周/历史参数榜与个人数据中心 | ✅ 已完成 | `v1.3.0` | D1 v2 + Worker API、`CloudTypes`、`LocalDatabase` 参数矩阵与合并、双向 `CloudSyncWorker` 30s 缓存、`PollTextEvent`、`SettingsOverlay` 内联账户、`LeaderboardCenter` 6 页签与 `docs/CLOUD_DEPLOY.md` |
 | **v1.3.1** | 跨国联机超时/Windows 代理优化、退出取消与发布自动升级 | ✅ 已完成 | `v1.3.1` | 默认超时提升至 5.0s、WinHTTP 按 IE 系统代理直配避开慢 WPAD 并显式启用 TLS 1.2/1.3、`Stop()` 毫秒级取消在途请求、离线自测兼容烘焙默认端点与 `play.ps1`/`play.sh` 版本热更新 |
-| **v1.4.0** | 终端字体优化、SGR 排版引擎与 7 主题统一 UI 美学 | ✅ 已完成 | `version_1.4.0` | `TextStyle` SGR 零泄露差分与 `BorderStyle`、7 套 WCAG 语义 `UiTheme`（默认 `Soft Midnight`）、`TerminalFont` 11 宿主探测 + `conhost` 退出 100% 还原 + JSONC 安全 `retro font setup-wt`、`UiKit` + `FontCheckOverlay`、大厅/分组设置/榜单/说明书与四合一 HUD 统一精修 |
+| **v1.4.0** | 终端字体优化、SGR 排版引擎与 7 主题统一 UI 美学 | ✅ 已完成 | `v1.4.0` | `TextStyle` SGR 零泄露差分与 `BorderStyle`、7 套 WCAG 语义 `UiTheme`（默认 `Soft Midnight`）、`TerminalFont` 11 宿主探测 + `conhost` 退出 100% 还原 + JSONC 安全 `retro font setup-wt`、`UiKit` + `FontCheckOverlay`、大厅/分组设置/榜单/说明书与四合一 HUD 统一精修 |
+| **v1.4.1** | 贪吃蛇 S/M/L 固定地图尺寸、画布锁定与全链路参数桶对齐 | ✅ 开发完成（待验收提交） | `version_1.4.1` | 贪吃蛇三挡居中固定竞技盘（`28×14`/`36×18`/`48×24`，锁定画布 `64×42`/`80×50`/`104×62`）、终端 >= 地图锁死画布与窄屏夹紧提示、`GameplayConfig`/`SettingsOverlay`/`LeaderboardCenter`/`ManualOverlay`/CLI `--map` 与 `config set-map snake` 全链路对齐、本地 SQLite 与云端 Worker `snake` `default -> medium` 无损迁移 |
 
 ### 0.2 仓库代码资产盘点（不含第三方 `sqlite3.c/.h`）
 
@@ -38,14 +39,14 @@
 | **本地数据库层** | `src/db/{CloudTypes.h, LocalDatabase.h/.cpp}` + `sqlite3.h/.c` | ✅ WAL 模式、UTC+8 周重置引擎、匿名指纹 + `sync_code`、稀疏参数联表 `personal_records`/`weekly_records`、Tier-2 脱敏快照与双向 MAX/LWW 合并 |
 | **云端异步同步层** | `src/db/CloudSyncWorker.h/.cpp` | ✅ 单后台线程双向同步、`WINHTTP_FLAG_ASYNC` / POSIX `0600`+`execvp`/`poll` 毫秒退出取消、5.0s 硬超时、断网熔断、30s TTL 缓存 + 3s 强刷防抖 |
 | **云端 Serverless** | `cloud/{wrangler.toml, schema.sql, package.json, tsconfig.json, src/index.ts}` + `docs/CLOUD_DEPLOY.md` | ✅ Cloudflare D1 v2 + Worker REST API（`/api/health`、`/api/account/link`、`/api/profile`、`/api/score`、`/api/leaderboard/overall`、`/api/leaderboard/game` 及 v1.0 兼容路由） |
-| **宿主与自测框架** | `src/main.cpp`, `src/games/IGame.h` | ✅ 60 FPS 大厅↔游戏无缝共享会话、`PollTextEvent` 路由、`BossScreen` 原始 RGB 透传、`font`/`rank`/`stats`/`account`/`sync`/`config`/`help` CLI 与全量 `v1.0.x ~ v1.4.0` `--test-all` / `--test-cloud` |
-| **四合一游戏内核** | `src/games/{dino, snake, tetris, mario}/*` | ✅ 小恐龙、贪吃蛇、俄罗斯方块、像素马里奥（物理/碰撞/确定性零改动，全量接入 `UiKit` + `UiTheme` 统一 HUD 与结算弹窗及 `SaveRunRecord` 参数联表落盘） |
-| **构建与一键分发** | `CMakeLists.txt`, `build.bat`, `play.ps1`, `play.sh` | ✅ C++17 零运行时 DLL 静态编译（Windows 链系统库 `gdi32`，支持 `RETRO_DEFAULT_CLOUD_URL`）与 `v1.4.0` 跨平台一行流自举脚本 |
+| **宿主与自测框架** | `src/main.cpp`, `src/games/IGame.h` | ✅ 60 FPS 大厅↔游戏无缝共享会话、`PollTextEvent` 路由、`BossScreen` 原始 RGB 透传、`font`/`rank`/`stats`/`account`/`sync`/`config`/`help` CLI 与全量 `v1.0.x ~ v1.4.1` `--test-all` / `--test-cloud` |
+| **四合一游戏内核** | `src/games/{dino, snake, tetris, mario}/*` | ✅ 小恐龙、贪吃蛇（均支持 S/M/L 居中锁定画布）、俄罗斯方块、像素马里奥（全量接入 `UiKit` + `UiTheme` 统一 HUD 与结算弹窗及 `SaveRunRecord` 参数联表落盘） |
+| **构建与一键分发** | `CMakeLists.txt`, `build.bat`, `play.ps1`, `play.sh` | ✅ C++17 零运行时 DLL 静态编译（Windows 链系统库 `gdi32`，支持 `RETRO_DEFAULT_CLOUD_URL`）与 `v1.4.1` 跨平台一行流自举脚本 |
 
 ### 0.3 最新自动化验证基线
 
 当前静态单文件 `retro.exe` 已通过 `build.bat` 零警告构建完毕（无外部运行时 DLL 依赖），全量验证 **100% 绿灯通过**：
-* `.\retro.exe --test-all`：**100% PASS**，完整覆盖 `v1.0.x`、`v1.1.0`、`v1.2.0`、`v1.3.0` 与 `v1.4.0` 全套无头回归测试（Canvas UTF-8、SGR 排版无泄露与 `BossScreen` 原色透传、7 套主题 WCAG 对比度与 `Midnight` 默认迁移、11 终端宿主识别、JSONC WT Profile 备份/幂等/dry-run、实时 `FontCheckOverlay`、I18n 双语词条、RetroAudio、KeyBindings、分组 Settings/Manual/BossScreen、GhostReplay/Daily、v1.2.0 调优与物理、v1.3.0 UTC+8 周切换/参数矩阵/老库迁移/Tier-2 脱敏合并/内联 UTF-8 编辑/6 页签多视口渲染、DB、四合一游戏、7 主题 Lobby、Cloud 离线非阻塞）；
+* `.\retro.exe --test-all`：**100% PASS**，完整覆盖 `v1.0.x`、`v1.1.0`、`v1.2.0`、`v1.3.0`、`v1.4.0` 与 `v1.4.1` 全套无头回归测试（含贪吃蛇 S/M/L 固定竞技盘、终端 >= 地图锁死画布、窄屏与 24×20 极小视口夹紧、大->小热切、参数桶持久化、旧库 `default -> medium` 迁移与设置/榜单 `[M]` 联动，以及历史全量回归）；
 * `.\retro.exe --test-cloud <local-worker-url>`（本地真实 `cloud/schema.sql` + `cloud/src/index.ts` + SQLite 端到端联调）：**100% PASS**（含方案 A 总榜归一化 `Alpha=250 / Beta=375`、周/历史参数桶隔离、跨设备 `sync_code` 认领合并与 404 防护、LWW 保护、零 `sync_code` 泄露、30s TTL 缓存 + 3s 冷却、异步 Worker 刷新与 1.0s 硬超时中断）；
 * `node --check cloud/src/index.ts`：**语法检查通过（Exit 0）**。
 

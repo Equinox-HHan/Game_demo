@@ -433,6 +433,7 @@ bool LocalDatabase::InitSchema() {
     }
 
     MigrateLegacyLeaderboardsLocked();
+    MigrateLegacySnakeMapSizeLocked();
     return true;
 }
 
@@ -519,6 +520,90 @@ void LocalDatabase::MigrateLegacyLeaderboardsLocked() {
         if (IsValidGameId(gid)) {
             EnqueueParamSyncRecordLocked(gid, StandardParamKeyForGame(gid), "NONE");
         }
+    }
+}
+
+void LocalDatabase::MigrateLegacySnakeMapSizeLocked() {
+    if (!db_) return;
+
+    // v1.4.1: 将早期版本写入的 snake (map_size='default') 战绩平滑迁移至标准中地图 ('medium')，取 MAX 防丢分且完全幂等
+    int legacy_cnt = 0;
+    {
+        const char* check_sql = R"(
+            SELECT (SELECT COUNT(*) FROM personal_records WHERE game_id = 'snake' AND map_size = 'default')
+                 + (SELECT COUNT(*) FROM weekly_records WHERE game_id = 'snake' AND map_size = 'default')
+                 + (SELECT COUNT(*) FROM record_sync_queue WHERE game_id = 'snake' AND map_size = 'default');
+        )";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db_, check_sql, -1, &stmt, nullptr) == SQLITE_OK) {
+            if (sqlite3_step(stmt) == SQLITE_ROW) {
+                legacy_cnt = sqlite3_column_int(stmt, 0);
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+    if (legacy_cnt <= 0) return;
+
+    const char* migrate_sql = R"(
+        BEGIN IMMEDIATE;
+
+        INSERT INTO personal_records
+            (game_id, map_size, speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared, updated_at)
+        SELECT game_id, 'medium', speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared, updated_at
+        FROM personal_records
+        WHERE game_id = 'snake' AND map_size = 'default'
+        ON CONFLICT(game_id, map_size, speed_tier, accel_bps) DO UPDATE SET
+            high_score   = MAX(personal_records.high_score, excluded.high_score),
+            play_count   = MAX(personal_records.play_count, excluded.play_count),
+            total_coins  = MAX(personal_records.total_coins, excluded.total_coins),
+            best_cleared = MAX(personal_records.best_cleared, excluded.best_cleared),
+            updated_at   = CASE
+                             WHEN excluded.high_score > personal_records.high_score
+                             THEN excluded.updated_at
+                             ELSE personal_records.updated_at
+                           END;
+        DELETE FROM personal_records WHERE game_id = 'snake' AND map_size = 'default';
+
+        INSERT INTO weekly_records
+            (week_id, game_id, map_size, speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared, updated_at)
+        SELECT week_id, game_id, 'medium', speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared, updated_at
+        FROM weekly_records
+        WHERE game_id = 'snake' AND map_size = 'default'
+        ON CONFLICT(week_id, game_id, map_size, speed_tier, accel_bps) DO UPDATE SET
+            high_score   = MAX(weekly_records.high_score, excluded.high_score),
+            play_count   = MAX(weekly_records.play_count, excluded.play_count),
+            total_coins  = MAX(weekly_records.total_coins, excluded.total_coins),
+            best_cleared = MAX(weekly_records.best_cleared, excluded.best_cleared),
+            updated_at   = CASE
+                             WHEN excluded.high_score > weekly_records.high_score
+                             THEN excluded.updated_at
+                             ELSE weekly_records.updated_at
+                           END;
+        DELETE FROM weekly_records WHERE game_id = 'snake' AND map_size = 'default';
+
+        INSERT INTO record_sync_queue
+            (game_id, map_size, speed_tier, accel_bps, week_id, synced, retry_count, last_error, updated_at)
+        SELECT game_id, 'medium', speed_tier, accel_bps, week_id, synced, retry_count, last_error, updated_at
+        FROM record_sync_queue
+        WHERE game_id = 'snake' AND map_size = 'default'
+        ON CONFLICT(game_id, map_size, speed_tier, accel_bps) DO UPDATE SET
+            week_id = CASE
+                WHEN excluded.week_id != '' AND excluded.week_id != 'NONE' THEN excluded.week_id
+                ELSE record_sync_queue.week_id
+            END,
+            synced = MIN(record_sync_queue.synced, excluded.synced),
+            updated_at = CURRENT_TIMESTAMP;
+        DELETE FROM record_sync_queue WHERE game_id = 'snake' AND map_size = 'default';
+
+        COMMIT;
+    )";
+
+    char* err_msg = nullptr;
+    if (sqlite3_exec(db_, migrate_sql, nullptr, nullptr, &err_msg) != SQLITE_OK) {
+        std::cerr << "[LocalDatabase] Snake map_size migration failed: "
+                  << (err_msg ? err_msg : "unknown error") << std::endl;
+        sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+        if (err_msg) sqlite3_free(err_msg);
     }
 }
 

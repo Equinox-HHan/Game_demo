@@ -113,7 +113,7 @@ interface LegacyBoardRow {
 
 const VALID_GAMES: readonly GameId[] = ["dino", "snake", "tetris", "mario"];
 const VALID_GAME_SET = new Set<string>(VALID_GAMES);
-const VALID_DINO_MAPS = new Set<string>(["small", "medium", "large"]);
+const VALID_MAP_SIZES = new Set<string>(["small", "medium", "large"]);
 const VALID_SPEED_TIERS = new Set<string>(["low", "medium", "high", "extra_high"]);
 const SYNC_CODE_RE = /^RETRO-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/;
 const SYNC_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -306,7 +306,7 @@ function validateProfileJson(raw: unknown): { ok: true; value: string } | { ok: 
 }
 
 function standardParamKeyForGame(gameId: string): RunParamKey {
-  if (gameId === "dino") {
+  if (gameId === "dino" || gameId === "snake") {
     return { map_size: "medium", speed_tier: "medium", accel_bps: 100 };
   }
   return { map_size: "default", speed_tier: "medium", accel_bps: 100 };
@@ -323,11 +323,11 @@ function normalizeParamKey(
   }
 
   let mapSize = "default";
-  if (gameId === "dino") {
+  if (gameId === "dino" || gameId === "snake") {
     const m = typeof mapRaw === "string" ? mapRaw.trim().toLowerCase() : "";
     if (m === "s" || m === "small") mapSize = "small";
-    else if (m === "l" || m === "large") mapSize = "large";
-    else if (VALID_DINO_MAPS.has(m)) mapSize = m;
+    else if (m === "l" || m === "large" || m === "big") mapSize = "large";
+    else if (VALID_MAP_SIZES.has(m)) mapSize = m;
     else mapSize = "medium";
   }
 
@@ -511,6 +511,177 @@ async function ensureLegacyAccountByDeviceId(
   throw new Error("failed_to_create_legacy_account");
 }
 
+interface BucketFilterSpec {
+  scope: LeaderboardScope;
+  weekId: string;
+  gameId: string;
+  paramKey: RunParamKey;
+}
+
+interface RankScoreTarget {
+  high_score: number;
+  best_cleared: number;
+  updated_at: string;
+  public_id: string;
+}
+
+function buildBucketWhere(
+  spec: BucketFilterSpec,
+  alias = ""
+): {
+  table: "weekly_records" | "personal_records";
+  whereSql: string;
+  binds: unknown[];
+  includeLegacySnakeDefault: boolean;
+} {
+  const p = alias ? `${alias}.` : "";
+  const table = spec.scope === "weekly" ? "weekly_records" : "personal_records";
+  const includeLegacySnakeDefault = spec.gameId === "snake" && spec.paramKey.map_size === "medium";
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+
+  if (spec.scope === "weekly") {
+    clauses.push(`${p}week_id = ?`);
+    binds.push(spec.weekId);
+  }
+  clauses.push(`${p}game_id = ?`);
+  binds.push(spec.gameId);
+
+  if (includeLegacySnakeDefault) {
+    clauses.push(`${p}map_size IN ('medium', 'default')`);
+  } else {
+    clauses.push(`${p}map_size = ?`);
+    binds.push(spec.paramKey.map_size);
+  }
+  clauses.push(`${p}speed_tier = ?`, `${p}accel_bps = ?`);
+  binds.push(spec.paramKey.speed_tier, spec.paramKey.accel_bps);
+
+  return { table, whereSql: clauses.join(" AND "), binds, includeLegacySnakeDefault };
+}
+
+function buildBucketFrom(spec: BucketFilterSpec): {
+  cteSql: string;
+  fromSql: string;
+  whereSql: string;
+  binds: unknown[];
+} {
+  const base = buildBucketWhere(spec);
+  if (base.includeLegacySnakeDefault) {
+    return {
+      cteSql: `WITH dedup AS (
+        SELECT account_id, high_score, play_count, total_coins, best_cleared, updated_at,
+               ROW_NUMBER() OVER (
+                 PARTITION BY account_id
+                 ORDER BY high_score DESC, best_cleared DESC, updated_at ASC
+               ) AS rn
+        FROM ${base.table}
+        WHERE ${base.whereSql}
+      ) `,
+      fromSql: `FROM dedup r INNER JOIN accounts a ON a.account_id = r.account_id`,
+      whereSql: `r.rn = 1`,
+      binds: base.binds,
+    };
+  }
+  const aliased = buildBucketWhere(spec, "r");
+  return {
+    cteSql: "",
+    fromSql: `FROM ${aliased.table} r INNER JOIN accounts a ON a.account_id = r.account_id`,
+    whereSql: aliased.whereSql,
+    binds: aliased.binds,
+  };
+}
+
+async function countBucketPlayers(env: Env, spec: BucketFilterSpec): Promise<number> {
+  const base = buildBucketWhere(spec);
+  const countExpr = base.includeLegacySnakeDefault ? "COUNT(DISTINCT account_id)" : "COUNT(*)";
+  const row = await env.DB.prepare(
+    `SELECT ${countExpr} AS cnt FROM ${base.table} WHERE ${base.whereSql}`
+  )
+    .bind(...base.binds)
+    .first<{ cnt: number }>();
+  return row?.cnt ?? 0;
+}
+
+async function queryBucketEntries(
+  env: Env,
+  spec: BucketFilterSpec,
+  limit: number
+): Promise<GameBoardRow[]> {
+  const src = buildBucketFrom(spec);
+  const res = await env.DB.prepare(
+    `${src.cteSql}SELECT a.public_id,
+            COALESCE(a.nickname, 'RetroGeek') AS nickname,
+            r.high_score,
+            r.play_count,
+            r.total_coins,
+            r.best_cleared,
+            r.updated_at
+     ${src.fromSql}
+     WHERE ${src.whereSql}
+     ORDER BY r.high_score DESC, r.best_cleared DESC, r.updated_at ASC, a.public_id ASC
+     LIMIT ?`
+  )
+    .bind(...src.binds, limit)
+    .all<GameBoardRow>();
+  return res.results ?? [];
+}
+
+async function queryBucketPlayerRow(
+  env: Env,
+  spec: BucketFilterSpec,
+  publicIdUpper: string
+): Promise<GameBoardRow | null> {
+  const aliased = buildBucketWhere(spec, "r");
+  return await env.DB.prepare(
+    `SELECT a.public_id,
+            COALESCE(a.nickname, 'RetroGeek') AS nickname,
+            r.high_score,
+            r.play_count,
+            r.total_coins,
+            r.best_cleared,
+            r.updated_at
+     FROM ${aliased.table} r
+     INNER JOIN accounts a ON a.account_id = r.account_id
+     WHERE ${aliased.whereSql} AND UPPER(a.public_id) = ?
+     ORDER BY r.high_score DESC, r.best_cleared DESC, r.updated_at ASC
+     LIMIT 1`
+  )
+    .bind(...aliased.binds, publicIdUpper)
+    .first<GameBoardRow>();
+}
+
+async function countRankAhead(
+  env: Env,
+  spec: BucketFilterSpec,
+  target: RankScoreTarget
+): Promise<number> {
+  const src = buildBucketFrom(spec);
+  const rankRow = await env.DB.prepare(
+    `${src.cteSql}SELECT COUNT(*) + 1 AS rank
+     ${src.fromSql}
+     WHERE ${src.whereSql}
+       AND (r.high_score > ?
+            OR (r.high_score = ? AND r.best_cleared > ?)
+            OR (r.high_score = ? AND r.best_cleared = ? AND r.updated_at < ?)
+            OR (r.high_score = ? AND r.best_cleared = ? AND r.updated_at = ? AND a.public_id < ?))`
+  )
+    .bind(
+      ...src.binds,
+      target.high_score,
+      target.high_score,
+      target.best_cleared,
+      target.high_score,
+      target.best_cleared,
+      target.updated_at,
+      target.high_score,
+      target.best_cleared,
+      target.updated_at,
+      target.public_id
+    )
+    .first<{ rank: number }>();
+  return rankRow?.rank ?? 1;
+}
+
 // ---------- Endpoint Handlers ----------
 
 async function handleAccountLink(request: Request, env: Env): Promise<Response> {
@@ -582,6 +753,25 @@ async function handleAccountLink(request: Request, env: Env): Promise<Response> 
     .bind(account.account_id, week.week_id, MAX_RETURNED_RECORDS)
     .all<WeeklyRecordRow>();
 
+  const mergeLegacySnakeRows = <T extends PersonalRecordRow>(rows: T[]): T[] => {
+    const byKey = new Map<string, T>();
+    for (const row of rows) {
+      const normMap = row.game_id === "snake" && row.map_size === "default" ? "medium" : row.map_size;
+      const weekPart = "week_id" in row ? String((row as unknown as WeeklyRecordRow).week_id) : "";
+      const key = `${weekPart}|${row.game_id}|${normMap}|${row.speed_tier}|${row.accel_bps}`;
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, { ...row, map_size: normMap });
+      } else {
+        existing.high_score = Math.max(existing.high_score, row.high_score);
+        existing.play_count = Math.max(existing.play_count, row.play_count);
+        existing.total_coins = Math.max(existing.total_coins, row.total_coins);
+        existing.best_cleared = Math.max(existing.best_cleared, row.best_cleared);
+      }
+    }
+    return Array.from(byKey.values());
+  };
+
   return jsonResponse({
     ok: true,
     week_id: week.week_id,
@@ -593,8 +783,8 @@ async function handleAccountLink(request: Request, env: Env): Promise<Response> 
       profile_json: account.profile_json,
       profile_updated_at: account.profile_updated_at,
     },
-    personal_records: personalRes.results ?? [],
-    weekly_records: weeklyRes.results ?? [],
+    personal_records: mergeLegacySnakeRows(personalRes.results ?? []),
+    weekly_records: mergeLegacySnakeRows(weeklyRes.results ?? []),
   });
 }
 
@@ -721,17 +911,39 @@ async function handlePostScore(request: Request, env: Env): Promise<Response> {
     body.accel_bps ?? std.accel_bps
   );
 
-  const highScore = toSafeInt(body.high_score ?? body.score, 0, MAX_REASONABLE_SCORE);
-  const playCount = Math.max(1, toSafeInt(body.play_count, 1, MAX_REASONABLE_COINS));
-  const totalCoins = toSafeInt(body.total_coins ?? body.coins, 0, MAX_REASONABLE_COINS);
+  const incomingHighScore = toSafeInt(body.high_score ?? body.score, 0, MAX_REASONABLE_SCORE);
+  let highScore = incomingHighScore;
+  let playCount = Math.max(1, toSafeInt(body.play_count, 1, MAX_REASONABLE_COINS));
+  let totalCoins = toSafeInt(body.total_coins ?? body.coins, 0, MAX_REASONABLE_COINS);
   const bestCleared = toClearedFlag(gameId, body.best_cleared);
+  const includeLegacySnakeDefault = gameId === "snake" && paramKey.map_size === "medium";
+
+  // v1.4.1: Self-heal any legacy snake map_size='default' personal row atomically (only when present)
+  let legacyPersonal: { high_score: number; play_count: number; total_coins: number; updated_at: string } | null = null;
+  if (includeLegacySnakeDefault) {
+    legacyPersonal = await env.DB.prepare(
+      `SELECT high_score, play_count, total_coins, updated_at
+       FROM personal_records
+       WHERE account_id = ? AND game_id = 'snake' AND map_size = 'default'
+         AND speed_tier = ? AND accel_bps = ?`
+    )
+      .bind(account.account_id, paramKey.speed_tier, paramKey.accel_bps)
+      .first<{ high_score: number; play_count: number; total_coins: number; updated_at: string }>();
+    if (legacyPersonal) {
+      highScore = Math.max(highScore, legacyPersonal.high_score);
+      playCount = Math.max(playCount, legacyPersonal.play_count);
+      totalCoins = Math.max(totalCoins, legacyPersonal.total_coins);
+    }
+  }
+  const preserveLegacyPersonalTs =
+    legacyPersonal !== null && legacyPersonal.high_score > incomingHighScore ? legacyPersonal.updated_at : null;
 
   // 1. Lifetime personal_records MAX UPSERT (preserve updated_at tie-breaker unless PB or clear improved)
-  await env.DB.prepare(
+  const personalUpsertStmt = env.DB.prepare(
     `INSERT INTO personal_records
        (account_id, game_id, map_size, speed_tier, accel_bps,
         high_score, play_count, total_coins, best_cleared, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
      ON CONFLICT(account_id, game_id, map_size, speed_tier, accel_bps) DO UPDATE SET
        high_score   = MAX(personal_records.high_score, excluded.high_score),
        play_count   = MAX(personal_records.play_count, excluded.play_count),
@@ -740,22 +952,32 @@ async function handlePostScore(request: Request, env: Env): Promise<Response> {
        updated_at   = CASE
                         WHEN excluded.high_score > personal_records.high_score
                           OR excluded.best_cleared > personal_records.best_cleared
-                        THEN CURRENT_TIMESTAMP
+                        THEN excluded.updated_at
                         ELSE personal_records.updated_at
                       END`
-  )
-    .bind(
-      account.account_id,
-      gameId,
-      paramKey.map_size,
-      paramKey.speed_tier,
-      paramKey.accel_bps,
-      highScore,
-      playCount,
-      totalCoins,
-      bestCleared
-    )
-    .run();
+  ).bind(
+    account.account_id,
+    gameId,
+    paramKey.map_size,
+    paramKey.speed_tier,
+    paramKey.accel_bps,
+    highScore,
+    playCount,
+    totalCoins,
+    bestCleared,
+    preserveLegacyPersonalTs
+  );
+
+  if (legacyPersonal) {
+    const deleteLegacyPersonalStmt = env.DB.prepare(
+      `DELETE FROM personal_records
+       WHERE account_id = ? AND game_id = 'snake' AND map_size = 'default'
+         AND speed_tier = ? AND accel_bps = ?`
+    ).bind(account.account_id, paramKey.speed_tier, paramKey.accel_bps);
+    await env.DB.batch([personalUpsertStmt, deleteLegacyPersonalStmt]);
+  } else {
+    await personalUpsertStmt.run();
+  }
 
   // 2. Weekly seasonal UPSERT (only when payload week_id is omitted or matches server UTC+8 week)
   const week = getUtc8WeekInfo();
@@ -764,27 +986,47 @@ async function handlePostScore(request: Request, env: Env): Promise<Response> {
     payloadWeekId.length === 0 || (WEEK_ID_RE.test(payloadWeekId) && payloadWeekId === week.week_id);
 
   if (shouldUpdateWeekly) {
-    const weeklyHighScore = toSafeInt(
+    const incomingWeeklyHigh = toSafeInt(
       body.weekly_high_score ?? body.high_score ?? body.score,
       0,
       MAX_REASONABLE_SCORE
     );
-    const weeklyPlayCount = Math.max(
+    let weeklyHighScore = incomingWeeklyHigh;
+    let weeklyPlayCount = Math.max(
       1,
       toSafeInt(body.weekly_play_count ?? body.play_count, 1, MAX_REASONABLE_COINS)
     );
-    const weeklyCoins = toSafeInt(
+    let weeklyCoins = toSafeInt(
       body.weekly_coins ?? body.total_coins ?? body.coins,
       0,
       MAX_REASONABLE_COINS
     );
     const weeklyCleared = toClearedFlag(gameId, body.weekly_cleared ?? body.best_cleared);
 
-    await env.DB.prepare(
+    let legacyWeekly: { high_score: number; play_count: number; total_coins: number; updated_at: string } | null = null;
+    if (includeLegacySnakeDefault) {
+      legacyWeekly = await env.DB.prepare(
+        `SELECT high_score, play_count, total_coins, updated_at
+         FROM weekly_records
+         WHERE week_id = ? AND account_id = ? AND game_id = 'snake' AND map_size = 'default'
+           AND speed_tier = ? AND accel_bps = ?`
+      )
+        .bind(week.week_id, account.account_id, paramKey.speed_tier, paramKey.accel_bps)
+        .first<{ high_score: number; play_count: number; total_coins: number; updated_at: string }>();
+      if (legacyWeekly) {
+        weeklyHighScore = Math.max(weeklyHighScore, legacyWeekly.high_score);
+        weeklyPlayCount = Math.max(weeklyPlayCount, legacyWeekly.play_count);
+        weeklyCoins = Math.max(weeklyCoins, legacyWeekly.total_coins);
+      }
+    }
+    const preserveLegacyWeeklyTs =
+      legacyWeekly !== null && legacyWeekly.high_score > incomingWeeklyHigh ? legacyWeekly.updated_at : null;
+
+    const weeklyUpsertStmt = env.DB.prepare(
       `INSERT INTO weekly_records
          (week_id, account_id, game_id, map_size, speed_tier, accel_bps,
           high_score, play_count, total_coins, best_cleared, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
        ON CONFLICT(week_id, account_id, game_id, map_size, speed_tier, accel_bps) DO UPDATE SET
          high_score   = MAX(weekly_records.high_score, excluded.high_score),
          play_count   = MAX(weekly_records.play_count, excluded.play_count),
@@ -793,23 +1035,33 @@ async function handlePostScore(request: Request, env: Env): Promise<Response> {
          updated_at   = CASE
                           WHEN excluded.high_score > weekly_records.high_score
                             OR excluded.best_cleared > weekly_records.best_cleared
-                          THEN CURRENT_TIMESTAMP
+                          THEN excluded.updated_at
                           ELSE weekly_records.updated_at
                         END`
-    )
-      .bind(
-        week.week_id,
-        account.account_id,
-        gameId,
-        paramKey.map_size,
-        paramKey.speed_tier,
-        paramKey.accel_bps,
-        weeklyHighScore,
-        weeklyPlayCount,
-        weeklyCoins,
-        weeklyCleared
-      )
-      .run();
+    ).bind(
+      week.week_id,
+      account.account_id,
+      gameId,
+      paramKey.map_size,
+      paramKey.speed_tier,
+      paramKey.accel_bps,
+      weeklyHighScore,
+      weeklyPlayCount,
+      weeklyCoins,
+      weeklyCleared,
+      preserveLegacyWeeklyTs
+    );
+
+    if (legacyWeekly) {
+      const deleteLegacyWeeklyStmt = env.DB.prepare(
+        `DELETE FROM weekly_records
+         WHERE week_id = ? AND account_id = ? AND game_id = 'snake' AND map_size = 'default'
+           AND speed_tier = ? AND accel_bps = ?`
+      ).bind(week.week_id, account.account_id, paramKey.speed_tier, paramKey.accel_bps);
+      await env.DB.batch([weeklyUpsertStmt, deleteLegacyWeeklyStmt]);
+    } else {
+      await weeklyUpsertStmt.run();
+    }
   }
 
   // 3. Read back canonical lifetime & weekly rows + weekly rank
@@ -851,64 +1103,17 @@ async function handlePostScore(request: Request, env: Env): Promise<Response> {
 
   let rank = 0;
   if (savedWeekly) {
-    const rankRow = await env.DB.prepare(
-      `SELECT COUNT(*) + 1 AS rank
-       FROM weekly_records r
-       INNER JOIN accounts a ON a.account_id = r.account_id
-       WHERE r.week_id = ? AND r.game_id = ? AND r.map_size = ? AND r.speed_tier = ? AND r.accel_bps = ?
-         AND (r.high_score > ?
-              OR (r.high_score = ? AND r.best_cleared > ?)
-              OR (r.high_score = ? AND r.best_cleared = ? AND r.updated_at < ?)
-              OR (r.high_score = ? AND r.best_cleared = ? AND r.updated_at = ? AND a.public_id < ?))`
-    )
-      .bind(
-        week.week_id,
-        gameId,
-        paramKey.map_size,
-        paramKey.speed_tier,
-        paramKey.accel_bps,
-        savedWeekly.high_score,
-        savedWeekly.high_score,
-        savedWeekly.best_cleared,
-        savedWeekly.high_score,
-        savedWeekly.best_cleared,
-        savedWeekly.updated_at,
-        savedWeekly.high_score,
-        savedWeekly.best_cleared,
-        savedWeekly.updated_at,
-        account.public_id
-      )
-      .first<{ rank: number }>();
-    rank = rankRow?.rank ?? 1;
+    rank = await countRankAhead(
+      env,
+      { scope: "weekly", weekId: week.week_id, gameId, paramKey },
+      { ...savedWeekly, public_id: account.public_id }
+    );
   } else if (savedPersonal) {
-    const rankRow = await env.DB.prepare(
-      `SELECT COUNT(*) + 1 AS rank
-       FROM personal_records r
-       INNER JOIN accounts a ON a.account_id = r.account_id
-       WHERE r.game_id = ? AND r.map_size = ? AND r.speed_tier = ? AND r.accel_bps = ?
-         AND (r.high_score > ?
-              OR (r.high_score = ? AND r.best_cleared > ?)
-              OR (r.high_score = ? AND r.best_cleared = ? AND r.updated_at < ?)
-              OR (r.high_score = ? AND r.best_cleared = ? AND r.updated_at = ? AND a.public_id < ?))`
-    )
-      .bind(
-        gameId,
-        paramKey.map_size,
-        paramKey.speed_tier,
-        paramKey.accel_bps,
-        savedPersonal.high_score,
-        savedPersonal.high_score,
-        savedPersonal.best_cleared,
-        savedPersonal.high_score,
-        savedPersonal.best_cleared,
-        savedPersonal.updated_at,
-        savedPersonal.high_score,
-        savedPersonal.best_cleared,
-        savedPersonal.updated_at,
-        account.public_id
-      )
-      .first<{ rank: number }>();
-    rank = rankRow?.rank ?? 1;
+    rank = await countRankAhead(
+      env,
+      { scope: "alltime", weekId: week.week_id, gameId, paramKey },
+      { ...savedPersonal, public_id: account.public_id }
+    );
   }
 
   return jsonResponse({
@@ -942,7 +1147,8 @@ async function handleGetOverallLeaderboard(url: URL, env: Env): Promise<Response
 
   const standardClause = `(
     (r.game_id = 'dino' AND r.map_size = 'medium' AND r.speed_tier = 'medium' AND r.accel_bps = 100) OR
-    (r.game_id IN ('snake', 'tetris', 'mario') AND r.map_size = 'default' AND r.speed_tier = 'medium' AND r.accel_bps = 100)
+    (r.game_id = 'snake' AND r.map_size IN ('medium', 'default') AND r.speed_tier = 'medium' AND r.accel_bps = 100) OR
+    (r.game_id IN ('tetris', 'mario') AND r.map_size = 'default' AND r.speed_tier = 'medium' AND r.accel_bps = 100)
   )`;
 
   const rowsRes =
@@ -986,8 +1192,8 @@ async function handleGetOverallLeaderboard(url: URL, env: Env): Promise<Response
     snake_score: number;
     tetris_score: number;
     mario_score: number;
-    total_coins: number;
-    total_plays: number;
+    coins_by_game: Record<GameId, number>;
+    plays_by_game: Record<GameId, number>;
     updated_at: string;
   }
   const byAccount = new Map<string, PlayerAgg>();
@@ -1008,8 +1214,8 @@ async function handleGetOverallLeaderboard(url: URL, env: Env): Promise<Response
         snake_score: 0,
         tetris_score: 0,
         mario_score: 0,
-        total_coins: 0,
-        total_plays: 0,
+        coins_by_game: { dino: 0, snake: 0, tetris: 0, mario: 0 },
+        plays_by_game: { dino: 0, snake: 0, tetris: 0, mario: 0 },
         updated_at: row.updated_at || "",
       };
       byAccount.set(row.account_id, agg);
@@ -1020,8 +1226,8 @@ async function handleGetOverallLeaderboard(url: URL, env: Env): Promise<Response
     else if (g === "tetris") agg.tetris_score = Math.max(agg.tetris_score, row.high_score);
     else if (g === "mario") agg.mario_score = Math.max(agg.mario_score, row.high_score);
 
-    agg.total_coins += row.total_coins;
-    agg.total_plays += row.play_count;
+    agg.coins_by_game[g] = Math.max(agg.coins_by_game[g], row.total_coins);
+    agg.plays_by_game[g] = Math.max(agg.plays_by_game[g], row.play_count);
     if (row.updated_at && (!agg.updated_at || row.updated_at > agg.updated_at)) {
       agg.updated_at = row.updated_at;
     }
@@ -1039,6 +1245,10 @@ async function handleGetOverallLeaderboard(url: URL, env: Env): Promise<Response
     const marioNorm = calcNorm(agg.mario_score, top1.mario);
     const rawNormSum = dinoNorm + snakeNorm + tetrisNorm + marioNorm;
     const overallScore = Math.round(rawNormSum * 0.25);
+    const totalCoins =
+      agg.coins_by_game.dino + agg.coins_by_game.snake + agg.coins_by_game.tetris + agg.coins_by_game.mario;
+    const totalPlays =
+      agg.plays_by_game.dino + agg.plays_by_game.snake + agg.plays_by_game.tetris + agg.plays_by_game.mario;
 
     return {
       public_id: agg.public_id,
@@ -1053,8 +1263,8 @@ async function handleGetOverallLeaderboard(url: URL, env: Env): Promise<Response
       snake_norm: snakeNorm,
       tetris_norm: tetrisNorm,
       mario_norm: marioNorm,
-      total_coins: agg.total_coins,
-      total_plays: agg.total_plays,
+      total_coins: totalCoins,
+      total_plays: totalPlays,
       updated_at: agg.updated_at,
     };
   });
@@ -1125,68 +1335,12 @@ async function handleGetGameLeaderboard(url: URL, env: Env): Promise<Response> {
   );
   const isStandard = isStandardRankedConfig(gameId, paramKey);
   const week = getUtc8WeekInfo();
+  const bucketSpec: BucketFilterSpec = { scope, weekId: week.week_id, gameId, paramKey };
 
-  const totalRow =
-    scope === "weekly"
-      ? await env.DB.prepare(
-          `SELECT COUNT(*) AS cnt
-           FROM weekly_records
-           WHERE week_id = ? AND game_id = ? AND map_size = ? AND speed_tier = ? AND accel_bps = ?`
-        )
-          .bind(week.week_id, gameId, paramKey.map_size, paramKey.speed_tier, paramKey.accel_bps)
-          .first<{ cnt: number }>()
-      : await env.DB.prepare(
-          `SELECT COUNT(*) AS cnt
-           FROM personal_records
-           WHERE game_id = ? AND map_size = ? AND speed_tier = ? AND accel_bps = ?`
-        )
-          .bind(gameId, paramKey.map_size, paramKey.speed_tier, paramKey.accel_bps)
-          .first<{ cnt: number }>();
+  const totalPlayers = await countBucketPlayers(env, bucketSpec);
+  const boardRows = await queryBucketEntries(env, bucketSpec, limit);
 
-  const rowsRes =
-    scope === "weekly"
-      ? await env.DB.prepare(
-          `SELECT a.public_id,
-                  COALESCE(a.nickname, 'RetroGeek') AS nickname,
-                  r.high_score,
-                  r.play_count,
-                  r.total_coins,
-                  r.best_cleared,
-                  r.updated_at
-           FROM weekly_records r
-           INNER JOIN accounts a ON a.account_id = r.account_id
-           WHERE r.week_id = ? AND r.game_id = ?
-             AND r.map_size = ? AND r.speed_tier = ? AND r.accel_bps = ?
-           ORDER BY r.high_score DESC, r.best_cleared DESC, r.updated_at ASC, a.public_id ASC
-           LIMIT ?`
-        )
-          .bind(
-            week.week_id,
-            gameId,
-            paramKey.map_size,
-            paramKey.speed_tier,
-            paramKey.accel_bps,
-            limit
-          )
-          .all<GameBoardRow>()
-      : await env.DB.prepare(
-          `SELECT a.public_id,
-                  COALESCE(a.nickname, 'RetroGeek') AS nickname,
-                  r.high_score,
-                  r.play_count,
-                  r.total_coins,
-                  r.best_cleared,
-                  r.updated_at
-           FROM personal_records r
-           INNER JOIN accounts a ON a.account_id = r.account_id
-           WHERE r.game_id = ? AND r.map_size = ? AND r.speed_tier = ? AND r.accel_bps = ?
-           ORDER BY r.high_score DESC, r.best_cleared DESC, r.updated_at ASC, a.public_id ASC
-           LIMIT ?`
-        )
-          .bind(gameId, paramKey.map_size, paramKey.speed_tier, paramKey.accel_bps, limit)
-          .all<GameBoardRow>();
-
-  const entries = (rowsRes.results ?? []).map((row, idx) => ({
+  const entries = boardRows.map((row, idx) => ({
     rank: idx + 1,
     public_id: row.public_id,
     nickname: row.nickname,
@@ -1203,115 +1357,11 @@ async function handleGetGameLeaderboard(url: URL, env: Env): Promise<Response> {
     if (inTop) {
       myEntry = inTop;
     } else {
-      const meRow =
-        scope === "weekly"
-          ? await env.DB.prepare(
-              `SELECT a.public_id,
-                      COALESCE(a.nickname, 'RetroGeek') AS nickname,
-                      r.high_score,
-                      r.play_count,
-                      r.total_coins,
-                      r.best_cleared,
-                      r.updated_at
-               FROM weekly_records r
-               INNER JOIN accounts a ON a.account_id = r.account_id
-               WHERE r.week_id = ? AND r.game_id = ?
-                 AND r.map_size = ? AND r.speed_tier = ? AND r.accel_bps = ?
-                 AND UPPER(a.public_id) = ?`
-            )
-              .bind(
-                week.week_id,
-                gameId,
-                paramKey.map_size,
-                paramKey.speed_tier,
-                paramKey.accel_bps,
-                publicIdFilter
-              )
-              .first<GameBoardRow>()
-          : await env.DB.prepare(
-              `SELECT a.public_id,
-                      COALESCE(a.nickname, 'RetroGeek') AS nickname,
-                      r.high_score,
-                      r.play_count,
-                      r.total_coins,
-                      r.best_cleared,
-                      r.updated_at
-               FROM personal_records r
-               INNER JOIN accounts a ON a.account_id = r.account_id
-               WHERE r.game_id = ? AND r.map_size = ? AND r.speed_tier = ? AND r.accel_bps = ?
-                 AND UPPER(a.public_id) = ?`
-            )
-              .bind(
-                gameId,
-                paramKey.map_size,
-                paramKey.speed_tier,
-                paramKey.accel_bps,
-                publicIdFilter
-              )
-              .first<GameBoardRow>();
-
+      const meRow = await queryBucketPlayerRow(env, bucketSpec, publicIdFilter);
       if (meRow) {
-        const aheadRow =
-          scope === "weekly"
-            ? await env.DB.prepare(
-                `SELECT COUNT(*) + 1 AS rank
-                 FROM weekly_records r
-                 INNER JOIN accounts a ON a.account_id = r.account_id
-                 WHERE r.week_id = ? AND r.game_id = ?
-                   AND r.map_size = ? AND r.speed_tier = ? AND r.accel_bps = ?
-                   AND (r.high_score > ?
-                        OR (r.high_score = ? AND r.best_cleared > ?)
-                        OR (r.high_score = ? AND r.best_cleared = ? AND r.updated_at < ?)
-                        OR (r.high_score = ? AND r.best_cleared = ? AND r.updated_at = ? AND a.public_id < ?))`
-              )
-                .bind(
-                  week.week_id,
-                  gameId,
-                  paramKey.map_size,
-                  paramKey.speed_tier,
-                  paramKey.accel_bps,
-                  meRow.high_score,
-                  meRow.high_score,
-                  meRow.best_cleared,
-                  meRow.high_score,
-                  meRow.best_cleared,
-                  meRow.updated_at,
-                  meRow.high_score,
-                  meRow.best_cleared,
-                  meRow.updated_at,
-                  meRow.public_id
-                )
-                .first<{ rank: number }>()
-            : await env.DB.prepare(
-                `SELECT COUNT(*) + 1 AS rank
-                 FROM personal_records r
-                 INNER JOIN accounts a ON a.account_id = r.account_id
-                 WHERE r.game_id = ? AND r.map_size = ? AND r.speed_tier = ? AND r.accel_bps = ?
-                   AND (r.high_score > ?
-                        OR (r.high_score = ? AND r.best_cleared > ?)
-                        OR (r.high_score = ? AND r.best_cleared = ? AND r.updated_at < ?)
-                        OR (r.high_score = ? AND r.best_cleared = ? AND r.updated_at = ? AND a.public_id < ?))`
-              )
-                .bind(
-                  gameId,
-                  paramKey.map_size,
-                  paramKey.speed_tier,
-                  paramKey.accel_bps,
-                  meRow.high_score,
-                  meRow.high_score,
-                  meRow.best_cleared,
-                  meRow.high_score,
-                  meRow.best_cleared,
-                  meRow.updated_at,
-                  meRow.high_score,
-                  meRow.best_cleared,
-                  meRow.updated_at,
-                  meRow.public_id
-                )
-                .first<{ rank: number }>();
-
+        const myRank = await countRankAhead(env, bucketSpec, meRow);
         myEntry = {
-          rank: aheadRow?.rank ?? entries.length + 1,
+          rank: myRank,
           public_id: meRow.public_id,
           nickname: meRow.nickname,
           high_score: meRow.high_score,
@@ -1334,7 +1384,7 @@ async function handleGetGameLeaderboard(url: URL, env: Env): Promise<Response> {
     speed_tier: paramKey.speed_tier,
     accel_bps: paramKey.accel_bps,
     is_standard: isStandard,
-    total_players: totalRow?.cnt ?? entries.length,
+    total_players: totalPlayers || entries.length,
     entries,
     my_entry: myEntry,
   });
@@ -1346,21 +1396,21 @@ async function queryLegacyGameLeaderboard(
   limit: number
 ): Promise<Array<LegacyBoardRow & { rank: number }>> {
   const std = standardParamKeyForGame(gameId);
+  const src = buildBucketFrom({ scope: "alltime", weekId: "", gameId, paramKey: std });
   const result = await env.DB.prepare(
-    `SELECT r.account_id AS device_id,
+    `${src.cteSql}SELECT r.account_id AS device_id,
             a.public_id,
             COALESCE(a.nickname, 'RetroGeek') AS nickname,
             r.high_score,
             r.play_count,
             r.total_coins,
             r.updated_at
-     FROM personal_records r
-     INNER JOIN accounts a ON a.account_id = r.account_id
-     WHERE r.game_id = ? AND r.map_size = ? AND r.speed_tier = ? AND r.accel_bps = ?
+     ${src.fromSql}
+     WHERE ${src.whereSql}
      ORDER BY r.high_score DESC, r.updated_at ASC
      LIMIT ?`
   )
-    .bind(gameId, std.map_size, std.speed_tier, std.accel_bps, limit)
+    .bind(...src.binds, limit)
     .all<LegacyBoardRow>();
 
   return (result.results ?? []).map((row, idx) => ({
@@ -1408,7 +1458,7 @@ export default {
         return jsonResponse({
           ok: true,
           service: "retro-arcade-cloud",
-          version: "1.3.0",
+          version: "1.4.1",
           week_id: week.week_id,
           seconds_until_reset: week.seconds_until_reset,
           server_time: week.server_time,

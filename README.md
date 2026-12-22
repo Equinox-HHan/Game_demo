@@ -1,8 +1,8 @@
-# 🎮 Terminal Retro Arcade v1.4.0 (极客复古终端街机平台)
+# 🎮 Terminal Retro Arcade v1.4.1 (极客复古终端街机平台)
 
 > **纯终端原生 60 FPS 真彩渲染 · 7 套 WCAG 语义主题与统一圆角 UI · 跨终端字体与行高适配 · 经典四合一矩阵 + 云存档排行榜 · 一行命令秒级开玩**
 
-[![Release](https://img.shields.io/badge/Release-v1.4.0-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.4.1-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-cyan?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Database](https://img.shields.io/badge/Database-SQLite%20(Local--First)%20%2B%20Cloudflare%20D1%20(Optional)-orange?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
@@ -24,9 +24,12 @@
 - **半字符真彩差量渲染引擎**：利用 UTF-8 半块字符 `▀` 在单字符格内纵向绘制双像素，配合前后双缓冲差量刷新（Delta Buffering），静止帧输出 0 字节、单像素变更仅输出约 45 字节，彻底消除终端闪烁。
 - **四合一复古游戏矩阵**：
   1. 🦖 **Google 小恐龙（Dino Runner）**：13×13 精致像素暴龙、玩家友好核心复合碰撞体、四挡起始速度与增速倍率 $\alpha$、小/中/大居中固定逻辑场地、低空翼龙下蹲俯冲、昼夜星月交替与扬尘粒子。
-  2. 🐍 **经典贪吃蛇（Snake）**：2×2 宝石自适应网格、2 级连按输入缓冲队列防丢键、同帧防反向自毙锁与限时倒计时金苹果。
+  2. 🐍 **经典贪吃蛇（Snake）**：2×2 宝石网格、小/中/大三挡居中固定场地（终端足够大时锁死画布不拉伸）、2 级连按输入缓冲队列防丢键、同帧防反向自毙锁与限时倒计时金苹果。
   3. 🧱 **经典俄罗斯方块（Tetris）**：12×20 街机宽幅容器、7-Bag 公平发牌、完整 SRS 踢墙旋转、0.5s 触底锁死延迟、Ghost 落点虚影、单次锁存 Hold 暂存与 4 行 `TETRIS!` 爆奖。
   4. 🍄 **像素马里奥（Mario 1-1）**：160×14 World 1-1 关卡、分离轴 AABB 物理 + 土狼时间 + 跳跃预输入 + 台阶圆滑吸附、问号砖顶金币、板栗仔巡逻与踩扁反弹、深渊跨越与终点旗杆滑落通关。
+- **v1.4.1 贪吃蛇三挡固定地图尺寸与画布锁定**：
+  - 🐍 **小/中/大居中固定竞技盘（`Small 28×14` / `Medium 36×18` / `Large 48×24`）**：与小恐龙对齐，对应锁定逻辑画布 `64×42` / `80×50` / `104×62`；当终端实际尺寸 `>=` 所选地图尺寸时**严格锁死居中画布与网格**，拖拽放大终端不再拉伸棋盘，窄终端自动安全夹紧并显示提示；
+  - ⚙️ **全链路配置、榜单与无损迁移**：新增 `[O]` 设置内「贪吃蛇: 固定地图尺寸」、`retro snake --map <small|medium|large>`、`retro config set-map snake <size>`、`[L]` 榜单与个人数据中心 `[M]` 地图筛选，以及旧版 `snake` `default -> medium` 本地与云端自动无损迁移；每日同种挑战锁定标准中地图（`36×18`）。
 - **v1.4.0 视觉排版美学、7 套 WCAG 主题与跨终端字体适配**：
   - 🎨 **7 套语义化 WCAG 对比度主题（默认 `Soft Midnight`）**：在保留经典像素滤镜的同时，将 UI 语义色彩与画面滤镜解耦，新增 `Soft Midnight`（护眼深海蓝，新默认）、`Warm Terminal`（暖棕复古）、`Soft Paper`（护眼浅色日间）三套现代主题，并保留 `NES / Matrix / GameBoy / Amber` 四套经典街机主题（老用户已保存主题完整保留）；按 `T` 随时热切，全 7 套均通过 WCAG 对比度门禁；
   - ✒️ **零泄露 SGR 排版引擎与统一圆角 `UiKit`**：`TerminalCanvas` 支持 `Bold / Dim / Italic / Underline` 排版字重并在切回 `▀` 半字符像素时强制 `\033[0m` 零泄露；支持 `Auto / Rounded (╭─╮) / Sharp (┌─┐) / ASCII (+-+)` 本机边框模式；全面焕新 ASCII 方块渐变大标题、卡带大厅、4 组视觉分组设置面板、6 页签榜单、高亮键帽说明书及四款游戏 HUD（重点修复俄罗斯方块左侧提示暗灰与马里奥蓝天白云顶部 HUD 对比度），且**零改动任何游戏物理手感与像素精灵**；
@@ -66,7 +69,7 @@
 | 游戏 | CLI 直达命令 | 核心机制与亮点 | 状态 |
 | :--- | :--- | :--- | :---: |
 | **Google 小恐龙** | `retro dino` | 13×13 暴龙、宽容复合碰撞体、`S` 空中急坠/下蹲、小/中/大固定场地与昼夜星月 | ✅ v1.2.0 |
-| **经典贪吃蛇** | `retro snake` | 2×2 宝石自适应棋盘、2 级输入缓冲防丢键、每 4 果刷出限时倒计时金苹果 | ✅ v1.0.0 |
+| **经典贪吃蛇** | `retro snake` | 2×2 宝石网格、小/中/大固定场地锁死画布、2 级输入缓冲防丢键与限时倒计时金苹果 | ✅ v1.4.1 |
 | **俄罗斯方块** | `retro tetris` | 12×20 宽幅容器、7-Bag、SRS 踢墙、0.5s 锁死延迟、Ghost 虚影、Hold 暂存 | ✅ v1.0.0 |
 | **像素马里奥** | `retro mario` | 160×14 World 1-1、高频键态采样、土狼时间/台阶吸附、顶砖/踩怪/深渊/旗杆通关 | ✅ v1.0.0 |
 
@@ -106,12 +109,13 @@ retro                 # 进入全屏交互式 ASCII 艺术卡带大厅
 retro lobby           # 同上，显式进入大厅
 retro dino            # 直达 Google 小恐龙
 retro dino --speed high --accel 1.5 --map large  # 自定义挡位/增速倍率/固定地图开局
-retro snake           # 直达经典贪吃蛇（支持 --speed / --accel）
+retro snake --map small --speed high             # 直达经典贪吃蛇（支持 --speed / --accel / --map）
 retro tetris          # 直达俄罗斯方块（支持 --speed / --accel）
 retro mario           # 直达像素马里奥
 retro config set-speed snake high       # 持久化贪吃蛇起始速度挡位
 retro config set-accel dino 0.5         # 持久化小恐龙增速系数 α (0.0=匀速, 1.0=标准)
-retro config set-map small              # 持久化小恐龙固定地图尺寸 (small|medium|large)
+retro config set-map dino small         # 持久化小恐龙固定地图尺寸 (small|medium|large)
+retro config set-map snake large        # 持久化贪吃蛇固定地图尺寸 (small|medium|large)
 retro daily dino      # 进入今日同种挑战（自动加载今日 PB 幽灵）
 retro daily snake --seed lunch        # 自定义约战词与朋友公平同种开跑
 retro mario --ghost ./alice.rghost    # 自动匹配好友 .rghost 种子并同屏追残影
@@ -129,7 +133,7 @@ retro font guide [wt|vscode|macos|linux|conhost]  # 输出各终端可直接复�
 retro config set-theme <midnight|warm|paper|nes|matrix|gameboy|amber>  # 切换 7 套主题
 retro config set-border <auto|rounded|sharp|ascii>  # 切换本机终端边框风格（仅本地生效不上云）
 retro config show     # 查看当前数据库路径、账户、主题、边框、调优与云端绑定状态
-retro --test-all      # 一键运行全量离线自动化自测套件（v1.0 ~ v1.4.0）
+retro --test-all      # 一键运行全量离线自动化自测套件（v1.0 ~ v1.4.1）
 retro --test-cloud <url>  # 对指定本地或线上 Worker 执行全链路 HTTP 联调与方案 A/超时校验
 retro --test-render   # 运行 60 FPS 半字符真彩差量渲染基准测试
 retro help            # 查看完整命令帮助

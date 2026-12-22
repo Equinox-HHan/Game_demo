@@ -214,7 +214,8 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
     } else if (context_id_ == "snake") {
         lines.push_back({zh ? "  - 支持双级连按输入缓冲，高速下可提前连续拐弯。" : "  - 2-step input queue lets you buffer rapid corner turns.", colors::RetroGreen, ManualTone::AccentSuccess});
         lines.push_back({zh ? "  - 每吃 4 颗红苹果刷出限时金苹果，吃掉 +350 分与金币。" : "  - Every 4 apples spawns a timed Golden Apple (+350 & coin).", colors::LightGray, ManualTone::Secondary});
-        lines.push_back({zh ? "  - 在设置 [O] 可独立调四挡起始步频与增速系数 α (0.0x=匀速)。" : "  - Tune Speed Tier & Accel a (0.0x=flat) in [O] Settings (Daily locked).", colors::CyberCyan, ManualTone::Primary});
+        lines.push_back({zh ? "  - 在设置 [O] 可独立调起始步频、增速系数 α 与小/中/大固定场地。" : "  - Tune Speed Tier, Accel a & Fixed S/M/L Arena in [O] Settings.", colors::CyberCyan, ManualTone::Primary});
+        lines.push_back({zh ? "  - 终端>=地图时锁死居中画布不拉伸；每日挑战锁定中速/1.0x/中图(36x18)。" : "  - Locks centered canvas when terminal fits; Daily locks Med / 1.0x / M (36x18).", colors::AmberYellow, ManualTone::AccentWarning});
     } else if (context_id_ == "tetris") {
         lines.push_back({zh ? "  - 内置 SRS 踢墙与 0.5s 触底锁死延迟，贴墙可微调。" : "  - SRS wall-kicks + 0.5s lock delay let you tuck pieces in.", colors::RetroGreen, ManualTone::AccentSuccess});
         lines.push_back({zh ? "  - 一次消 4 行触发 TETRIS 爆奖与额外金币奖励。" : "  - Clear 4 lines at once for TETRIS bonus & extra coins.", colors::LightGray, ManualTone::Secondary});

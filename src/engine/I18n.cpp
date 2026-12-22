@@ -79,6 +79,7 @@ constexpr BilingualEntry kTextTable[static_cast<size_t>(TextId::Count)] = {
     {"Dino: Arena Map Size", "小恐龙: 固定地图尺寸"},
     {"Snake: Start Speed", "贪吃蛇: 起始速度挡位"},
     {"Snake: Accel Factor (a)", "贪吃蛇: 增速系数 α"},
+    {"Snake: Arena Map Size", "贪吃蛇: 固定地图尺寸"},
     {"Tetris: Start Speed", "俄罗斯方块: 起始速度挡位"},
     {"Tetris: Accel Factor (a)", "俄罗斯方块: 增速系数 α"},
     {"Reset Speed & Map Tuning to Defaults", "恢复默认速度与地图参数"},

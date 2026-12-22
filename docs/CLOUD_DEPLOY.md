@@ -320,7 +320,7 @@ SELECT w.game_id, a.public_id, a.nickname, w.high_score, w.play_count, w.best_cl
 FROM weekly_records w
 JOIN accounts a ON a.account_id = w.account_id
 WHERE w.week_id = '2026-W51'
-  AND ((w.game_id = 'dino' AND w.map_size = 'medium') OR (w.game_id != 'dino' AND w.map_size = 'default'))
+  AND ((w.game_id IN ('dino', 'snake') AND w.map_size IN ('medium', 'default')) OR (w.game_id IN ('tetris', 'mario') AND w.map_size = 'default'))
   AND w.speed_tier = 'medium' AND w.accel_bps = 100
 ORDER BY w.game_id, w.high_score DESC;
 

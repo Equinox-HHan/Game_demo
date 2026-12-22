@@ -1980,7 +1980,7 @@ void RunCloudSelfTest(const std::string& mock_url = "") {
         CleanupSqliteTestFiles(db_b);
         CleanupSqliteTestFiles(db_a2);
 
-        // Player A: Standard Dino=2000 (top1), Custom Dino (small/high/137)=9999, Profile ts=1800000500
+        // Player A: Standard Dino=2000 (top1), Custom Dino (small/high/137)=9999, Custom Snake (small/medium/100)=4444, Profile ts=1800000500
         db.Close();
         db.Open(db_a);
         cloud.SetEndpoint(mock_url);
@@ -1996,8 +1996,9 @@ void RunCloudSelfTest(const std::string& mock_url = "") {
         }
         db.SaveRunRecord("dino", RunParamKey{"medium", "medium", 100}, 2000, 10, false);
         db.SaveRunRecord("dino", RunParamKey{"small", "high", 137}, 9999, 5, false);
+        db.SaveRunRecord("snake", RunParamKey{"small", "medium", 100}, 4444, 2, false);
         SyncSummary sa = cloud.SyncAllBlocking(false);
-        if (sa.failed != 0 || sa.succeeded < 2) {
+        if (sa.failed != 0 || sa.succeeded < 3) {
             std::cerr << "[FAIL] Alpha score sync failed! ok=" << sa.succeeded << ", fail=" << sa.failed << std::endl;
             std::exit(1);
         }
@@ -2045,21 +2046,27 @@ void RunCloudSelfTest(const std::string& mock_url = "") {
         std::cout << "  [PASS] Plan-A Overall normalization exact math verified (Alpha=250, Beta=375, top1_dino="
                   << ov_weekly.top1_dino << ", top1_mario=" << ov_weekly.top1_mario << ")" << std::endl;
 
-        // Verify parameter isolation: standard Dino top is 2000 (NOT 9999), custom (small/high/137) top is 9999
-        GameBoardSnapshot dino_std, dino_custom;
+        // Verify parameter isolation: standard Dino top is 2000 (NOT 9999), custom (small/high/137) top is 9999,
+        // custom Snake small map (4444) stays strictly isolated from standard Snake medium map (and legacy map=default query works)
+        GameBoardSnapshot dino_std, dino_custom, snake_small, snake_legacy_default;
         if (!cloud.FetchGameLeaderboardBlocking("dino", LeaderboardScope::Weekly, StandardParamKeyForGame("dino"), 10, dino_std) ||
-            !cloud.FetchGameLeaderboardBlocking("dino", LeaderboardScope::AllTime, RunParamKey{"small", "high", 137}, 10, dino_custom)) {
+            !cloud.FetchGameLeaderboardBlocking("dino", LeaderboardScope::AllTime, RunParamKey{"small", "high", 137}, 10, dino_custom) ||
+            !cloud.FetchGameLeaderboardBlocking("snake", LeaderboardScope::AllTime, RunParamKey{"small", "medium", 100}, 10, snake_small) ||
+            !cloud.FetchGameLeaderboardBlocking("snake", LeaderboardScope::AllTime, RunParamKey{"default", "medium", 100}, 10, snake_legacy_default)) {
             std::cerr << "[FAIL] GET /api/leaderboard/game failed!" << std::endl;
             std::exit(1);
         }
         if (dino_std.entries.empty() || dino_std.entries[0].high_score != 2000 ||
-            dino_custom.entries.empty() || dino_custom.entries[0].high_score != 9999 || dino_custom.is_standard) {
+            dino_custom.entries.empty() || dino_custom.entries[0].high_score != 9999 || dino_custom.is_standard ||
+            snake_small.entries.empty() || snake_small.entries[0].high_score != 4444 || snake_small.is_standard ||
+            !snake_legacy_default.is_standard) {
             std::cerr << "[FAIL] Parameter bucket isolation failed! std_top="
                       << (dino_std.entries.empty() ? -1 : dino_std.entries[0].high_score)
-                      << ", custom_top=" << (dino_custom.entries.empty() ? -1 : dino_custom.entries[0].high_score) << std::endl;
+                      << ", custom_top=" << (dino_custom.entries.empty() ? -1 : dino_custom.entries[0].high_score)
+                      << ", snake_small=" << (snake_small.entries.empty() ? -1 : snake_small.entries[0].high_score) << std::endl;
             std::exit(1);
         }
-        std::cout << "  [PASS] Per-game Weekly/AllTime & param bucket isolation verified (std=2000, custom 1.37x=9999)" << std::endl;
+        std::cout << "  [PASS] Per-game Weekly/AllTime & param bucket isolation verified (dino std=2000, custom 1.37x=9999, snake small=4444)" << std::endl;
 
         // 3.7 跨设备 Sync Code 认领合并 + 404 不覆盖原码 + 服务端 LWW 防旧覆盖
         db.Close();
@@ -2196,7 +2203,7 @@ int RunSyncCommand() {
     WeekInfo week = GetCurrentUtc8WeekInfo();
 
     std::cout << "\n===============================================================\n";
-    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C  v1.4.0\n";
+    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C  v1.4.1\n";
     std::cout << "===============================================================\n";
     std::cout << "  Player    : " << db.GetNickname() << " (#" << db.GetPublicId() << ")\n";
     std::cout << "  Sync Code : " << MaskSyncCode(db.GetSyncCode(), true) << "\n";
@@ -2237,7 +2244,7 @@ int RunSyncCommand() {
         for (const auto& item : summary.items) {
             std::string ptag = (item.game_id == "mario")
                 ? "std"
-                : ((item.game_id == "dino" ? (item.params.map_size.substr(0, 1) + "/") : "") +
+                : ((GameHasMapSize(item.game_id) ? (item.params.map_size.substr(0, 1) + "/") : "") +
                    item.params.speed_tier + "/" + item.params.FormatAccelLabel());
             std::cout << "  " << std::left << std::setw(8) << item.game_id
                       << std::setw(18) << ptag
@@ -2292,13 +2299,13 @@ int RunRankCommand(int argc, char* argv[]) {
                 return 1;
             }
         } else if (al == "--map" && i + 1 < argc) {
-            DinoMapSize ms = DinoMapSize::Medium;
-            if (!GameplayConfig::TryParseDinoMapSize(argv[++i], ms)) {
+            ArenaMapSize ms = ArenaMapSize::Medium;
+            if (!GameplayConfig::TryParseArenaMapSize(argv[++i], ms)) {
                 std::cerr << "[ERROR] Invalid --map value (use: small | medium | large)\n";
                 db.Close();
                 return 1;
             }
-            map_arg = GameplayConfig::DinoMapSizeToString(ms);
+            map_arg = GameplayConfig::ArenaMapSizeToString(ms);
             has_map = true;
         } else if (al == "--speed" && i + 1 < argc) {
             SpeedTier st = SpeedTier::Medium;
@@ -2428,7 +2435,7 @@ int RunRankCommand(int argc, char* argv[]) {
             break;
         }
         RunParamKey key = StandardParamKeyForGame(g);
-        if (has_map && g == "dino") key.map_size = map_arg;
+        if (has_map && GameHasMapSize(g)) key.map_size = map_arg;
         if (has_speed && g != "mario") key.speed_tier = speed_arg;
         if (has_accel && g != "mario") key.accel_bps = accel_bps_arg;
         key = NormalizeParamKey(g, key);
@@ -2523,7 +2530,8 @@ int RunStatsCommand(int argc, char* argv[]) {
             continue;
         }
 
-        std::vector<std::string> maps = (gid == "dino")
+        bool has_maps = GameHasMapSize(gid);
+        std::vector<std::string> maps = has_maps
             ? std::vector<std::string>{"small", "medium", "large"}
             : std::vector<std::string>{"default"};
 
@@ -2538,7 +2546,7 @@ int RunStatsCommand(int argc, char* argv[]) {
                     overflow.push_back(r);
                 }
             }
-            if (gid == "dino" && map_sz != "medium" && grid.empty() && overflow.empty()) {
+            if (has_maps && map_sz != "medium" && grid.empty() && overflow.empty()) {
                 continue; // Keep CLI concise: always print standard medium map; print small/large when played
             }
             std::cout << "\n  [ " << gid << " | map=" << map_sz << " ] (* = Standard Ranked)\n";
@@ -2549,7 +2557,7 @@ int RunStatsCommand(int argc, char* argv[]) {
             }
             std::cout << "\n";
 
-            bool is_std_map = (gid != "dino" || map_sz == "medium");
+            bool is_std_map = (!has_maps || map_sz == "medium");
             for (int s = 0; s < 4; ++s) {
                 std::cout << "    " << speed_labels[s] << "  ";
                 for (int bps : kPresetAccelBps) {
@@ -2922,24 +2930,54 @@ int RunConfigCommand(int argc, char* argv[]) {
         std::cout << "[OK] " << gid << " accel alpha saved: " << GameplayConfig::FormatAccelAlpha(alpha) << "\n";
         std::cout << "     Effect: " << GameplayConfig::DescribeAccelAlphaEffect(gid, alpha) << "\n";
     } else if (action == "set-map" && argc >= 4) {
-        DinoMapSize sz = DinoMapSize::Medium;
-        if (!GameplayConfig::TryParseDinoMapSize(argv[3], sz)) {
-            std::cerr << "[ERROR] Invalid Dino map size: " << argv[3]
+        std::string gid = "dino";
+        std::string raw_sz;
+        if (argc >= 5) {
+            gid = toLowerAscii(argv[3]);
+            if (gid != "dino" && gid != "snake") {
+                std::cerr << "[ERROR] Map size supports: dino, snake (use: retro config set-map <dino|snake> <small|medium|large>)\n";
+                db.Close();
+                return 1;
+            }
+            raw_sz = argv[4];
+        } else {
+            std::string arg3_l = toLowerAscii(argv[3]);
+            if (arg3_l == "dino" || arg3_l == "snake") {
+                std::cerr << "[ERROR] Missing map size for " << arg3_l
+                          << " (use: retro config set-map " << arg3_l << " <small|medium|large>)\n";
+                db.Close();
+                return 1;
+            }
+            raw_sz = argv[3];
+        }
+        ArenaMapSize sz = ArenaMapSize::Medium;
+        if (!GameplayConfig::TryParseArenaMapSize(raw_sz, sz)) {
+            std::cerr << "[ERROR] Invalid " << gid << " map size: " << raw_sz
                       << " (use: small | medium | large)\n";
             db.Close();
             return 1;
         }
         GameplayConfig::Instance().LoadFromDatabase();
-        GameplayConfig::Instance().SetDinoMapSize(sz, true);
-        db.MarkProfileDirty();
-        DinoMapDims dims = GameplayConfig::GetDinoMapDims(sz);
-        std::cout << "[OK] Dino fixed map size saved: " << GameplayConfig::DinoMapSizeToString(sz)
-                  << " (" << dims.width << "x" << dims.height << ")\n";
-        std::cout << "     Effect: " << GameplayConfig::DescribeDinoMapSizeEffect(sz) << "\n";
+        if (gid == "snake") {
+            GameplayConfig::Instance().SetSnakeMapSize(sz, true);
+            db.MarkProfileDirty();
+            SnakeMapDims dims = GameplayConfig::GetSnakeMapDims(sz);
+            std::cout << "[OK] Snake fixed map size saved: " << GameplayConfig::SnakeMapSizeToString(sz)
+                      << " (" << dims.grid_w << "x" << dims.grid_h << " grid, "
+                      << dims.arena_w << "x" << dims.arena_h << " locked canvas)\n";
+            std::cout << "     Effect: " << GameplayConfig::DescribeSnakeMapSizeEffect(sz) << "\n";
+        } else {
+            GameplayConfig::Instance().SetDinoMapSize(sz, true);
+            db.MarkProfileDirty();
+            DinoMapDims dims = GameplayConfig::GetDinoMapDims(sz);
+            std::cout << "[OK] Dino fixed map size saved: " << GameplayConfig::DinoMapSizeToString(sz)
+                      << " (" << dims.width << "x" << dims.height << ")\n";
+            std::cout << "     Effect: " << GameplayConfig::DescribeDinoMapSizeEffect(sz) << "\n";
+        }
     } else if (action == "reset-tuning") {
         GameplayConfig::Instance().ResetToDefaults(true);
         db.MarkProfileDirty();
-        std::cout << "[OK] All game speed tiers, accel alpha (1.0x) & Dino map size (medium) reset to defaults.\n";
+        std::cout << "[OK] All game speed tiers, accel alpha (1.0x) & Dino/Snake map sizes (medium) reset to defaults.\n";
     } else if (action == "show") {
         std::string ep = cloud.GetEndpoint();
         std::string key = cloud.GetApiKey();
@@ -2953,11 +2991,12 @@ int RunConfigCommand(int argc, char* argv[]) {
         GameSpeedConfig ss = gc.GetSpeedConfig("snake");
         GameSpeedConfig ts = gc.GetSpeedConfig("tetris");
         DinoMapDims ddims = GameplayConfig::GetDinoMapDims(gc.GetDinoMapSize());
+        SnakeMapDims sdims = GameplayConfig::GetSnakeMapDims(gc.GetSnakeMapSize());
         DinoSpeedParams dp = GameplayConfig::GetDinoSpeedParams(ds.tier);
         SnakeSpeedParams sp = GameplayConfig::GetSnakeSpeedParams(ss.tier);
         TetrisSpeedParams tp = GameplayConfig::GetTetrisSpeedParams(ts.tier);
         std::cout << "\n=======================================================\n";
-        std::cout << "   R E T R O   A R C A D E   //   C O N F I G  v1.4.0\n";
+        std::cout << "   R E T R O   A R C A D E   //   C O N F I G  v1.4.1\n";
         std::cout << "=======================================================\n";
         std::cout << "  DB Path        : " << db.GetDbPath() << "\n";
         std::cout << "  Device ID      : " << db.GetDeviceId() << "\n";
@@ -2990,7 +3029,10 @@ int RunConfigCommand(int argc, char* argv[]) {
         std::cout << "  Snake          : speed=" << GameplayConfig::SpeedTierToString(ss.tier)
                   << " (" << static_cast<int>(std::round(sp.base_interval * 1000.0f)) << "->"
                   << static_cast<int>(std::round(sp.min_interval * 1000.0f)) << " ms)"
-                  << ", alpha=" << GameplayConfig::FormatAccelAlpha(ss.accel_alpha) << "\n";
+                  << ", alpha=" << GameplayConfig::FormatAccelAlpha(ss.accel_alpha)
+                  << ", map=" << GameplayConfig::SnakeMapSizeToString(gc.GetSnakeMapSize())
+                  << " (" << sdims.grid_w << "x" << sdims.grid_h << " grid / "
+                  << sdims.arena_w << "x" << sdims.arena_h << ")\n";
         std::cout << "  Tetris         : speed=" << GameplayConfig::SpeedTierToString(ts.tier)
                   << " (" << static_cast<int>(std::round(tp.base_interval * 1000.0f)) << "->"
                   << static_cast<int>(std::round(tp.min_interval * 1000.0f)) << " ms)"
@@ -3014,7 +3056,7 @@ int RunConfigCommand(int argc, char* argv[]) {
            << "  retro config show\n"
            << "  retro config set-speed <dino|snake|tetris> <low|medium|high|extra_high>\n"
            << "  retro config set-accel <dino|snake|tetris> <0.0..3.0>\n"
-           << "  retro config set-map <small|medium|large>\n"
+           << "  retro config set-map [dino|snake] <small|medium|large>\n"
            << "  retro config reset-tuning\n"
            << "  retro config set-url <https://your-worker.workers.dev>\n"
            << "  retro config clear-url\n"
@@ -3135,17 +3177,22 @@ int RunDirectGameCli(const std::string& game_id,
             gameplay_ov.has_accel_alpha = true;
             gameplay_ov.accel_alpha = alpha;
         } else if (opt == "--map" && i + 1 < argc) {
-            if (game_id != "dino") {
-                std::cerr << "[Retro Arcade] --map is only supported for dino (small | medium | large).\n";
+            if (!GameHasMapSize(game_id)) {
+                std::cerr << "[Retro Arcade] --map is supported for dino and snake (small | medium | large).\n";
                 return 1;
             }
-            DinoMapSize sz = DinoMapSize::Medium;
-            if (!GameplayConfig::TryParseDinoMapSize(argv[++i], sz)) {
+            ArenaMapSize sz = ArenaMapSize::Medium;
+            if (!GameplayConfig::TryParseArenaMapSize(argv[++i], sz)) {
                 std::cerr << "[Retro Arcade] Invalid --map value (use: small | medium | large).\n";
                 return 1;
             }
-            gameplay_ov.has_dino_map_size = true;
-            gameplay_ov.dino_map_size = sz;
+            if (game_id == "dino") {
+                gameplay_ov.has_dino_map_size = true;
+                gameplay_ov.dino_map_size = sz;
+            } else {
+                gameplay_ov.has_snake_map_size = true;
+                gameplay_ov.snake_map_size = sz;
+            }
         } else {
             std::cerr << "[Retro Arcade] Unknown or incomplete option: " << opt << "\n";
             return 1;
@@ -3190,7 +3237,7 @@ int RunDirectGameCli(const std::string& game_id,
     }
 
     if (cfg.IsDaily() && gameplay_ov.HasAny()) {
-        std::cout << "[Retro Arcade] Note: Daily Challenge locks standard speed (medium), accel (1.0x) and Dino map (medium).\n";
+        std::cout << "[Retro Arcade] Note: Daily Challenge locks standard speed (medium), accel (1.0x) and fixed map (medium).\n";
     }
 
     RunGameHost(std::move(game), custom_w, custom_h, &cfg, ext_ptr,
@@ -3802,9 +3849,9 @@ void RunV120TuningAndFixesSelfTest() {
             std::exit(1);
         }
 
-        // 4. 每日同种挑战强制锁定标准参数 (Medium / α=1.0x / Dino Medium 120x54)
+        // 4. 每日同种挑战强制锁定标准参数 (Medium / α=1.0x / Dino Medium 120x54 / Snake Medium 36x18)
         ChallengeConfig daily_cfg{RunMode::Daily, "2026-12-20", 12345u, true, false};
-        GameplayOverride cli_ov{true, SpeedTier::ExtraHigh, true, 2.5f, true, DinoMapSize::Large};
+        GameplayOverride cli_ov{true, SpeedTier::ExtraHigh, true, 2.5f, true, DinoMapSize::Large, true, SnakeMapSize::Large};
 
         DinoGame d_daily;
         d_daily.ConfigureChallenge(daily_cfg);
@@ -3824,8 +3871,11 @@ void RunV120TuningAndFixesSelfTest() {
         s_daily.Init(120, 80);
         if (s_daily.GetActiveSpeedTier() != SpeedTier::Medium ||
             std::abs(s_daily.GetActiveAccelAlpha() - 1.0f) > 0.001f ||
+            s_daily.GetActiveMapSize() != SnakeMapSize::Medium ||
+            s_daily.GetGridW() != 36 || s_daily.GetGridH() != 18 ||
+            s_daily.GetArenaWidth() != 80 || s_daily.GetArenaHeight() != 50 ||
             std::abs(s_daily.GetStepInterval() - 0.095f) > 0.001f) {
-            std::cerr << "[FAIL] Snake Daily mode failed to lock standard Medium/1.0x!" << std::endl;
+            std::cerr << "[FAIL] Snake Daily mode failed to lock standard Medium/1.0x/Medium!" << std::endl;
             std::exit(1);
         }
 
@@ -4044,17 +4094,25 @@ void RunCloudTypesAndWeekSelfTest() {
     RunParamKey std_snake = StandardParamKeyForGame("snake");
     if (!IsStandardRankedConfig("dino", std_dino) ||
         !IsStandardRankedConfig("snake", std_snake) ||
+        std_snake.map_size != "medium" ||
         IsStandardRankedConfig("dino", RunParamKey{"small", "medium", 100}) ||
+        IsStandardRankedConfig("snake", RunParamKey{"large", "medium", 100}) ||
         IsStandardRankedConfig("tetris", RunParamKey{"default", "high", 100})) {
         std::cerr << "[FAIL] IsStandardRankedConfig predicate failed!" << std::endl;
         std::exit(1);
     }
     RunParamKey norm_mario = NormalizeParamKey("mario", RunParamKey{"large", "extra_high", 250});
     RunParamKey norm_snake = NormalizeParamKey("snake", RunParamKey{"small", "xhigh", 999});
+    RunParamKey norm_snake_legacy = NormalizeParamKey("snake", RunParamKey{"default", "medium", 100});
+    RunParamKey norm_tetris = NormalizeParamKey("tetris", RunParamKey{"small", "high", 150});
     if (!(norm_mario == RunParamKey{"default", "medium", 100}) ||
-        norm_snake.map_size != "default" || norm_snake.speed_tier != "extra_high" || norm_snake.accel_bps != 300) {
+        norm_snake.map_size != "small" || norm_snake.speed_tier != "extra_high" || norm_snake.accel_bps != 300 ||
+        norm_snake_legacy.map_size != "medium" ||
+        norm_tetris.map_size != "default") {
         std::cerr << "[FAIL] NormalizeParamKey failed! mario=" << norm_mario.ToCanonicalKey()
-                  << ", snake=" << norm_snake.ToCanonicalKey() << std::endl;
+                  << ", snake=" << norm_snake.ToCanonicalKey()
+                  << ", snake_legacy=" << norm_snake_legacy.ToCanonicalKey()
+                  << ", tetris=" << norm_tetris.ToCanonicalKey() << std::endl;
         std::exit(1);
     }
 
@@ -4974,10 +5032,361 @@ void RunTerminalFontAdapterSelfTest() {
     std::cout << "[PASS] SettingsOverlay grouped rows, local-only border toggle & FontCheckOverlay multi-viewport verified" << std::endl;
 }
 
+// v1.4.1 自测套件: 贪吃蛇三挡固定地图 (S/M/L)、终端 >= 地图锁死画布、窄屏夹紧、旧库 default->medium 迁移与设置/榜单联动
+void RunV141SnakeFixedArenaSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.4.1] Running Snake Fixed S/M/L Arena, Canvas Lock & Migration Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    const std::string db_file = "test_v141_snake_map.db";
+    CleanupSqliteTestFiles(db_file);
+    LocalDatabase& db = LocalDatabase::Instance();
+    db.Close();
+    if (!db.Open(db_file)) {
+        std::cerr << "[FAIL] Failed to open " << db_file << std::endl;
+        std::exit(1);
+    }
+    CloudSyncWorker::Instance().SetEndpoint("offline");
+
+    GameplayConfig& gc = GameplayConfig::Instance();
+    gc.ResetToDefaults(true);
+
+    // 1. 三挡地图尺寸、居中锁定与放缩不变性（终端 >= 地图尺寸时锁死画布与网格）
+    {
+        struct Case {
+            SnakeMapSize sz;
+            int exp_gw, exp_gh, exp_aw, exp_ah;
+        };
+        const Case cases[3] = {
+            {SnakeMapSize::Small,  28, 14,  64, 42},
+            {SnakeMapSize::Medium, 36, 18,  80, 50},
+            {SnakeMapSize::Large,  48, 24, 104, 62},
+        };
+        for (const auto& c : cases) {
+            gc.SetSnakeMapSize(c.sz, true);
+            SnakeGame snake;
+            snake.Init(140, 80);
+            if (snake.GetActiveMapSize() != c.sz ||
+                snake.GetGridW() != c.exp_gw || snake.GetGridH() != c.exp_gh ||
+                snake.GetArenaWidth() != c.exp_aw || snake.GetArenaHeight() != c.exp_ah ||
+                snake.IsArenaClamped()) {
+                std::cerr << "[FAIL] Snake map dims mismatch for " << GameplayConfig::SnakeMapSizeToString(c.sz)
+                          << "! grid=" << snake.GetGridW() << "x" << snake.GetGridH()
+                          << ", arena=" << snake.GetArenaWidth() << "x" << snake.GetArenaHeight() << std::endl;
+                std::exit(1);
+            }
+            GridPoint head_before = snake.GetHeadPos();
+            GridPoint food_before = snake.GetFoodPos();
+
+            // 拖拽放大终端至 180x96：网格与逻辑画布严格锁死，仅重新居中，蛇与食物坐标纹丝不动
+            snake.OnResize(180, 96);
+            int exp_ox = (180 - c.exp_aw) / 2;
+            int exp_oy = ((96 - c.exp_ah) / 2) & ~1;
+            if (snake.GetGridW() != c.exp_gw || snake.GetGridH() != c.exp_gh ||
+                snake.GetArenaWidth() != c.exp_aw || snake.GetArenaHeight() != c.exp_ah ||
+                snake.GetArenaOffsetX() != exp_ox || snake.GetArenaOffsetY() != exp_oy ||
+                snake.IsArenaClamped() ||
+                snake.GetHeadPos() != head_before || snake.GetFoodPos() != food_before) {
+                std::cerr << "[FAIL] Snake canvas/grid was not locked on terminal enlarge! grid="
+                          << snake.GetGridW() << "x" << snake.GetGridH()
+                          << ", ox=" << snake.GetArenaOffsetX() << ", oy=" << snake.GetArenaOffsetY() << std::endl;
+                std::exit(1);
+            }
+
+            // 缩小终端但仍等于地图尺寸：依然锁死不夹紧
+            snake.OnResize(c.exp_aw, c.exp_ah);
+            if (snake.IsArenaClamped() ||
+                snake.GetGridW() != c.exp_gw || snake.GetGridH() != c.exp_gh ||
+                snake.GetArenaOffsetX() != 0 || snake.GetArenaOffsetY() != 0) {
+                std::cerr << "[FAIL] Snake exact-fit terminal should not clamp!" << std::endl;
+                std::exit(1);
+            }
+
+            // 7 套主题全量渲染无越界（含 Soft Paper 浅色主题）
+            TerminalCanvas rc(140, 80);
+            snake.OnResize(140, 80);
+            for (int ti = 0; ti < kPaletteThemeCount; ++ti) {
+                rc.SetPalette(static_cast<PaletteTheme>(ti));
+                snake.Render(rc);
+            }
+        }
+    }
+    std::cout << "[PASS] Snake S/M/L fixed grids (28x14 / 36x18 / 48x24), canvas lock & 7-theme render verified" << std::endl;
+
+    // 2. 窄终端安全夹紧、极矮画布 (24x20) 边界守卫与局内大->小热切夹紧
+    {
+        gc.SetSnakeMapSize(SnakeMapSize::Large, true);
+        SnakeGame snake;
+        snake.Init(120, 80);
+        snake.OnResize(80, 44);
+        if (!snake.IsArenaClamped() || snake.GetArenaWidth() != 80 || snake.GetArenaHeight() != 44 ||
+            snake.GetGridW() > 36 || snake.GetGridH() > 15) {
+            std::cerr << "[FAIL] Snake Large arena did not safely clamp on 80x44! arena="
+                      << snake.GetArenaWidth() << "x" << snake.GetArenaHeight()
+                      << ", grid=" << snake.GetGridW() << "x" << snake.GetGridH() << std::endl;
+            std::exit(1);
+        }
+        TerminalCanvas c_narrow(80, 44);
+        snake.Render(c_narrow);
+
+        // 极小视口 (24x20) 必须严守 arena <= canvas 且出生蛇身无负坐标
+        SnakeGame tiny;
+        tiny.Init(24, 20);
+        if (!tiny.IsArenaClamped() || tiny.GetArenaWidth() > 24 || tiny.GetArenaHeight() > 20 ||
+            tiny.GetHeadPos().x < 0 || tiny.GetHeadPos().x >= tiny.GetGridW() ||
+            tiny.GetHeadPos().y < 0 || tiny.GetHeadPos().y >= tiny.GetGridH()) {
+            std::cerr << "[FAIL] Snake tiny viewport (24x20) violated bounds!" << std::endl;
+            std::exit(1);
+        }
+        TerminalCanvas c_tiny(24, 20);
+        tiny.Render(c_tiny);
+
+        // CLI --map Large 启动后，将蛇走出 Small (28x14) 边界并拐弯，再局内 [O] 切至 Small 触发 RefreshGameplayConfig：
+        // 必须安全平移保持所有蛇身互不重叠、不越界，且下一步不会发生冤死自撞
+        GameplayOverride ov{true, SpeedTier::High, true, 1.5f, false, DinoMapSize::Medium, true, SnakeMapSize::Large};
+        SnakeGame live_switch;
+        live_switch.SetGameplayOverride(ov);
+        live_switch.Init(140, 80);
+        if (live_switch.GetActiveMapSize() != SnakeMapSize::Large || live_switch.GetGridW() != 48) {
+            std::cerr << "[FAIL] Snake CLI GameplayOverride --map Large did not apply!" << std::endl;
+            std::exit(1);
+        }
+        // 先向右推进至 x >= 34 (远超 Small 28 宽边界)，再向下弯折并吃果增长，模拟真实越界蛇形
+        live_switch.ForceSetFoodPos({0, 0}); // 避开路径
+        for (int s = 0; s < 18; ++s) live_switch.ForceStep();
+        live_switch.SimulateDirection(SnakeDir::Down);
+        live_switch.ForceStep();
+        live_switch.ForceStep();
+        live_switch.SimulateDirection(SnakeDir::Left);
+        live_switch.ForceStep();
+        if (live_switch.IsGameOver() || live_switch.GetHeadPos().x < 30) {
+            std::cerr << "[FAIL] Snake failed to advance into Large outer zone before live shrink!" << std::endl;
+            std::exit(1);
+        }
+        gc.SetSnakeMapSize(SnakeMapSize::Small, true);
+        live_switch.RefreshGameplayConfig();
+        const auto& segs = live_switch.GetSnakeSegments();
+        if (live_switch.GetActiveMapSize() != SnakeMapSize::Small || live_switch.GetGridW() != 28 ||
+            live_switch.GetGridH() != 14 || segs.size() != 4 ||
+            live_switch.GetFoodPos().x < 0 || live_switch.GetFoodPos().x >= 28 ||
+            live_switch.GetFoodPos().y < 0 || live_switch.GetFoodPos().y >= 14) {
+            std::cerr << "[FAIL] Snake RefreshGameplayConfig did not switch Large->Small safely!" << std::endl;
+            std::exit(1);
+        }
+        for (size_t i = 0; i < segs.size(); ++i) {
+            if (segs[i].x < 0 || segs[i].x >= 28 || segs[i].y < 0 || segs[i].y >= 14) {
+                std::cerr << "[FAIL] Snake segment out of bounds after Large->Small switch!" << std::endl;
+                std::exit(1);
+            }
+            for (size_t j = i + 1; j < segs.size(); ++j) {
+                if (segs[i] == segs[j]) {
+                    std::cerr << "[FAIL] Snake segments collapsed into duplicate cells on shrink!" << std::endl;
+                    std::exit(1);
+                }
+            }
+        }
+        // 切换后继续推进一步，绝不能因重叠导致误判自撞死亡
+        live_switch.ForceStep();
+        if (live_switch.IsGameOver()) {
+            std::cerr << "[FAIL] Snake suffered unfair self/wall collision right after Large->Small shrink!" << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] Snake narrow clamp, tiny 24x20 bounds & live Large->Small rigid-shift verified" << std::endl;
+
+    // 3. SnakeGame 自定义地图落盘至对应参数桶 + tuning.snake.map_size SQLite/Profile 持久化 + 旧库 default->medium 迁移
+    {
+        gc.ResetToDefaults(true);
+        gc.SetSnakeMapSize(SnakeMapSize::Small, true);
+        gc.ResetToDefaults(false);
+        gc.LoadFromDatabase();
+        if (gc.GetSnakeMapSize() != SnakeMapSize::Small) {
+            std::cerr << "[FAIL] tuning.snake.map_size SQLite reload failed!" << std::endl;
+            std::exit(1);
+        }
+        ProfileSnapshot prof_snap = db.ExportProfileSnapshot();
+        if (prof_snap.profile_json.find("\"tuning.snake.map_size\":\"small\"") == std::string::npos) {
+            std::cerr << "[FAIL] ExportProfileSnapshot missing tuning.snake.map_size! json="
+                      << prof_snap.profile_json << std::endl;
+            std::exit(1);
+        }
+        SnakeMapSize parsed = SnakeMapSize::Medium;
+        if (!GameplayConfig::TryParseSnakeMapSize("s", parsed) || parsed != SnakeMapSize::Small ||
+            !GameplayConfig::TryParseSnakeMapSize("large", parsed) || parsed != SnakeMapSize::Large ||
+            GameplayConfig::TryParseSnakeMapSize("xxl", parsed)) {
+            std::cerr << "[FAIL] TryParseSnakeMapSize strict parser failed!" << std::endl;
+            std::exit(1);
+        }
+
+        // 验证 Snake 吃果后撞墙死亡，自动落盘至 (snake, small, high, 150) 桶
+        GameplayOverride ov{true, SpeedTier::High, true, 1.5f, false, DinoMapSize::Medium, true, SnakeMapSize::Small};
+        SnakeGame s_run;
+        s_run.SetGameplayOverride(ov);
+        s_run.Init(120, 80);
+        GridPoint h = s_run.GetHeadPos();
+        s_run.ForceSetFoodPos({h.x + 1, h.y});
+        s_run.ForceStep(); // score = 100
+        for (int step = 0; step < 40 && !s_run.IsGameOver(); ++step) {
+            s_run.ForceStep();
+        }
+        if (!s_run.IsGameOver() || db.GetParamHighScore("snake", RunParamKey{"small", "high", 150}) < 100) {
+            std::cerr << "[FAIL] SnakeGame did not persist score under active (small, high, 150) bucket!" << std::endl;
+            std::exit(1);
+        }
+
+        // 验证旧版 v1.3.0/v1.4.0 数据库中 snake (map_size='default') 与已有 'medium' 冲突时 MAX 合并迁移全表覆盖
+        db.Close();
+        {
+            sqlite3* raw = nullptr;
+            if (sqlite3_open(db_file.c_str(), &raw) != SQLITE_OK || !raw) {
+                std::cerr << "[FAIL] Raw sqlite open failed for snake migration test!" << std::endl;
+                std::exit(1);
+            }
+            const char* seed_legacy = R"(
+                INSERT OR REPLACE INTO personal_records
+                    (game_id, map_size, speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared)
+                VALUES ('snake', 'medium', 'medium', 100, 1200, 12, 5, 0);
+                INSERT OR REPLACE INTO personal_records
+                    (game_id, map_size, speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared)
+                VALUES ('snake', 'default', 'medium', 100, 2750, 9, 14, 0);
+                INSERT OR REPLACE INTO weekly_records
+                    (week_id, game_id, map_size, speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared)
+                VALUES ('2026-W52', 'snake', 'medium', 'medium', 100, 900, 6, 3, 0);
+                INSERT OR REPLACE INTO weekly_records
+                    (week_id, game_id, map_size, speed_tier, accel_bps, high_score, play_count, total_coins, best_cleared)
+                VALUES ('2026-W52', 'snake', 'default', 'medium', 100, 1850, 4, 6, 0);
+                INSERT OR REPLACE INTO record_sync_queue
+                    (game_id, map_size, speed_tier, accel_bps, week_id, synced, retry_count, last_error)
+                VALUES ('snake', 'medium', 'medium', 100, '2026-W52', 1, 0, '');
+                INSERT OR REPLACE INTO record_sync_queue
+                    (game_id, map_size, speed_tier, accel_bps, week_id, synced, retry_count, last_error)
+                VALUES ('snake', 'default', 'medium', 100, '2026-W52', 0, 0, '');
+            )";
+            sqlite3_exec(raw, seed_legacy, nullptr, nullptr, nullptr);
+            sqlite3_close(raw);
+        }
+        if (!db.Open(db_file)) {
+            std::cerr << "[FAIL] Reopen failed after injecting legacy snake default rows!" << std::endl;
+            std::exit(1);
+        }
+        if (db.GetParamHighScore("snake", StandardParamKeyForGame("snake")) != 2750) {
+            std::cerr << "[FAIL] Legacy snake map_size='default' did not MAX-merge to 'medium'! got="
+                      << db.GetParamHighScore("snake", StandardParamKeyForGame("snake")) << std::endl;
+            std::exit(1);
+        }
+        auto all_snake = db.GetPersonalRecords("snake");
+        bool checked_personal_max = false;
+        for (const auto& r : all_snake) {
+            if (r.params.map_size == "default") {
+                std::cerr << "[FAIL] Stale snake map_size='default' row remained in personal_records!" << std::endl;
+                std::exit(1);
+            }
+            if (r.params == StandardParamKeyForGame("snake") &&
+                r.high_score == 2750 && r.play_count == 12 && r.total_coins == 14) {
+                checked_personal_max = true;
+            }
+        }
+        auto wk_snake = db.GetWeeklyRecords("2026-W52", "snake");
+        bool checked_weekly_max = false;
+        for (const auto& r : wk_snake) {
+            if (r.params.map_size == "default") {
+                std::cerr << "[FAIL] Stale snake map_size='default' row remained in weekly_records!" << std::endl;
+                std::exit(1);
+            }
+            if (r.params == StandardParamKeyForGame("snake") &&
+                r.high_score == 1850 && r.play_count == 6 && r.total_coins == 6) {
+                checked_weekly_max = true;
+            }
+        }
+        auto pending_q = db.GetPendingParamSyncRecords();
+        bool checked_queue_migrated = false;
+        for (const auto& q : pending_q) {
+            if (q.game_id == "snake" && q.params.map_size == "default") {
+                std::cerr << "[FAIL] Stale snake map_size='default' row remained in record_sync_queue!" << std::endl;
+                std::exit(1);
+            }
+            if (q.game_id == "snake" && q.params == StandardParamKeyForGame("snake")) {
+                checked_queue_migrated = true;
+            }
+        }
+        if (!checked_personal_max || !checked_weekly_max || !checked_queue_migrated) {
+            std::cerr << "[FAIL] Snake default->medium conflict MAX merge incomplete! personal=" << checked_personal_max
+                      << ", weekly=" << checked_weekly_max << ", queue=" << checked_queue_migrated << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] Snake map/profile persistence, custom-bucket SaveRunRecord & full 3-table default->medium MAX migration verified" << std::endl;
+
+    // 4. SettingsOverlay RowSnakeMapSize 与 LeaderboardCenter Snake [M] 地图筛选联动验证
+    {
+        gc.ResetToDefaults(true);
+        TerminalCanvas canvas(100, 56);
+        SettingsOverlay settings;
+        settings.Open();
+        settings.SelectRow(SettingsOverlay::RowSnakeMapSize);
+        settings.HandleInput(KeyCode::Right, canvas); // Medium -> Large
+        if (gc.GetSnakeMapSize() != SnakeMapSize::Large || !settings.ConsumeTuningChanged()) {
+            std::cerr << "[FAIL] SettingsOverlay RowSnakeMapSize right-step failed!" << std::endl;
+            std::exit(1);
+        }
+        I18n::Instance().SetPreference(LangPreference::Zh, false);
+        std::string zh_h = settings.GetCurrentRowHint();
+        I18n::Instance().SetPreference(LangPreference::En, false);
+        std::string en_h = settings.GetCurrentRowHint();
+        if (zh_h.empty() || en_h.empty()) {
+            std::cerr << "[FAIL] SettingsOverlay RowSnakeMapSize bilingual hint missing!" << std::endl;
+            std::exit(1);
+        }
+        settings.Render(canvas);
+        settings.SelectRow(SettingsOverlay::RowResetTuning);
+        settings.HandleInput(KeyCode::Enter, canvas);
+        if (gc.GetSnakeMapSize() != SnakeMapSize::Medium) {
+            std::cerr << "[FAIL] RowResetTuning did not restore SnakeMapSize to Medium!" << std::endl;
+            std::exit(1);
+        }
+        settings.Close();
+
+        LeaderboardCenter lb;
+        lb.Open(LeaderboardTab::Snake);
+        if (!IsStandardRankedConfig("snake", lb.GetGameFilter("snake"))) {
+            std::cerr << "[FAIL] Snake leaderboard tab did not default to standard Medium map!" << std::endl;
+            std::exit(1);
+        }
+        lb.HandleInput(KeyCode::KeyM); // medium -> small
+        if (lb.GetGameFilter("snake").map_size != "small") {
+            std::cerr << "[FAIL] Snake leaderboard tab [M] map filter failed!" << std::endl;
+            std::exit(1);
+        }
+        lb.HandleInput(KeyCode::Key0); // reset to standard
+        if (lb.GetGameFilter("snake").map_size != "medium") {
+            std::cerr << "[FAIL] Snake leaderboard tab [0] reset failed!" << std::endl;
+            std::exit(1);
+        }
+        lb.HandleInput(KeyCode::Key6); // MyData
+        lb.HandleInput(KeyCode::Down); // dino -> snake
+        lb.HandleInput(KeyCode::KeyM); // medium -> small
+        if (lb.GetMyDataSnakeMap() != "small") {
+            std::cerr << "[FAIL] MyData Snake [M] map filter failed! got=" << lb.GetMyDataSnakeMap() << std::endl;
+            std::exit(1);
+        }
+        lb.Render(canvas);
+        lb.Close();
+    }
+    std::cout << "[PASS] SettingsOverlay RowSnakeMapSize & LeaderboardCenter Snake [M] map filter verified" << std::endl;
+
+    gc.ResetToDefaults(true);
+    I18n::Instance().SetPreference(LangPreference::Auto, true);
+    db.Close();
+    CleanupSqliteTestFiles(db_file);
+    std::cout << "----------------------------------------" << std::endl;
+    std::cout << "[SUCCESS] ALL v1.4.1 Snake Fixed Arena Tests Passed!" << std::endl;
+    std::cout << "========================================" << std::endl;
+}
+
 // CLI 帮助手册
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.4.0\n";
+    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.4.1\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Interactive Lobby & Direct Game Dispatch:\n";
     std::cout << "    retro                 Launch Interactive ASCII Art Lobby\n";
@@ -5001,16 +5410,16 @@ void ShowRetroGuide() {
     std::cout << "    retro sync            Bidirectional sync (pull+merge & push records)\n";
     std::cout << "    retro config          Configure cloud URL, nickname, theme, border & tuning\n";
     std::cout << "    retro help            Display this command reference\n\n";
-    std::cout << "  Per-Game Speed Tiers, Accel Alpha & Dino Map Size (v1.2.0):\n";
+    std::cout << "  Per-Game Speed Tiers, Accel Alpha & Fixed Map Size (v1.2.0 / v1.4.1):\n";
     std::cout << "    retro <dino|snake|tetris> --speed <low|medium|high|extra_high>\n";
     std::cout << "                              --accel <0.0..3.0>  (0.0=flat, 1.0=std)\n";
-    std::cout << "    retro dino --map <small|medium|large>  (Fixed centered arena)\n\n";
+    std::cout << "    retro <dino|snake> --map <small|medium|large>  (Locked centered arena)\n\n";
     std::cout << "  Daily Seed Challenge & Ghost Racing (v1.1.0, local-only):\n";
     std::cout << "    retro daily <game> [--seed <word>] [--ghost <file.rghost>]\n";
     std::cout << "    retro <game> --ghost <file.rghost>   Auto-match ghost's seed & race\n";
     std::cout << "    retro ghost info <file.rghost>       Inspect .rghost metadata & CRC32\n\n";
     std::cout << "  Automated Verification:\n";
-    std::cout << "    retro --test-all      Run full offline automated suite (v1.4.0 + All)\n";
+    std::cout << "    retro --test-all      Run full offline automated suite (v1.4.1 + All)\n";
     std::cout << "    retro --test-cloud [url]  Run cloud sync & E2E mock HTTP tests\n";
     std::cout << "    retro --test-games    Run headless automated tests for all 4 games\n";
     std::cout << "    retro --test-lobby    Run ASCII lobby & 7-theme palette tests\n";
@@ -5088,11 +5497,12 @@ int main(int argc, char* argv[]) {
         RunLeaderboardCenterAndSettingsAccountSelfTest();
         RunTypographyAndThemeSelfTest();
         RunTerminalFontAdapterSelfTest();
+        RunV141SnakeFixedArenaSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();
         RunCloudSelfTest("");
-        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.4.0 SELF-TEST SUITE PASSED 100%!\n";
+        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.4.1 SELF-TEST SUITE PASSED 100%!\n";
         return 0;
     } else if (command == "--test-games") {
         RunGamesSelfTest();
