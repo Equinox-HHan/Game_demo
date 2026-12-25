@@ -8,9 +8,11 @@
 #include "engine/KeyBindings.h"
 #include "engine/GhostReplay.h"
 #include "engine/GameplayConfig.h"
+#include "engine/ShopSystem.h"
 #include "ui/UiKit.h"
 #include "ui/FontCheckOverlay.h"
 #include "ui/SettingsOverlay.h"
+#include "ui/ShopOverlay.h"
 #include "ui/LeaderboardCenter.h"
 #include "ui/ManualOverlay.h"
 #include "ui/BossScreen.h"
@@ -1362,6 +1364,7 @@ void LoadUserPreferences(LocalDatabase& db, TerminalCanvas& canvas) {
     I18n::Instance().LoadFromDatabase();
     KeyBindings::Instance().LoadFromDatabase();
     GameplayConfig::Instance().LoadFromDatabase();
+    ShopSystem::Instance().LoadFromDatabase();
     RetroAudio::Instance().LoadFromDatabase();
     RetroAudio::Instance().Init();
     if (db.IsOpen()) {
@@ -1377,7 +1380,8 @@ void LoadUserPreferences(LocalDatabase& db, TerminalCanvas& canvas) {
 void ConfigureGameChallengeAndGhost(IGame& game,
                                     const ChallengeConfig* challenge_cfg,
                                     const GhostReplay* external_ghost,
-                                    LocalDatabase& db) {
+                                    LocalDatabase& db,
+                                    int item_mode_override = -1) {
     ChallengeConfig effective = challenge_cfg ? *challenge_cfg : ChallengeConfig{};
     GhostReplay loaded_ghost;
     const GhostReplay* ghost_ptr = nullptr;
@@ -1416,6 +1420,10 @@ void ConfigureGameChallengeAndGhost(IGame& game,
 
     game.ConfigureChallenge(effective);
     game.SetGhostReplay(ghost_ptr);
+    // v1.5.0 公平铁律：每日挑战/种子局强制禁用携带物资；自由局尊重 --items 或商店开关
+    bool want_items = (item_mode_override >= 0) ? (item_mode_override != 0)
+                                                : ShopSystem::Instance().IsItemModeEnabled();
+    game.SetItemModeEnabled(!effective.IsDaily() && want_items);
 }
 
 // 共享终端与画布会话的小游戏主循环 (供独立 CLI 与 ASCII 大厅共用)
@@ -1427,10 +1435,11 @@ void RunGameSession(std::unique_ptr<IGame> game,
                     const ChallengeConfig* challenge_cfg = nullptr,
                     const GhostReplay* external_ghost = nullptr,
                     std::string* out_exported_path = nullptr,
-                    const GameplayOverride* gameplay_override = nullptr) {
+                    const GameplayOverride* gameplay_override = nullptr,
+                    int item_mode_override = -1) {
     if (!game) return;
 
-    ConfigureGameChallengeAndGhost(*game, challenge_cfg, external_ghost, LocalDatabase::Instance());
+    ConfigureGameChallengeAndGhost(*game, challenge_cfg, external_ghost, LocalDatabase::Instance(), item_mode_override);
     if (gameplay_override && gameplay_override->HasAny()) {
         game->SetGameplayOverride(*gameplay_override);
     }
@@ -1441,6 +1450,7 @@ void RunGameSession(std::unique_ptr<IGame> game,
 
     SettingsOverlay settings;
     ManualOverlay manual;
+    ShopOverlay shop;
     BossScreen boss;
 
     auto last_frame_time = std::chrono::steady_clock::now();
@@ -1468,8 +1478,8 @@ void RunGameSession(std::unique_ptr<IGame> game,
             }
         }
 
-        // 2. 轮询并分发输入 (最高优先级：内联文本编辑 -> 老板键 -> 设置/说明书覆盖层 -> 全局热键 -> 游戏逻辑)
-        const bool was_overlay_open = boss.IsActive() || settings.IsOpen() || manual.IsOpen();
+        // 2. 轮询并分发输入 (最高优先级：内联文本编辑 -> 老板键 -> 设置/说明书/商店覆盖层 -> 全局热键 -> 游戏逻辑)
+        const bool was_overlay_open = boss.IsActive() || settings.IsOpen() || manual.IsOpen() || shop.IsOpen();
         const KeyBindings& kb = KeyBindings::Instance();
         if (settings.IsOpen() && settings.IsEditingText()) {
             TextInputEvent tev;
@@ -1513,11 +1523,24 @@ void RunGameSession(std::unique_ptr<IGame> game,
                     if (manual.ConsumeOpenSettingsRequest()) {
                         settings.Open();
                     }
+                } else if (shop.IsOpen()) {
+                    shop.HandleInput(key);
+                    if (!shop.IsOpen()) {
+                        if (shop.ConsumeChangedOnClose()) {
+                            CloudSyncWorker::Instance().NotifyProfileUpdated();
+                        }
+                        game->RefreshShopState();
+                        canvas.ForceRedraw();
+                    }
                 } else if (kb.Matches(key, ActionId::OpenSettings)) {
                     settings.Open();
                     RetroAudio::Instance().Play(SfxId::MenuSelect);
                 } else if (kb.Matches(key, ActionId::OpenManual)) {
                     manual.Open(game->GetGameId());
+                    RetroAudio::Instance().Play(SfxId::MenuSelect);
+                } else if (game->IsGameOver() && kb.Matches(key, ActionId::OpenShop)) {
+                    // 仅允许在 Game Over 结算页就地开店补货；局内进行中与暂停状态严禁开店
+                    shop.Open(game->GetGameId());
                     RetroAudio::Instance().Play(SfxId::MenuSelect);
                 } else if (kb.Matches(key, ActionId::ToggleTheme)) {
                     PaletteTheme next_theme = NextPalette(canvas.GetPalette());
@@ -1551,7 +1574,7 @@ void RunGameSession(std::unique_ptr<IGame> game,
         }
         if (game->ShouldExit()) break;
 
-        const bool is_overlay_open = boss.IsActive() || settings.IsOpen() || manual.IsOpen();
+        const bool is_overlay_open = boss.IsActive() || settings.IsOpen() || manual.IsOpen() || shop.IsOpen();
         if (was_overlay_open && !is_overlay_open) {
             game->OnOverlayClosed();
         }
@@ -1561,24 +1584,29 @@ void RunGameSession(std::unique_ptr<IGame> game,
             (CloudSyncWorker::Instance().ConsumeArchiveMergedFlag() || settings.ConsumeAccountChanged())) {
             LoadUserPreferences(LocalDatabase::Instance(), canvas);
             game->RefreshGameplayConfig();
+            game->RefreshShopState();
             canvas.ForceRedraw();
         }
 
-        // 3. 状态与物理更新（老板键/设置/说明书打开时自动冻结游戏逻辑）
+        // 3. 状态与物理更新（老板键/设置/说明书/商店打开时自动冻结游戏逻辑）
         if (boss.IsActive()) {
             boss.Update(dt);
             boss.Render(canvas);
         } else {
-            if (!settings.IsOpen() && !manual.IsOpen()) {
+            if (!settings.IsOpen() && !manual.IsOpen() && !shop.IsOpen()) {
                 game->Update(dt);
                 canvas.UpdateEffects(dt);
             }
             settings.Update(dt);
+            shop.Update(dt);
 
             // 4. 画面渲染 + 覆盖层叠加
             game->Render(canvas);
             if (manual.IsOpen()) {
                 manual.Render(canvas);
+            }
+            if (shop.IsOpen()) {
+                shop.Render(canvas);
             }
             if (settings.IsOpen()) {
                 settings.Render(canvas);
@@ -1608,7 +1636,8 @@ void RunGameHost(std::unique_ptr<IGame> game,
                  int custom_h = 0,
                  const ChallengeConfig* challenge_cfg = nullptr,
                  const GhostReplay* external_ghost = nullptr,
-                 const GameplayOverride* gameplay_override = nullptr) {
+                 const GameplayOverride* gameplay_override = nullptr,
+                 int item_mode_override = -1) {
     if (!game) return;
     std::string game_id = game->GetGameId();
 
@@ -1638,7 +1667,8 @@ void RunGameHost(std::unique_ptr<IGame> game,
 
     std::string last_exported_path;
     RunGameSession(std::move(game), driver, canvas, custom_w, custom_h,
-                   challenge_cfg, external_ghost, &last_exported_path, gameplay_override);
+                   challenge_cfg, external_ghost, &last_exported_path, gameplay_override,
+                   item_mode_override);
 
     RetroAudio::Instance().Shutdown();
     cloud.WaitForIdle(300);
@@ -1688,6 +1718,7 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
 
     SettingsOverlay settings;
     ManualOverlay manual;
+    ShopOverlay shop;
     BossScreen boss;
 
     auto last_frame_time = std::chrono::steady_clock::now();
@@ -1758,11 +1789,26 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
                     if (manual.ConsumeOpenSettingsRequest()) {
                         settings.Open();
                     }
+                } else if (shop.IsOpen()) {
+                    shop.HandleInput(key);
+                    if (shop.ConsumeSuppliesEnabledEvent() && lobby.IsDailyMode()) {
+                        lobby.SetDailyMode(false);
+                    }
+                    if (!shop.IsOpen()) {
+                        if (shop.ConsumeChangedOnClose()) {
+                            cloud.NotifyProfileUpdated();
+                        }
+                        lobby.RefreshStats();
+                        canvas.ForceRedraw();
+                    }
                 } else if (!lobby.IsLeaderboardOpen() && kb.Matches(key, ActionId::OpenSettings)) {
                     settings.Open();
                     RetroAudio::Instance().Play(SfxId::MenuSelect);
                 } else if (!lobby.IsLeaderboardOpen() && kb.Matches(key, ActionId::OpenManual)) {
                     manual.Open("lobby");
+                    RetroAudio::Instance().Play(SfxId::MenuSelect);
+                } else if (!lobby.IsLeaderboardOpen() && kb.Matches(key, ActionId::OpenShop)) {
+                    shop.Open(lobby.GetSelectedGameId());
                     RetroAudio::Instance().Play(SfxId::MenuSelect);
                 } else {
                     lobby.HandleInput(key);
@@ -1823,9 +1869,13 @@ void RunAsciiLobby(int custom_w = 0, int custom_h = 0) {
         } else {
             lobby.Update(dt);
             settings.Update(dt);
+            shop.Update(dt);
             lobby.Render(canvas);
             if (manual.IsOpen()) {
                 manual.Render(canvas);
+            }
+            if (shop.IsOpen()) {
+                shop.Render(canvas);
             }
             if (settings.IsOpen()) {
                 settings.Render(canvas);
@@ -3318,9 +3368,12 @@ int RunDirectGameCli(const std::string& game_id,
     std::string custom_seed;
     std::string ghost_path;
     GameplayOverride gameplay_ov;
+    bool items_flag = false;
     for (int i = arg_start; i < argc; ++i) {
         std::string opt = argv[i];
-        if (opt == "--seed" && i + 1 < argc) {
+        if (opt == "--items") {
+            items_flag = true;
+        } else if (opt == "--seed" && i + 1 < argc) {
             std::string val = argv[++i];
             if (val.empty() || val.rfind("--", 0) == 0) {
                 std::cerr << "[Retro Arcade] Invalid --seed value.\n";
@@ -3418,12 +3471,208 @@ int RunDirectGameCli(const std::string& game_id,
         cfg.ghost_enabled = true;
     }
 
+    if (items_flag && cfg.IsDaily()) {
+        std::cerr << "[Retro Arcade] Error: --items cannot be combined with Daily Challenge / seeded runs (fair-play isolation).\n";
+        return 1;
+    }
+
     if (cfg.IsDaily() && gameplay_ov.HasAny()) {
         std::cout << "[Retro Arcade] Note: Daily Challenge locks standard speed (medium), accel (1.0x) and fixed map (medium).\n";
     }
 
     RunGameHost(std::move(game), custom_w, custom_h, &cfg, ext_ptr,
-                gameplay_ov.HasAny() ? &gameplay_ov : nullptr);
+                gameplay_ov.HasAny() ? &gameplay_ov : nullptr,
+                items_flag ? 1 : -1);
+    return 0;
+}
+
+// v1.5.0: 独立全屏交互式复古物资商店 (`retro shop`) 与便捷子命令 (`retro shop list|buy <game>`)
+int RunShopCommand(int argc, char* argv[], int custom_w = 0, int custom_h = 0) {
+    LocalDatabase& db = LocalDatabase::Instance();
+    if (!db.Open()) {
+        std::cerr << "[Retro Arcade] Failed to open local database.\n";
+        return 1;
+    }
+    I18n::Instance().LoadFromDatabase();
+    KeyBindings::Instance().LoadFromDatabase();
+    ShopSystem::Instance().LoadFromDatabase();
+
+    if (argc >= 3) {
+        std::string sub = argv[2];
+        if (sub == "list") {
+            const ShopSystem& shop = ShopSystem::Instance();
+            std::cout << "\n=======================================================\n";
+            std::cout << "  RETRO SUPPLY SHOP  |  WALLET: " << shop.GetWalletCoins()
+                      << " coins  |  EQUIP: " << (shop.IsItemModeEnabled() ? "ON" : "OFF") << "\n";
+            std::cout << "=======================================================\n";
+            for (const auto& def : ShopSystem::GetCatalog()) {
+                std::cout << "  [" << std::left << std::setw(6) << def.game_id << "] "
+                          << std::setw(15) << def.name_en
+                          << "  " << std::right << std::setw(2) << def.price_coins << "c -> +"
+                          << std::setw(2) << def.pack_charges
+                          << "   Stock: " << std::setw(2) << shop.GetCharges(def.id)
+                          << "/" << def.max_charges << "\n";
+            }
+            std::cout << "=======================================================\n\n";
+            return 0;
+        }
+        if (sub == "buy") {
+            if (argc < 4) {
+                std::cerr << "Usage: retro shop buy <dino|snake|tetris|mario>\n";
+                return 1;
+            }
+            ShopItemId id = ShopItemId::DinoFlamethrower;
+            if (!ShopSystem::TryFindItemForGame(argv[3], id)) {
+                std::cerr << "[Retro Arcade] Unknown game item: " << argv[3]
+                          << " (use: dino, snake, tetris, mario)\n";
+                return 1;
+            }
+            const ShopItemDef& def = ShopSystem::GetItemDef(id);
+            ShopBuyResult res = ShopSystem::Instance().BuyItem(id);
+            if (res.status == ShopBuyStatus::Success) {
+                std::cout << "[Retro Shop] Purchased " << def.name_en << " (+" << res.added_charges
+                          << " -> x" << res.new_charges << "). Remaining wallet: "
+                          << res.remaining_coins << " coins.\n";
+                return 0;
+            }
+            if (res.status == ShopBuyStatus::AtMaxCapacity) {
+                std::cerr << "[Retro Shop] Cannot buy " << def.name_en
+                          << ": would exceed max capacity (" << def.max_charges << "), current x"
+                          << res.new_charges << ". No coins deducted.\n";
+                return 1;
+            }
+            std::cerr << "[Retro Shop] Insufficient coins for " << def.name_en
+                      << " (need " << def.price_coins << ", have " << res.remaining_coins << ").\n";
+            return 1;
+        }
+        std::cerr << "Usage: retro shop [list | buy <dino|snake|tetris|mario>]\n";
+        return 1;
+    }
+
+    TerminalDriver& driver = TerminalDriver::Instance();
+    driver.SetConhostAutoFontEnabled(db.GetConfig("conhost_auto_font", "1") != "0");
+    if (!driver.Init()) {
+        db.Close();
+        std::cerr << "Failed to initialize terminal VT100 driver!" << std::endl;
+        return 1;
+    }
+
+    CloudSyncWorker& cloud = CloudSyncWorker::Instance();
+    cloud.Start();
+
+    int term_cols = 120, term_rows = 40;
+    driver.GetTerminalSize(term_cols, term_rows);
+    int canvas_w = custom_w > 0 ? custom_w : term_cols;
+    int canvas_h = custom_h > 0 ? custom_h : std::max(20, (term_rows - 1) * 2);
+
+    TerminalCanvas canvas(canvas_w, canvas_h);
+    canvas.SetAutoUnicodeRounded(DetectAutoUnicodeRoundedSupport());
+    LoadUserPreferences(db, canvas);
+    driver.ClearScreen();
+    canvas.ForceRedraw();
+
+    ShopOverlay shop;
+    shop.Open("");
+    BossScreen boss;
+
+    auto last_frame_time = std::chrono::steady_clock::now();
+    int frame_counter = 0;
+
+    while (shop.IsOpen()) {
+        auto frame_start = std::chrono::steady_clock::now();
+        std::chrono::duration<float> delta = frame_start - last_frame_time;
+        last_frame_time = frame_start;
+        float dt = std::min(delta.count(), 0.05f);
+
+        frame_counter++;
+        if (custom_w == 0 && custom_h == 0 && (frame_counter % 10 == 0)) {
+            int cur_cols = 0, cur_rows = 0;
+            if (driver.GetTerminalSize(cur_cols, cur_rows)) {
+                int target_w = cur_cols;
+                int target_h = std::max(20, (cur_rows - 1) * 2);
+                if (target_w != canvas.GetWidth() || target_h != canvas.GetHeight()) {
+                    canvas.Resize(target_w, target_h);
+                    driver.ClearScreen();
+                    canvas.ForceRedraw();
+                }
+            }
+        }
+
+        const KeyBindings& kb = KeyBindings::Instance();
+        KeyCode key = driver.PollKey();
+        while (key != KeyCode::None) {
+            if (kb.Matches(key, ActionId::BossKey)) {
+                if (!boss.IsActive()) {
+                    RetroAudio::Instance().SilenceAll();
+                    canvas.SetRawPassthrough(true);
+                    boss.Activate();
+                } else {
+                    boss.Deactivate();
+                    canvas.SetRawPassthrough(false);
+                }
+                canvas.ForceRedraw();
+                key = driver.PollKey();
+                continue;
+            }
+            if (boss.IsActive()) {
+                key = driver.PollKey();
+                continue;
+            }
+            if (kb.Matches(key, ActionId::ToggleTheme)) {
+                PaletteTheme next_theme = NextPalette(canvas.GetPalette());
+                canvas.SetPalette(next_theme);
+                db.SetConfig("palette", PaletteToString(next_theme));
+                db.MarkProfileDirty();
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (kb.Matches(key, ActionId::ToggleLang)) {
+                I18n::Instance().ToggleLanguage(true);
+                db.MarkProfileDirty();
+                RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else if (kb.Matches(key, ActionId::ToggleMute)) {
+                RetroAudio::Instance().ToggleMute(true);
+                db.MarkProfileDirty();
+                if (!RetroAudio::Instance().IsMuted()) RetroAudio::Instance().Play(SfxId::MenuSelect);
+            } else {
+                shop.HandleInput(key);
+            }
+            if (!shop.IsOpen()) break;
+            key = driver.PollKey();
+        }
+
+        if (!boss.IsActive() && cloud.ConsumeArchiveMergedFlag()) {
+            LoadUserPreferences(db, canvas);
+            shop.RefreshCache();
+            canvas.ForceRedraw();
+        }
+
+        if (boss.IsActive()) {
+            boss.Update(dt);
+            boss.Render(canvas);
+        } else {
+            shop.Update(dt);
+            const UiTheme& theme = GetUiTheme(canvas.GetPalette());
+            canvas.Clear(theme.bg_canvas);
+            shop.Render(canvas);
+        }
+        canvas.Present();
+
+        auto frame_end = std::chrono::steady_clock::now();
+        auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(frame_end - frame_start);
+        int sleep_us = 16666 - static_cast<int>(elapsed.count());
+        if (sleep_us > 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
+        }
+    }
+
+    if (shop.ConsumeChangedOnClose() || db.IsProfileDirty()) {
+        cloud.NotifyProfileUpdated();
+    }
+    RetroAudio::Instance().Shutdown();
+    cloud.WaitForIdle(300);
+    cloud.Stop();
+    driver.Restore();
+    std::cout << "\n[Retro Arcade] Closed Supply Shop. Wallet: "
+              << ShopSystem::Instance().GetWalletCoins() << " coins.\n\n";
     return 0;
 }
 
@@ -5645,6 +5894,8 @@ int main(int argc, char* argv[]) {
         return RunDirectGameCli(argv[2], true, argc, argv, 3, custom_w, custom_h);
     } else if (command == "ghost") {
         return RunGhostCommand(argc, argv);
+    } else if (command == "shop") {
+        return RunShopCommand(argc, argv, custom_w, custom_h);
     } else if (command == "dino" || command == "snake" || command == "tetris" || command == "mario") {
         return RunDirectGameCli(command, false, argc, argv, 2, custom_w, custom_h);
     } else if (command == "demo") {

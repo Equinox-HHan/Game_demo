@@ -5,6 +5,7 @@
 #include "engine/I18n.h"
 #include "engine/KeyBindings.h"
 #include "engine/RetroAudio.h"
+#include "engine/ShopSystem.h"
 #include "engine/UiTheme.h"
 #include "ui/UiKit.h"
 
@@ -172,6 +173,9 @@ void AsciiLobby::Init(int canvas_w, int canvas_h) {
 
 void AsciiLobby::SetDailyMode(bool enabled) {
     daily_mode_ = enabled;
+    if (daily_mode_ && ShopSystem::Instance().IsItemModeEnabled()) {
+        ShopSystem::Instance().SetItemModeEnabled(false, true);
+    }
     today_seed_key_ = GetTodaySeedKey();
     RefreshStats();
 }
@@ -214,6 +218,8 @@ void AsciiLobby::RefreshStats() {
     today_seed_key_ = GetTodaySeedKey();
     total_coins_all_ = 0;
     total_plays_all_ = 0;
+    ShopSystem::Instance().LoadFromDatabase();
+    wallet_coins_ = ShopSystem::Instance().GetWalletCoins();
 
     for (auto& cart : cartridges_) {
         GameStats s = db.GetGameStats(cart.id);
@@ -322,12 +328,42 @@ void AsciiLobby::HandleInput(KeyCode key) {
     if (kb.Matches(key, ActionId::ToggleDailyMode)) {
         daily_mode_ = !daily_mode_;
         today_seed_key_ = GetTodaySeedKey();
+        bool disabled_supplies = false;
+        if (daily_mode_ && ShopSystem::Instance().IsItemModeEnabled()) {
+            ShopSystem::Instance().SetItemModeEnabled(false, true);
+            CloudSyncWorker::Instance().NotifyProfileUpdated();
+            disabled_supplies = true;
+        }
         RefreshStats();
         RetroAudio::Instance().Play(SfxId::PowerToast);
         if (daily_mode_) {
-            ShowToast(std::string(Tr(TextId::LobbyToastDailyOn)) + today_seed_key_, theme.accent_gold, 2.6f);
+            if (disabled_supplies) {
+                ShowToast(std::string(Tr(TextId::LobbyToastDailyDisabledSupplies)) + " [" + today_seed_key_ + "]",
+                          theme.accent_gold, 2.8f);
+            } else {
+                ShowToast(std::string(Tr(TextId::LobbyToastDailyOn)) + today_seed_key_, theme.accent_gold, 2.6f);
+            }
         } else {
             ShowToast(Tr(TextId::LobbyToastDailyOff), theme.accent_primary, 2.2f);
+        }
+        return;
+    }
+    if (kb.Matches(key, ActionId::ToggleItemMode)) {
+        bool now_on = ShopSystem::Instance().ToggleItemMode(true);
+        bool disabled_daily = false;
+        if (now_on && daily_mode_) {
+            daily_mode_ = false;
+            disabled_daily = true;
+        }
+        CloudSyncWorker::Instance().NotifyProfileUpdated();
+        RefreshStats();
+        RetroAudio::Instance().Play(SfxId::PowerToast);
+        if (now_on) {
+            ShowToast(disabled_daily ? Tr(TextId::LobbyToastSuppliesDisabledDaily)
+                                     : Tr(TextId::LobbyToastSuppliesOn),
+                      theme.accent_success, 2.6f);
+        } else {
+            ShowToast(Tr(TextId::LobbyToastSuppliesOff), theme.accent_primary, 2.2f);
         }
         return;
     }
@@ -450,13 +486,30 @@ void AsciiLobby::DrawHeader(TerminalCanvas& canvas) {
     bool zh = I18n::Instance().IsZh();
     CloudSyncWorker& cloud = CloudSyncWorker::Instance();
 
-    // 顶部状态栏 (Row 1)：左=玩家徽章+金币，右=主题胶囊+音效+云端状态
-    std::string player_tag = TruncateUtf8Cols(player_name_, 18);
+    // 顶部状态栏 (Row 1)：左=玩家徽章+钱包金币+模式三态胶囊，右=主题胶囊+音效+云端状态
+    const ShopSystem& shop_sys = ShopSystem::Instance();
+    const bool supplies_on = !daily_mode_ && shop_sys.IsItemModeEnabled();
+    int live_wallet = shop_sys.GetWalletCoins();
+
+    std::string player_tag = TruncateUtf8Cols(player_name_, 16);
     int cur_x = 2;
     cur_x += ui::DrawBadge(canvas, cur_x, 1, player_tag, theme.text_primary, theme.bg_badge, StyleBold);
-    std::string coin_str = std::string(zh ? "  金币 " : "  COINS ") + std::to_string(total_coins_all_);
+    std::string coin_str = std::string(zh ? "  钱包 " : "  WALLET ") + std::to_string(live_wallet) + (zh ? "币" : "c");
     canvas.DrawTextRow(cur_x, 1, coin_str, theme.accent_gold, theme.bg_canvas, false, StyleBold);
     int left_end_x = cur_x + DisplayWidthUtf8(coin_str);
+
+    // 三态模式胶囊：[DAILY] / [SUPPLIES ON] / [FREE]
+    std::string mode_tag = daily_mode_
+        ? (zh ? "每日挑战" : "DAILY")
+        : (supplies_on ? std::string(Tr(TextId::LobbyModeSupplies)) : std::string(Tr(TextId::LobbyModeFree)));
+    Pixel mode_fg = daily_mode_ ? theme.accent_gold : (supplies_on ? theme.accent_success : theme.text_muted);
+    Pixel mode_bg = (daily_mode_ || supplies_on) ? theme.bg_badge : theme.bg_card;
+    int mode_w = DisplayWidthUtf8(mode_tag) + 2;
+    if (left_end_x + 2 + mode_w < canvas_w_ - 20) {
+        left_end_x += 2;
+        left_end_x += ui::DrawBadge(canvas, left_end_x, 1, mode_tag, mode_fg, mode_bg,
+                                    (daily_mode_ || supplies_on) ? StyleBold : StyleNone);
+    }
 
     std::string cloud_badge = cloud.GetStateLabel();
     if (pending_sync_count_ > 0) {
@@ -497,23 +550,36 @@ void AsciiLobby::DrawHeader(TerminalCanvas& canvas) {
     if (use_wide_banner) {
         int art_rows = ui::DrawBannerArt(canvas, 3, 3, canvas_w_ - 6, theme, theme.bg_canvas);
         int sub_row = 3 + art_rows;
-        std::string sub = daily_mode_
-            ? (std::string(zh ? "每日同种挑战 [" : "DAILY CHALLENGE [") + today_seed_key_ +
-               (zh ? "] · 公平同种 + 轨迹幽灵竞速" : "] · SAME SEED + GHOST RACE"))
-            : std::string(Tr(TextId::LobbySubtitle));
+        std::string use_key = KeyBindings::Instance().GetKeyLabel(ActionId::UseItem);
+        std::string sub;
+        Pixel sub_col = theme.text_secondary;
+        uint8_t sub_style = StyleDim;
+        if (daily_mode_) {
+            sub = std::string(zh ? "每日同种挑战 [" : "DAILY CHALLENGE [") + today_seed_key_ +
+                  (zh ? "] · 公平同种 + 轨迹幽灵竞速（禁用物资）" : "] · SAME SEED + GHOST RACE (NO SUPPLIES)");
+            sub_col = theme.accent_gold;
+            sub_style = StyleBold;
+        } else if (supplies_on) {
+            sub = zh ? ("携带物资模式 · 局内按 [" + use_key + "] 发动专属道具（触发后为道具局，不计排位）")
+                     : ("SUPPLIES MODE · Press [" + use_key + "] in-game to activate (Assisted runs unranked)");
+            sub_col = theme.accent_success;
+            sub_style = StyleBold;
+        } else {
+            sub = std::string(Tr(TextId::LobbySubtitle));
+        }
         std::string sub_trim = TruncateUtf8Cols(sub, canvas_w_ - 6);
-        int sub_col = std::max(3, (canvas_w_ - DisplayWidthUtf8(sub_trim)) / 2);
-        canvas.DrawTextRow(sub_col, sub_row, sub_trim,
-                           daily_mode_ ? theme.accent_gold : theme.text_secondary,
-                           theme.bg_canvas, false,
-                           daily_mode_ ? StyleBold : StyleDim);
+        int sub_col_x = std::max(3, (canvas_w_ - DisplayWidthUtf8(sub_trim)) / 2);
+        canvas.DrawTextRow(sub_col_x, sub_row, sub_trim, sub_col, theme.bg_canvas, false, sub_style);
     } else {
         std::string compact = daily_mode_
             ? (std::string(zh ? "每日同种挑战 [" : "DAILY CHALLENGE [") + today_seed_key_ + "]")
-            : std::string(zh ? "终端复古街机 · 四合一" : "TERMINAL RETRO ARCADE · 4-IN-1");
+            : (supplies_on
+                ? std::string(zh ? "携带物资模式 · 四合一复古街机" : "SUPPLIES MODE · RETRO ARCADE 4-IN-1")
+                : std::string(zh ? "终端复古街机 · 四合一" : "TERMINAL RETRO ARCADE · 4-IN-1"));
+        Pixel compact_col = daily_mode_ ? theme.accent_gold
+                          : (supplies_on ? theme.accent_success : theme.banner_rows[0]);
         ui::DrawSectionHeader(canvas, 3, 3, canvas_w_ - 6, compact,
-                              daily_mode_ ? theme.accent_gold : theme.banner_rows[0],
-                              theme.border_subtle, theme.bg_canvas);
+                              compact_col, theme.border_subtle, theme.bg_canvas);
     }
 }
 
@@ -748,6 +814,34 @@ void AsciiLobby::DrawPreviewPanel(TerminalCanvas& canvas, int ox, int oy, int w,
                                sync_col, theme.bg_panel, false);
         }
     }
+    if (info_row <= max_row) {
+        ShopItemId item_id = ShopItemId::DinoFlamethrower;
+        if (ShopSystem::TryFindItemForGame(cart.id, item_id)) {
+            const ShopItemDef& def = ShopSystem::GetItemDef(item_id);
+            const ShopSystem& shop_sys = ShopSystem::Instance();
+            int ch = shop_sys.GetCharges(item_id);
+            bool equip = !daily_mode_ && shop_sys.IsItemModeEnabled();
+            std::string use_k = KeyBindings::Instance().GetKeyLabel(ActionId::UseItem);
+            std::string shop_k = KeyBindings::Instance().GetKeyLabel(ActionId::OpenShop);
+            std::string item_line;
+            Pixel item_col = theme.text_secondary;
+            if (daily_mode_) {
+                item_line = std::string(zh ? "专属物资: " : "SUPPLY: ") + (zh ? def.name_zh : def.name_en) +
+                            " x" + std::to_string(ch) + (zh ? " (每日禁用)" : " (Daily Off)");
+                item_col = theme.text_muted;
+            } else if (equip) {
+                item_line = std::string(zh ? "携带物资: " : "EQUIPPED: ") + (zh ? def.name_zh : def.name_en) +
+                            " x" + std::to_string(ch) + " [" + use_k + "]";
+                item_col = (ch > 0) ? theme.accent_success : theme.accent_warning;
+            } else {
+                item_line = std::string(zh ? "专属物资: " : "SUPPLY: ") + (zh ? def.name_zh : def.name_en) +
+                            " x" + std::to_string(ch) + (zh ? " ([" : " ([") + shop_k + (zh ? "]商店)" : "]Shop)");
+                item_col = theme.text_secondary;
+            }
+            canvas.DrawTextRow(ox + 2, info_row++, TruncateUtf8Cols(item_line, inner_w),
+                               item_col, theme.bg_panel, false, equip ? StyleBold : StyleNone);
+        }
+    }
     if (info_row + 1 <= max_row) {
         std::string kline = std::string(zh ? "操作: " : "KEYS: ") + DynamicCartControls(cart.id);
         canvas.DrawTextRow(ox + 2, info_row++, TruncateUtf8Cols(kline, inner_w),
@@ -784,7 +878,8 @@ void AsciiLobby::DrawFooter(TerminalCanvas& canvas) {
         bool zh = I18n::Instance().IsZh();
         std::vector<ui::KeyHintItem> hints = {
             {"ENTER", zh ? "开玩" : "Play"},
-            {kb.GetKeyLabel(ActionId::MoveUp) + "/" + kb.GetKeyLabel(ActionId::MoveDown), zh ? "选" : "Sel"},
+            {kb.GetKeyLabel(ActionId::OpenShop), zh ? "商店" : "Shop"},
+            {kb.GetKeyLabel(ActionId::ToggleItemMode), zh ? "物资" : "Items"},
             {"L", zh ? "榜单" : "Rank"},
             {kb.GetKeyLabel(ActionId::OpenSettings), zh ? "设置" : "Set"},
             {kb.GetKeyLabel(ActionId::ToggleDailyMode), zh ? "每日" : "Daily"},

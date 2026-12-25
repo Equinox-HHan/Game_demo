@@ -30,6 +30,7 @@ set(SOURCES
     src/ui/UiKit.cpp
     src/ui/FontCheckOverlay.cpp
     src/ui/SettingsOverlay.cpp
+    src/ui/ShopOverlay.cpp
     src/ui/LeaderboardCenter.cpp
     src/ui/ManualOverlay.cpp
     src/ui/BossScreen.cpp

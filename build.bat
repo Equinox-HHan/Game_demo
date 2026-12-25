@@ -50,6 +50,7 @@ g++ -std=c++17 -O2 -s %CLOUD_URL_DEF% ^
     src/ui/UiKit.cpp ^
     src/ui/FontCheckOverlay.cpp ^
     src/ui/SettingsOverlay.cpp ^
+    src/ui/ShopOverlay.cpp ^
     src/ui/LeaderboardCenter.cpp ^
     src/ui/ManualOverlay.cpp ^
     src/ui/BossScreen.cpp ^
