@@ -134,7 +134,6 @@ private:
     GameplayOverride gameplay_override_;
     SpeedTier active_speed_tier_ = SpeedTier::Medium;
     float active_accel_alpha_ = 1.0f;
-    TetrisSpeedParams speed_params_;
     float lock_delay_timer_ = 0.0f;
     static constexpr float kLockDelayThreshold = 0.5f; // 500ms 触底锁死延迟
     int lock_resets_count_ = 0;

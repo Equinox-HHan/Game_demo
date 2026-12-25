@@ -31,14 +31,11 @@ void SnakeGame::ResolveEffectiveTuning() {
             gameplay_override_.has_accel_alpha ? gameplay_override_.accel_alpha : sc.accel_alpha);
         active_map_size_ = gameplay_override_.has_snake_map_size ? gameplay_override_.snake_map_size : gc.GetSnakeMapSize();
     }
-    speed_params_ = GameplayConfig::GetSnakeSpeedParams(active_speed_tier_);
 }
 
 void SnakeGame::RecomputeStepInterval() {
-    step_interval_ = std::max(
-        speed_params_.min_interval,
-        speed_params_.base_interval -
-            static_cast<float>(foods_eaten_count_) * speed_params_.base_slope * active_accel_alpha_);
+    step_interval_ = GameplayConfig::ComputeSnakeStepInterval(
+        active_speed_tier_, foods_eaten_count_, active_accel_alpha_);
 }
 
 void SnakeGame::SetGameplayOverride(const GameplayOverride& ov) {
@@ -551,7 +548,7 @@ void SnakeGame::Step() {
         foods_eaten_count_++;
         RetroAudio::Instance().Play(SfxId::EatFood);
 
-        // 步频逐渐加速: dt = max(dt_min, dt_0 - n * 0.002 * alpha)
+        // 步频等比平滑加速: dt = max(dt_min, dt_0 * 0.975^(n * alpha))
         RecomputeStepInterval();
 
         SpawnFood();

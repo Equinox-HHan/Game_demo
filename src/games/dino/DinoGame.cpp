@@ -267,8 +267,8 @@ void DinoGame::ComputeArenaLayout(bool shift_existing_entities) {
 }
 
 void DinoGame::RecomputeCurrentSpeed() {
-    float bonus = static_cast<float>(score_) * speed_params_.base_slope * active_accel_alpha_;
-    current_speed_ = std::min(speed_params_.max_speed, speed_params_.base_speed + bonus);
+    current_speed_ = GameplayConfig::ComputeDinoSpeed(
+        active_speed_tier_, score_, active_accel_alpha_);
 }
 
 void DinoGame::SetArenaPixel(TerminalCanvas& canvas, int lx, int ly, Pixel color) const {

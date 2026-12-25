@@ -156,7 +156,6 @@ private:
     SpeedTier active_speed_tier_ = SpeedTier::Medium;
     float active_accel_alpha_ = 1.0f;
     SnakeMapSize active_map_size_ = SnakeMapSize::Medium;
-    SnakeSpeedParams speed_params_;
 
     // 计分与统计
     int score_ = 0;

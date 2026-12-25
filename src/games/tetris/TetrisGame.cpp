@@ -63,14 +63,14 @@ void TetrisGame::ResolveEffectiveTuning() {
         active_accel_alpha_ = GameplayConfig::ClampAccelAlpha(
             gameplay_override_.has_accel_alpha ? gameplay_override_.accel_alpha : sc.accel_alpha);
     }
-    speed_params_ = GameplayConfig::GetTetrisSpeedParams(active_speed_tier_);
 }
 
 void TetrisGame::RecomputeGravityInterval() {
-    gravity_interval_ = std::max(
-        speed_params_.min_interval,
-        speed_params_.base_interval -
-            static_cast<float>(level_ - 1) * speed_params_.base_slope * active_accel_alpha_);
+    gravity_interval_ = GameplayConfig::ComputeTetrisGravityInterval(
+        active_speed_tier_, lines_cleared_, active_accel_alpha_);
+    if (gravity_timer_ > gravity_interval_) {
+        gravity_timer_ = gravity_interval_;
+    }
 }
 
 void TetrisGame::SetGameplayOverride(const GameplayOverride& ov) {
@@ -564,7 +564,7 @@ void TetrisGame::CompleteLineClears() {
     coins_ += count;
     lines_cleared_ += count;
 
-    // 升级与提速: dt = max(dt_min, dt_0 - (level - 1) * 0.070 * alpha)
+    // 升级与平滑等比提速: dt = max(dt_min, dt_0 * 0.85^((lines / 10.0) * alpha))
     level_ = 1 + (lines_cleared_ / 10);
     RecomputeGravityInterval();
 

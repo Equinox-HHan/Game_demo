@@ -4248,7 +4248,7 @@ void RunV120TuningAndFixesSelfTest() {
             std::exit(1);
         }
 
-        // Snake Low (130ms) + α=2.0 -> 吃 1 颗红苹果降 4ms 至 126ms
+        // Snake Low (130ms) + α=2.0 -> 吃 1 颗红苹果按等比公比 0.975^(1*2.0) 降至 ~123.58ms
         SnakeGame snake;
         snake.Init(120, 80);
         if (std::abs(snake.GetStepInterval() - 0.130f) > 0.001f) {
@@ -4258,12 +4258,15 @@ void RunV120TuningAndFixesSelfTest() {
         GridPoint head = snake.GetHeadPos();
         snake.ForceSetFoodPos({head.x + 1, head.y});
         snake.ForceStep();
-        if (std::abs(snake.GetStepInterval() - 0.126f) > 0.001f) {
-            std::cerr << "[FAIL] Snake alpha=2.0 step acceleration mismatch: " << snake.GetStepInterval() << std::endl;
+        const float expected_snake_step = GameplayConfig::ComputeSnakeStepInterval(SpeedTier::Low, 1, 2.0f);
+        if (std::abs(expected_snake_step - 0.123581f) > 0.0005f ||
+            std::abs(snake.GetStepInterval() - expected_snake_step) > 0.001f) {
+            std::cerr << "[FAIL] Snake alpha=2.0 step acceleration mismatch: got=" << snake.GetStepInterval()
+                      << ", expected=" << expected_snake_step << std::endl;
             std::exit(1);
         }
 
-        // Tetris High (500ms) + α=0.5 -> 消 10 行升至 Lv.2 降 35ms 至 465ms
+        // Tetris High (500ms) + α=0.5 -> 按消行数连续等比平滑提速：4 行即加速，10 行升至 Lv.2 降至 ~460.98ms
         TetrisGame tetris;
         tetris.Init(120, 80);
         if (std::abs(tetris.GetGravityInterval() - 0.500f) > 0.001f) {
@@ -4278,10 +4281,26 @@ void RunV120TuningAndFixesSelfTest() {
                 }
             }
             tetris.ForceClearFullLines();
+            if (round == 0) {
+                const float expected_4lines = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::High, 4, 0.5f);
+                if (tetris.GetLinesCleared() != 4 ||
+                    std::abs(expected_4lines - 0.484009f) > 0.0005f ||
+                    tetris.GetGravityInterval() >= 0.500f - 0.005f ||
+                    std::abs(tetris.GetGravityInterval() - expected_4lines) > 0.001f) {
+                    std::cerr << "[FAIL] Tetris 4-line continuous ramp mismatch! lines="
+                              << tetris.GetLinesCleared() << ", interval=" << tetris.GetGravityInterval()
+                              << ", expected=" << expected_4lines << std::endl;
+                    std::exit(1);
+                }
+            }
         }
-        if (tetris.GetLevel() != 2 || std::abs(tetris.GetGravityInterval() - 0.465f) > 0.001f) {
+        const float expected_tetris_10lines = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::High, 10, 0.5f);
+        if (tetris.GetLevel() != 2 ||
+            std::abs(expected_tetris_10lines - 0.460977f) > 0.0005f ||
+            std::abs(tetris.GetGravityInterval() - expected_tetris_10lines) > 0.001f) {
             std::cerr << "[FAIL] Tetris alpha=0.5 gravity scaling mismatch! level="
-                      << tetris.GetLevel() << ", interval=" << tetris.GetGravityInterval() << std::endl;
+                      << tetris.GetLevel() << ", interval=" << tetris.GetGravityInterval()
+                      << ", expected=" << expected_tetris_10lines << std::endl;
             std::exit(1);
         }
 

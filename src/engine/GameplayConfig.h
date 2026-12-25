@@ -51,15 +51,15 @@ struct DinoSpeedParams {
 };
 
 struct SnakeSpeedParams {
-    float base_interval = 0.095f; // 起始步进间隔 (s/step)
-    float min_interval = 0.045f;  // 最快步进间隔下限 (s/step)
-    float base_slope = 0.002f;    // 标准每吃 1 颗红苹果缩短间隔 (s/apple)
+    float base_interval = 0.095f;  // 起始步进间隔 (s/step)
+    float min_interval = 0.045f;   // 最快步进间隔下限 (s/step)
+    float decay_per_food = 0.975f; // 标准每吃 1 颗红苹果等比衰减公比
 };
 
 struct TetrisSpeedParams {
-    float base_interval = 0.800f; // 起始重力下落间隔 (s/row)
-    float min_interval = 0.060f;  // 最快重力下落间隔下限 (s/row)
-    float base_slope = 0.070f;    // 标准每升 1 级(消10行)缩短间隔 (s/level)
+    float base_interval = 0.800f;    // 起始重力下落间隔 (s/row)
+    float min_interval = 0.060f;     // 最快重力下落间隔下限 (s/row)
+    float decay_per_10lines = 0.85f; // 标准每消 10 行等比衰减公比（按消行数连续平滑）
 };
 
 struct DinoMapDims {
@@ -109,6 +109,11 @@ public:
     static TetrisSpeedParams GetTetrisSpeedParams(SpeedTier tier);
     static DinoMapDims GetDinoMapDims(DinoMapSize size);
     static SnakeMapDims GetSnakeMapDims(SnakeMapSize size);
+
+    // v1.5.1: 三款调优游戏实时速度/间隔单点真源纯函数
+    static float ComputeDinoSpeed(SpeedTier tier, int score, float alpha);
+    static float ComputeSnakeStepInterval(SpeedTier tier, int foods_eaten, float alpha);
+    static float ComputeTetrisGravityInterval(SpeedTier tier, int lines_cleared, float alpha);
 
     // 序列化与解析（严格解析供 CLI 校验，容错解析供 DB 读回）
     static std::string SpeedTierToString(SpeedTier tier);
