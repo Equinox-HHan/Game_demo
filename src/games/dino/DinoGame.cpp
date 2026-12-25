@@ -4,6 +4,7 @@
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
 #include "engine/I18n.h"
+#include "engine/ShopSystem.h"
 #include "engine/UiTheme.h"
 #include "ui/UiKit.h"
 #include <algorithm>
@@ -314,7 +315,18 @@ void DinoGame::OnResize(int new_w, int new_h) {
 void DinoGame::ConfigureChallenge(const ChallengeConfig& cfg) {
     challenge_cfg_ = cfg;
     ghost_visible_ = cfg.ghost_enabled;
+    if (challenge_cfg_.IsDaily()) {
+        item_mode_enabled_ = false;
+    }
     ResolveEffectiveTuning();
+}
+
+void DinoGame::SetItemModeEnabled(bool enabled) {
+    item_mode_enabled_ = (!challenge_cfg_.IsDaily() && enabled);
+}
+
+void DinoGame::RefreshShopState() {
+    item_mode_enabled_ = (!challenge_cfg_.IsDaily() && ShopSystem::Instance().IsItemModeEnabled());
 }
 
 void DinoGame::SetGhostReplay(const GhostReplay* ghost) {
@@ -358,6 +370,12 @@ void DinoGame::Reset() {
     is_game_over_ = false;
     should_exit_ = false;
     is_new_record_ = false;
+    used_item_in_run_ = false;
+    flame_timer_ = 0.0f;
+    flame_cooldown_ = 0.0f;
+    if (challenge_cfg_.IsDaily()) {
+        item_mode_enabled_ = false;
+    }
     run_elapsed_sec_ = 0.0f;
     run_elapsed_ms_ = 0;
     exported_ghost_path_.clear();
@@ -433,6 +451,11 @@ void DinoGame::HandleInput(KeyCode key) {
         return;
     }
 
+    if (kb.Matches(key, ActionId::UseItem)) {
+        TryUseItem();
+        return;
+    }
+
     // 游戏中按键处理（只保留干脆的单一跳跃 + 下蹲/空中急坠两个动作）
     if (kb.Matches(key, ActionId::ActionPrimary) || kb.Matches(key, ActionId::MoveUp)) {
         if (state_ == DinoState::Running || state_ == DinoState::Ducking) {
@@ -472,6 +495,80 @@ void DinoGame::SimulateDuck() {
     } else if (state_ == DinoState::Running || state_ == DinoState::Ducking) {
         state_ = DinoState::Ducking;
         duck_timer_ = 0.35f;
+    }
+}
+
+bool DinoGame::TryUseItem() {
+    if (!IsItemModeEnabled() || is_game_over_ || state_ == DinoState::Dead) {
+        return false;
+    }
+    if (flame_cooldown_ > 0.0f) {
+        RetroAudio::Instance().Play(SfxId::ShopError);
+        return false;
+    }
+    if (!ShopSystem::Instance().ConsumeCharge(ShopItemId::DinoFlamethrower)) {
+        RetroAudio::Instance().Play(SfxId::ShopError);
+        return false;
+    }
+    used_item_in_run_ = true;
+    flame_timer_ = kFlameDuration;
+    flame_cooldown_ = kFlameCooldown;
+    RetroAudio::Instance().Play(SfxId::ItemFlame);
+    TerminalCanvas::RequestGlobalShake(1, 0.10f);
+    return true;
+}
+
+bool DinoGame::SimulateUseItem() {
+    return TryUseItem();
+}
+
+void DinoGame::ApplyFlameIncineration() {
+    if (flame_timer_ <= 0.0f || obstacles_.empty()) return;
+
+    const bool ducking = (state_ == DinoState::Ducking);
+    const float origin_x = ducking ? (dino_x_ + 13.0f) : (dino_x_ + 11.0f);
+    const float origin_y = ducking ? (ground_y_ - 4.0f) : (ground_y_ - dino_y_ - 9.0f);
+
+    for (size_t i = 0; i < obstacles_.size(); ) {
+        const Obstacle& obs = obstacles_[i];
+        float d0 = std::max(0.0f, obs.x - origin_x);
+        float d1 = std::min(kFlameRangePx, obs.x + obs.width - origin_x);
+        bool hit = false;
+        if (d1 > d0) {
+            float half_h = kFlameHalfHStart + (kFlameHalfHEnd - kFlameHalfHStart) * (d1 / kFlameRangePx);
+            float fy0 = origin_y - half_h;
+            float fy1 = std::min(ground_y_, origin_y + half_h);
+            if (fy0 < obs.y + obs.height && fy1 > obs.y) {
+                hit = true;
+            }
+        }
+        if (hit) {
+            float cx = obs.x + obs.width * 0.5f;
+            float cy = obs.y + obs.height * 0.5f;
+            static const Pixel kEmberColors[4] = {
+                Pixel{255, 240, 110},
+                Pixel{255, 135, 35},
+                Pixel{230, 55, 30},
+                Pixel{115, 115, 125}
+            };
+            for (int p = 0; p < 10; ++p) {
+                float angle_vx = -12.0f + static_cast<float>((p % 5) - 2) * 14.0f;
+                float angle_vy = -26.0f + static_cast<float>(p % 4) * 10.0f;
+                particles_.push_back(DustParticle{
+                    cx + static_cast<float>((p % 3) - 1) * 1.5f,
+                    cy + static_cast<float>((p % 4) - 2) * 1.2f,
+                    angle_vx,
+                    angle_vy,
+                    0.28f + static_cast<float>(p % 3) * 0.06f,
+                    0.40f,
+                    true,
+                    kEmberColors[p % 4]
+                });
+            }
+            obstacles_.erase(obstacles_.begin() + static_cast<ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
     }
 }
 
@@ -672,7 +769,16 @@ void DinoGame::Update(float dt) {
         }
     }
 
-    // 7. 高精度多盒复合碰撞检测
+    // 7. 喷火器先焚毁前方障碍再做碰撞检测，确保贴脸救命同帧生效
+    if (flame_cooldown_ > 0.0f) {
+        flame_cooldown_ = std::max(0.0f, flame_cooldown_ - dt);
+    }
+    if (flame_timer_ > 0.0f) {
+        ApplyFlameIncineration();
+        flame_timer_ = std::max(0.0f, flame_timer_ - dt);
+    }
+
+    // 8. 高精度多盒复合碰撞检测
     CheckCollisions();
 
     // 8. 15Hz 轨迹采样录制
@@ -798,29 +904,35 @@ void DinoGame::CheckCollisions() {
             state_ = DinoState::Dead;
             RetroAudio::Instance().Play(SfxId::GameOver);
 
-            if (score_ > high_score_) {
-                high_score_ = score_;
-                is_new_record_ = true;
-            }
+            if (used_item_in_run_) {
+                // 道具局严格隔离排位、最高分与 PB 幽灵；本局赚取金币照常计入商店钱包
+                LocalDatabase::Instance().RecordAssistedRun("dino", coins_);
+                has_last_ghost_ = false;
+            } else {
+                if (score_ > high_score_) {
+                    high_score_ = score_;
+                    is_new_record_ = true;
+                }
 
-            RunParamKey run_key{
-                GameplayConfig::DinoMapSizeToString(active_map_size_),
-                GameplayConfig::SpeedTierToString(active_speed_tier_),
-                AccelAlphaToBps(active_accel_alpha_)
-            };
-            LocalDatabase::Instance().SaveRunRecord("dino", run_key, score_, coins_, false);
+                RunParamKey run_key{
+                    GameplayConfig::DinoMapSizeToString(active_map_size_),
+                    GameplayConfig::SpeedTierToString(active_speed_tier_),
+                    AccelAlphaToBps(active_accel_alpha_)
+                };
+                LocalDatabase::Instance().SaveRunRecord("dino", run_key, score_, coins_, false);
 
-            last_recorded_ghost_ = ghost_recorder_.Finish(
-                run_elapsed_ms_, dino_x_, dino_y_, score_,
-                static_cast<uint8_t>(DinoState::Dead), 0, false);
-            has_last_ghost_ = last_recorded_ghost_.IsValid();
-            PersistCompletedGhostRun(challenge_cfg_, last_recorded_ghost_);
-            if (!challenge_cfg_.is_external_ghost && has_last_ghost_) {
-                if (!ghost_player_.HasReplay() ||
-                    IsBetterGhostRun("dino",
-                                     last_recorded_ghost_.final_score, last_recorded_ghost_.duration_ms, false,
-                                     ghost_player_.GetReplay().final_score, ghost_player_.GetReplay().duration_ms, false)) {
-                    ghost_player_.Load(&last_recorded_ghost_);
+                last_recorded_ghost_ = ghost_recorder_.Finish(
+                    run_elapsed_ms_, dino_x_, dino_y_, score_,
+                    static_cast<uint8_t>(DinoState::Dead), 0, false);
+                has_last_ghost_ = last_recorded_ghost_.IsValid();
+                PersistCompletedGhostRun(challenge_cfg_, last_recorded_ghost_);
+                if (!challenge_cfg_.is_external_ghost && has_last_ghost_) {
+                    if (!ghost_player_.HasReplay() ||
+                        IsBetterGhostRun("dino",
+                                         last_recorded_ghost_.final_score, last_recorded_ghost_.duration_ms, false,
+                                         ghost_player_.GetReplay().final_score, ghost_player_.GetReplay().duration_ms, false)) {
+                        ghost_player_.Load(&last_recorded_ghost_);
+                    }
                 }
             }
             break;
@@ -885,47 +997,66 @@ void DinoGame::Render(TerminalCanvas& canvas) {
         DrawGhostDino(canvas);
     }
 
-    // 6. 绘制小恐龙
+    // 6. 绘制小恐龙与喷火器扇形烈焰
     int draw_dx = static_cast<int>(dino_x_);
     int draw_dy = static_cast<int>(ground_y_ - dino_y_ - ((state_ == DinoState::Ducking) ? kDinoDuckH : kDinoRunH));
     DrawDino(canvas, draw_dx, draw_dy, dino_color);
+    if (flame_timer_ > 0.0f) {
+        DrawFlameCone(canvas);
+    }
 
     // 7. 绘制场地边框、顶部 HUD 与外围状态栏
     DrawHUD(canvas);
 
     // 8. 游戏结束弹窗（统一 UiKit 圆角语义模态框）
     if (is_game_over_) {
-        bool show_path = !exported_ghost_path_.empty() || export_failed_;
-        int popup_w = std::min(show_path ? 70 : 54, canvas_w_ - 4);
-        int popup_h_rows = show_path ? 11 : 7;
+        bool show_path = !used_item_in_run_ && (!exported_ghost_path_.empty() || export_failed_);
+        int popup_w = std::min((show_path || used_item_in_run_) ? 70 : 58, canvas_w_ - 4);
+        int popup_h_rows = show_path ? 11 : (used_item_in_run_ ? 8 : 7);
         int term_rows = canvas.GetTerminalRows();
         if (popup_h_rows > term_rows - 2) popup_h_rows = std::max(5, term_rows - 2);
         int popup_x = std::max(1, (canvas_w_ - popup_w) / 2);
         int top_r = std::max(1, (term_rows - popup_h_rows) / 2);
 
+        std::string modal_title = used_item_in_run_
+            ? (std::string(Tr(TextId::GameOver)) + " [" + Tr(TextId::AssistedRunBadge) + "]")
+            : std::string(Tr(TextId::GameOver));
         ui::DrawModal(canvas, popup_x, top_r, popup_w, popup_h_rows,
-                      theme, theme.accent_danger, Tr(TextId::GameOver), theme.accent_danger, true);
+                      theme, used_item_in_run_ ? theme.accent_warning : theme.accent_danger,
+                      modal_title, used_item_in_run_ ? theme.accent_warning : theme.accent_danger, true);
 
-        std::string t2 = is_new_record_
+        std::string t2 = (!used_item_in_run_ && is_new_record_)
             ? std::string(Tr(TextId::NewRecord))
             : (std::string(TrPick("FINAL SCORE: ", "最终得分: ")) + std::to_string(score_) +
                TrPick("  COINS: ", "  金币: ") + std::to_string(coins_));
-        Pixel c2 = is_new_record_ ? theme.accent_gold : theme.text_primary;
+        Pixel c2 = (!used_item_in_run_ && is_new_record_) ? theme.accent_gold : theme.text_primary;
         std::string t2_trim = TruncateUtf8Cols(t2, popup_w - 4);
         canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(t2_trim)) / 2),
                            top_r + 2, t2_trim, c2, theme.bg_panel, false, StyleBold);
 
-        if (popup_h_rows >= 7) {
-            ui::DrawDivider(canvas, popup_x, top_r + 3, popup_w, theme.border_subtle, theme.bg_panel, true);
+        int div_row = top_r + 3;
+        if (used_item_in_run_ && popup_h_rows >= 8) {
+            std::string notice = TruncateUtf8Cols(Tr(TextId::AssistedRunNotice), popup_w - 4);
+            canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(notice)) / 2),
+                               top_r + 3, notice, theme.accent_warning, theme.bg_panel, false, StyleDim);
+            div_row = top_r + 4;
+        }
+
+        if (div_row < top_r + popup_h_rows - 2) {
+            ui::DrawDivider(canvas, popup_x, div_row, popup_w, theme.border_subtle, theme.bg_panel, true);
         }
 
         const KeyBindings& kb = KeyBindings::Instance();
         std::vector<ui::KeyHintItem> hints = {
             {kb.GetKeyLabel(ActionId::Restart), TrPick("RESTART", "重开")},
-            {kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT .rghost", "导出幽灵")},
-            {"Q", TrPick("QUIT", "退出")}
+            {kb.GetKeyLabel(ActionId::OpenShop), TrPick("SHOP", "商店补货")}
         };
-        ui::DrawKeyHintBar(canvas, popup_x + 2, top_r + 4, popup_w - 4, hints, theme, theme.bg_panel, true);
+        if (!used_item_in_run_ && has_last_ghost_) {
+            hints.push_back({kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT", "导出幽灵")});
+        }
+        hints.push_back({"Q", TrPick("QUIT", "退出")});
+        int hint_row = std::min(div_row + 1, top_r + popup_h_rows - 2);
+        ui::DrawKeyHintBar(canvas, popup_x + 2, hint_row, popup_w - 4, hints, theme, theme.bg_panel, true);
 
         if (show_path && popup_h_rows >= 9) {
             if (!exported_ghost_path_.empty()) {
@@ -1132,12 +1263,59 @@ void DinoGame::DrawStarsAndMoon(TerminalCanvas& canvas) {
     }
 }
 
+void DinoGame::DrawFlameCone(TerminalCanvas& canvas) {
+    const bool ducking = (state_ == DinoState::Ducking);
+    const float origin_x = ducking ? (dino_x_ + 13.0f) : (dino_x_ + 11.0f);
+    const float origin_y = ducking ? (ground_y_ - 4.0f) : (ground_y_ - dino_y_ - 9.0f);
+    const float life_ratio = std::clamp(flame_timer_ / kFlameDuration, 0.0f, 1.0f);
+    const int max_dx = std::max(4, static_cast<int>(kFlameRangePx * (0.65f + 0.35f * life_ratio)));
+
+    const Pixel col_core{255, 240, 120};
+    const Pixel col_mid{255, 130, 35};
+    const Pixel col_outer{230, 50, 30};
+
+    for (int dx = 0; dx <= max_dx; ++dx) {
+        float t = static_cast<float>(dx) / kFlameRangePx;
+        float half_h = kFlameHalfHStart + (kFlameHalfHEnd - kFlameHalfHStart) * t;
+        // 末端轻微抖动收尖
+        float wobble = std::sin(run_elapsed_sec_ * 48.0f + static_cast<float>(dx) * 0.55f) * (0.8f + t * 1.4f);
+        float tip_taper = (dx > max_dx - 6) ? (static_cast<float>(max_dx - dx + 1) / 7.0f) : 1.0f;
+        float eff_h = std::max(0.8f, half_h * tip_taper);
+
+        int y_min = static_cast<int>(std::floor(origin_y + wobble - eff_h));
+        int y_max = static_cast<int>(std::ceil(origin_y + wobble + eff_h));
+        int ground_limit = static_cast<int>(ground_y_) - 1;
+        if (y_max > ground_limit) y_max = ground_limit;
+
+        for (int ly = y_min; ly <= y_max; ++ly) {
+            float dist = std::abs(static_cast<float>(ly) - (origin_y + wobble)) / std::max(0.5f, eff_h);
+            Pixel c = col_outer;
+            if (dist < 0.38f && t < 0.72f) {
+                c = col_core;
+            } else if (dist < 0.72f) {
+                c = col_mid;
+            }
+            SetArenaPixel(canvas, static_cast<int>(origin_x) + dx, ly, c);
+        }
+    }
+}
+
 void DinoGame::DrawParticles(TerminalCanvas& canvas) {
     for (const auto& p : particles_) {
         int px = static_cast<int>(p.x);
         int py = static_cast<int>(p.y);
-        uint8_t alpha = static_cast<uint8_t>((p.life / p.max_life) * 200);
-        SetArenaPixel(canvas, px, py, Pixel{alpha, alpha, alpha});
+        float ratio = std::clamp(p.life / std::max(0.01f, p.max_life), 0.0f, 1.0f);
+        if (p.custom_color) {
+            Pixel c{
+                static_cast<uint8_t>(p.color.r * (0.35f + 0.65f * ratio)),
+                static_cast<uint8_t>(p.color.g * (0.35f + 0.65f * ratio)),
+                static_cast<uint8_t>(p.color.b * (0.35f + 0.65f * ratio))
+            };
+            SetArenaPixel(canvas, px, py, c);
+        } else {
+            uint8_t alpha = static_cast<uint8_t>(ratio * 200);
+            SetArenaPixel(canvas, px, py, Pixel{alpha, alpha, alpha});
+        }
     }
 }
 
@@ -1220,9 +1398,25 @@ void DinoGame::DrawHUD(TerminalCanvas& canvas) {
         }
     }
 
-    // 提速闪烁提示 / 实时幽灵配速条 / 窄终端夹紧提示
+    // 提速闪烁提示 / 喷火器状态 / 实时幽灵配速条 / 窄终端夹紧提示
     int status_y = (arena_h_ >= 48) ? (arena_oy_ + 6) : (arena_oy_ + 4);
-    if (speed_up_popup_timer_ > 0.0f) {
+    if (IsItemModeEnabled()) {
+        int ch = ShopSystem::Instance().GetCharges(ShopItemId::DinoFlamethrower);
+        const ShopItemDef& def = ShopSystem::GetItemDef(ShopItemId::DinoFlamethrower);
+        bool zh = I18n::Instance().IsZh();
+        std::string item_hud = "[" + kb.GetKeyLabel(ActionId::UseItem) + "] " +
+                               (zh ? def.short_tag_zh : def.short_tag_en) +
+                               " x" + std::to_string(ch);
+        if (flame_timer_ > 0.0f) {
+            item_hud += zh ? " [喷火中!]" : " [FIRING!]";
+        } else if (used_item_in_run_) {
+            item_hud += std::string(" [") + Tr(TextId::AssistedRunBadge) + "]";
+        }
+        Pixel item_col = (flame_timer_ > 0.0f) ? Pixel{255, 160, 50}
+                       : (used_item_in_run_ ? arena_gold : (ch > 0 ? arena_success : arena_text_sec));
+        canvas.DrawText(arena_ox_ + 2, status_y, TruncateUtf8Cols(item_hud, arena_w_ - 4),
+                        item_col, true, StyleBold);
+    } else if (speed_up_popup_timer_ > 0.0f) {
         canvas.DrawText(arena_ox_ + 2, status_y,
                         TruncateUtf8Cols(TrPick("SPEED BOOST! +1 COIN", "速度提升！金币 +1"), arena_w_ - 4),
                         arena_gold, true, StyleBold);

@@ -68,6 +68,17 @@ struct FloatingText {
     bool active = true;
 };
 
+// v1.5.0 无敌星彩虹星尘粒子
+struct StarSparkle {
+    float x = 0.0f;
+    float y = 0.0f;
+    float vx = 0.0f;
+    float vy = 0.0f;
+    Pixel color{255, 230, 80};
+    float life = 0.42f;
+    bool active = true;
+};
+
 class MarioGame : public IGame {
 public:
     MarioGame();
@@ -96,6 +107,20 @@ public:
     void SetGhostVisible(bool visible) override { ghost_visible_ = visible; }
     bool IsGhostVisible() const override { return ghost_visible_; }
     std::string GetLastExportedPath() const override { return exported_ghost_path_; }
+
+    // v1.5.0 物资商店与主动道具生命周期钩子（像素马里奥 · 无敌星）
+    static constexpr float kStarDuration = 6.0f;
+    static constexpr float kStarBlinkWarnSec = 1.5f;
+    static constexpr int kStarKillScore = 200;
+
+    void SetItemModeEnabled(bool enabled) override;
+    bool IsItemModeEnabled() const override { return item_mode_enabled_ && !challenge_cfg_.IsDaily(); }
+    bool IsAssistedRun() const override { return used_item_in_run_; }
+    void RefreshShopState() override;
+
+    bool SimulateUseItem();
+    bool IsStarActive() const { return star_active_; }
+    float GetStarTimer() const { return star_timer_; }
 
     // 自动化/无头逻辑自测专用查询接口
     float GetMarioX() const { return mario_box_.x; }
@@ -153,6 +178,8 @@ private:
     void OnHeadHitTile(int col, int row);
     void BumpGoombasOnTile(int col, int row);
     void SpawnBrickDebris(int col, int row);
+    void SpawnStarSparkles(float world_x, float world_y, int count);
+    bool TryUseItem();
     void TriggerDeath();
     void TriggerFlagpoleHit();
     void FinalizeGhostAndDaily(bool cleared, float final_x, float final_y);
@@ -235,6 +262,15 @@ private:
     std::vector<BrickDebris> brick_debris_;
     std::vector<BouncingCoin> bouncing_coins_;
     std::vector<FloatingText> floating_texts_;
+    std::vector<StarSparkle> star_sparkles_;
+
+    // v1.5.0 无敌星主动道具状态
+    bool item_mode_enabled_ = false;
+    bool used_item_in_run_ = false;
+    bool star_active_ = false;
+    float star_timer_ = 0.0f;
+    float star_flash_phase_ = 0.0f;
+    float star_trail_timer_ = 0.0f;
 
     // v1.1.0 每日同种挑战与 1-1 速通幽灵状态
     ChallengeConfig challenge_cfg_;

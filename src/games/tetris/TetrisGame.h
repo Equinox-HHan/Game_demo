@@ -43,17 +43,30 @@ public:
     void SetGameplayOverride(const GameplayOverride& ov) override;
     void RefreshGameplayConfig() override;
 
+    // v1.5.0 物资商店与主动道具生命周期钩子（俄罗斯方块 · 时间倒流）
+    static constexpr int kRewindPieces = 3;
+    static constexpr size_t kMaxRewindSnapshots = static_cast<size_t>(kRewindPieces + 1);
+
+    void SetItemModeEnabled(bool enabled) override;
+    bool IsItemModeEnabled() const override { return item_mode_enabled_ && !challenge_cfg_.IsDaily(); }
+    bool IsAssistedRun() const override { return used_item_in_run_; }
+    void RefreshShopState() override;
+
     // 无头自动化测试辅助接口
     void ForceSpawn(TetrominoType type);
     bool SimulateMove(int dx);
     bool SimulateRotate(bool clockwise);
     void SimulateHardDrop();
     void SimulateSoftDrop();
+    bool SimulateUseItem();
+    size_t GetRewindHistorySize() const { return rewind_history_.size(); }
+    float GetRewindFxTimer() const { return rewind_fx_timer_; }
     void ForceSetCell(int gx, int gy, TetrominoType type);
     TetrominoType GetCell(int gx, int gy) const;
     void ForceClearFullLines();
 
     int GetScore() const { return score_; }
+    int GetCoins() const { return coins_; }
     int GetLinesCleared() const { return lines_cleared_; }
     int GetLevel() const { return level_; }
     float GetGravityInterval() const { return gravity_interval_; }
@@ -80,6 +93,8 @@ private:
     void LockPiece();
     void CheckLineClears();
     void CompleteLineClears();
+    void PushRewindSnapshot();
+    bool TryUseItem();
     bool IsValidPosition(int px, int py, int rot, TetrominoType type = TetrominoType::None) const;
 
     // 渲染辅助函数
@@ -143,6 +158,7 @@ private:
     // 计分与统计
     int score_ = 0;
     int high_score_ = 0;
+    int db_high_score_ = 0;
     int lines_cleared_ = 0;
     int level_ = 1;
     int coins_ = 0;
@@ -151,6 +167,28 @@ private:
     bool is_paused_ = false;
     bool should_exit_ = false;
     bool is_new_record_ = false;
+
+    // v1.5.0 时间倒流完整确定性快照队列（上限 4 槽 -> 精确回溯最近 3 块已落方块）
+    struct TetrisTurnSnapshot {
+        std::vector<std::vector<TetrominoType>> grid;
+        std::vector<TetrominoType> bag;
+        std::deque<TetrominoType> next_queue;
+        std::mt19937 rng;
+        TetrominoType current_piece = TetrominoType::None;
+        int piece_x = 0;
+        int piece_y = 0;
+        int piece_rot = 0;
+        TetrominoType hold_piece = TetrominoType::None;
+        bool can_hold = true;
+        int score = 0;
+        int lines_cleared = 0;
+        int level = 1;
+        int coins = 0;
+    };
+    bool item_mode_enabled_ = false;
+    bool used_item_in_run_ = false;
+    std::deque<TetrisTurnSnapshot> rewind_history_;
+    float rewind_fx_timer_ = 0.0f;
 
     // v1.1.0 每日同种挑战与轨迹幽灵状态
     ChallengeConfig challenge_cfg_;
