@@ -63,6 +63,8 @@ public:
     // v1.2.0 / v1.4.1 速度挡位、增速系数 α 与固定地图尺寸接口
     void SetGameplayOverride(const GameplayOverride& ov) override;
     void RefreshGameplayConfig() override;
+    void QueueGameplayConfigForNextRun() override { pending_config_refresh_ = true; }
+    bool IsTuningMutatedInRun() const override { return tuning_mutated_in_run_; }
 
     // v1.5.0 物资商店与主动道具生命周期钩子（贪吃蛇 · 减速卡）
     static constexpr float kSlowdownDuration = 8.0f;
@@ -156,6 +158,8 @@ private:
     SpeedTier active_speed_tier_ = SpeedTier::Medium;
     float active_accel_alpha_ = 1.0f;
     SnakeMapSize active_map_size_ = SnakeMapSize::Medium;
+    bool pending_config_refresh_ = false;
+    bool tuning_mutated_in_run_ = false;
 
     // 计分与统计
     int score_ = 0;

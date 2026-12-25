@@ -42,6 +42,8 @@ public:
     // v1.2.0 速度挡位与增速系数 α 接口
     void SetGameplayOverride(const GameplayOverride& ov) override;
     void RefreshGameplayConfig() override;
+    void QueueGameplayConfigForNextRun() override { pending_config_refresh_ = true; }
+    bool IsTuningMutatedInRun() const override { return tuning_mutated_in_run_; }
 
     // v1.5.0 物资商店与主动道具生命周期钩子（俄罗斯方块 · 时间倒流）
     static constexpr int kRewindPieces = 3;
@@ -134,6 +136,8 @@ private:
     GameplayOverride gameplay_override_;
     SpeedTier active_speed_tier_ = SpeedTier::Medium;
     float active_accel_alpha_ = 1.0f;
+    bool pending_config_refresh_ = false;
+    bool tuning_mutated_in_run_ = false;
     float lock_delay_timer_ = 0.0f;
     static constexpr float kLockDelayThreshold = 0.5f; // 500ms 触底锁死延迟
     int lock_resets_count_ = 0;

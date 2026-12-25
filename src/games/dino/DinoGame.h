@@ -84,6 +84,8 @@ public:
     // v1.2.0 速度挡位、增速系数 α 与固定场地配置接口
     void SetGameplayOverride(const GameplayOverride& ov) override;
     void RefreshGameplayConfig() override;
+    void QueueGameplayConfigForNextRun() override { pending_config_refresh_ = true; }
+    bool IsTuningMutatedInRun() const override { return tuning_mutated_in_run_; }
 
     // v1.5.0 物资商店与主动道具生命周期钩子（小恐龙 · 喷火器）
     void SetItemModeEnabled(bool enabled) override;
@@ -152,6 +154,8 @@ private:
     float active_accel_alpha_ = 1.0f;
     DinoMapSize active_map_size_ = DinoMapSize::Medium;
     DinoSpeedParams speed_params_;
+    bool pending_config_refresh_ = false;
+    bool tuning_mutated_in_run_ = false;
 
     // Dino 物理属性 (高精标定)
     float dino_x_ = 16.0f;

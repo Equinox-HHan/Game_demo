@@ -48,7 +48,7 @@ public:
 
     SettingsOverlay() = default;
 
-    void Open();
+    void Open(const std::string& context_game_id = "", bool run_tuning_locked = false);
     void Close();
     bool IsOpen() const { return open_; }
     bool IsCapturingKey() const { return capturing_key_; }
@@ -60,6 +60,7 @@ public:
     bool IsSyncCodeRevealed() const { return reveal_sync_code_; }
 
     bool ConsumeTuningChanged();
+    bool ConsumeTuningChangedForGame(const std::string& game_id);
     bool ConsumeProfilePushedOnClose();
     bool ConsumeAccountChanged();
 
@@ -76,6 +77,7 @@ public:
     void SelectRow(int row);
     int GetTotalRows() const;
     std::string GetCurrentRowHint() const;
+    const std::string& GetStatusMessage() const { return status_msg_; }
 
 private:
     void SetStatus(const std::string& msg, Pixel color, float duration = 2.6f);
@@ -90,6 +92,9 @@ private:
     bool capturing_key_ = false;
     bool free_mode_ghost_ = false;
     bool tuning_changed_ = false;
+    std::string context_game_id_;
+    bool run_tuning_locked_ = false;
+    uint8_t tuning_changed_mask_ = 0; // bit0=dino, bit1=snake, bit2=tetris
     bool profile_changed_ = false;
     bool profile_pushed_on_close_ = false;
     bool account_changed_ = false;

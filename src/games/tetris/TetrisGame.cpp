@@ -8,6 +8,7 @@
 #include "ui/UiKit.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 namespace retro {
 
@@ -79,9 +80,32 @@ void TetrisGame::SetGameplayOverride(const GameplayOverride& ov) {
 }
 
 void TetrisGame::RefreshGameplayConfig() {
+    if (challenge_cfg_.IsDaily()) {
+        pending_config_refresh_ = false;
+        ResolveEffectiveTuning();
+        return;
+    }
+    const GameplayConfig& gc = GameplayConfig::Instance();
+    const GameSpeedConfig sc = gc.GetSpeedConfig("tetris");
+    const SpeedTier next_tier = sc.tier;
+    const float next_alpha = GameplayConfig::ClampAccelAlpha(sc.accel_alpha);
+
+    const bool changed = (next_tier != active_speed_tier_) ||
+                         (std::abs(next_alpha - active_accel_alpha_) > 1e-4f);
+    if (!changed) {
+        pending_config_refresh_ = false;
+        return;
+    }
+
     gameplay_override_ = GameplayOverride{};
+    pending_config_refresh_ = false;
     ResolveEffectiveTuning();
     RecomputeGravityInterval();
+    if (!is_game_over_) {
+        tuning_mutated_in_run_ = true;
+        high_score_ = db_high_score_;
+        is_new_record_ = false;
+    }
 }
 
 void TetrisGame::ConfigureChallenge(const ChallengeConfig& cfg) {
@@ -202,6 +226,11 @@ bool TetrisGame::ExportLastGhost(std::string& out_path) {
 }
 
 void TetrisGame::Reset() {
+    if (pending_config_refresh_) {
+        gameplay_override_ = GameplayOverride{};
+        pending_config_refresh_ = false;
+    }
+    tuning_mutated_in_run_ = false;
     ResolveEffectiveTuning();
     grid_.assign(kBoardHeight, std::vector<TetrominoType>(kBoardWidth, TetrominoType::None));
     bag_.clear();
@@ -333,8 +362,9 @@ void TetrisGame::SpawnPiece(TetrominoType type, bool reset_hold) {
         is_game_over_ = true;
         RetroAudio::Instance().Play(SfxId::GameOver);
         LocalDatabase& db = LocalDatabase::Instance();
-        if (used_item_in_run_) {
-            // 道具局严格隔离排位、最高分与 PB 幽灵；本局金币照常入钱包
+        const bool unranked_run = used_item_in_run_ || tuning_mutated_in_run_;
+        if (unranked_run) {
+            // 道具局或局中改参局严格隔离排位、最高分与 PB 幽灵；本局金币照常入钱包
             high_score_ = db_high_score_;
             is_new_record_ = false;
             db.RecordAssistedRun("tetris", coins_);
@@ -568,7 +598,7 @@ void TetrisGame::CompleteLineClears() {
     level_ = 1 + (lines_cleared_ / 10);
     RecomputeGravityInterval();
 
-    if (!used_item_in_run_ && score_ > high_score_) {
+    if (!used_item_in_run_ && !tuning_mutated_in_run_ && score_ > high_score_) {
         high_score_ = score_;
         is_new_record_ = true;
     }
@@ -964,42 +994,54 @@ void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
 
     // 6. Game Over 结算弹窗（UiKit 圆角模态框）
     if (is_game_over_) {
-        bool show_path = !used_item_in_run_ && (!exported_ghost_path_.empty() || export_failed_);
-        int gw = std::min((show_path || used_item_in_run_) ? 68 : 54, canvas_w_ - 4);
-        int gh_rows = show_path ? 11 : (used_item_in_run_ ? 9 : 8);
+        const bool unranked_run = used_item_in_run_ || tuning_mutated_in_run_;
+        bool show_path = !unranked_run && (!exported_ghost_path_.empty() || export_failed_);
+        int gw = std::min((show_path || unranked_run) ? 68 : 54, canvas_w_ - 4);
+        int gh_rows = show_path ? 11 : (unranked_run ? 9 : 8);
         int term_rows = canvas.GetTerminalRows();
         if (gh_rows > term_rows - 2) gh_rows = std::max(6, term_rows - 2);
         int gx = std::max(1, (canvas_w_ - gw) / 2);
         int top_r = std::max(1, (term_rows - gh_rows) / 2);
 
-        std::string modal_title = used_item_in_run_
-            ? (std::string(Tr(TextId::GameOver)) + " [" + Tr(TextId::AssistedRunBadge) + "]")
-            : std::string(Tr(TextId::GameOver));
+        std::string modal_title;
+        if (used_item_in_run_) {
+            modal_title = std::string(Tr(TextId::GameOver)) + " [" + Tr(TextId::AssistedRunBadge) + "]";
+        } else if (tuning_mutated_in_run_) {
+            modal_title = std::string(Tr(TextId::GameOver)) + " [" + TrPick("TUNING CHANGED", "改参未入榜") + "]";
+        } else {
+            modal_title = std::string(Tr(TextId::GameOver));
+        }
         ui::DrawModal(canvas, gx, top_r, gw, gh_rows,
-                      theme, used_item_in_run_ ? theme.accent_warning : theme.accent_danger,
-                      modal_title, used_item_in_run_ ? theme.accent_warning : theme.accent_danger, true);
+                      theme, unranked_run ? theme.accent_warning : theme.accent_danger,
+                      modal_title, unranked_run ? theme.accent_warning : theme.accent_danger, true);
 
         std::string s_line = std::string(TrPick("SCORE: ", "最终得分: ")) + std::to_string(score_) +
                              TrPick("   LINES: ", "   消行: ") + std::to_string(lines_cleared_);
-        std::string b_line = used_item_in_run_
-            ? std::string(Tr(TextId::AssistedRunNotice))
-            : (is_new_record_
-                ? std::string(Tr(TextId::NewRecord))
-                : (std::string(TrPick("BEST: ", "历史最高: ")) + std::to_string(high_score_)));
+        std::string b_line;
+        if (used_item_in_run_) {
+            b_line = std::string(Tr(TextId::AssistedRunNotice));
+        } else if (tuning_mutated_in_run_) {
+            b_line = std::string(TrPick("Tuning changed mid-run: excluded from rankings & PB (coins kept)",
+                                        "局中修改过调优参数，本局不计入排位与最高分（金币照发）"));
+        } else if (is_new_record_) {
+            b_line = std::string(Tr(TextId::NewRecord));
+        } else {
+            b_line = std::string(TrPick("BEST: ", "历史最高: ")) + std::to_string(high_score_);
+        }
 
         canvas.DrawTextRow(gx + std::max(2, (gw - DisplayWidthUtf8(s_line)) / 2), top_r + 2,
                            TruncateUtf8Cols(s_line, gw - 4), theme.text_primary, theme.bg_panel, false, StyleBold);
         canvas.DrawTextRow(gx + std::max(2, (gw - DisplayWidthUtf8(b_line)) / 2), top_r + 3,
                            TruncateUtf8Cols(b_line, gw - 4),
-                           (!used_item_in_run_ && is_new_record_) ? theme.accent_gold : theme.accent_warning,
-                           theme.bg_panel, false, used_item_in_run_ ? StyleDim : StyleBold);
+                           (!unranked_run && is_new_record_) ? theme.accent_gold : theme.accent_warning,
+                           theme.bg_panel, false, unranked_run ? StyleDim : StyleBold);
         ui::DrawDivider(canvas, gx, top_r + 4, gw, theme.border_subtle, theme.bg_panel, true);
 
         std::vector<ui::KeyHintItem> hints = {
             {kb.GetKeyLabel(ActionId::Restart), TrPick("REPLAY", "重开")},
             {kb.GetKeyLabel(ActionId::OpenShop), TrPick("SHOP", "商店补货")}
         };
-        if (!used_item_in_run_ && has_last_ghost_) {
+        if (!unranked_run && has_last_ghost_) {
             hints.push_back({kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT", "导出幽灵")});
         }
         hints.push_back({"Q", TrPick("QUIT", "退出")});

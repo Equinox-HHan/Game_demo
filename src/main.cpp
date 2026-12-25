@@ -1513,15 +1513,19 @@ void RunGameSession(std::unique_ptr<IGame> game,
 
                 if (settings.IsOpen()) {
                     settings.HandleInput(key, canvas);
-                    if (settings.ConsumeTuningChanged()) {
-                        game->RefreshGameplayConfig();
+                    if (settings.ConsumeTuningChangedForGame(game->GetGameId())) {
+                        if (game->IsGameOver()) {
+                            game->RefreshGameplayConfig();
+                        } else {
+                            game->QueueGameplayConfigForNextRun();
+                        }
                         canvas.ForceRedraw();
                     }
                     if (settings.IsEditingText()) break;
                 } else if (manual.IsOpen()) {
                     manual.HandleInput(key);
                     if (manual.ConsumeOpenSettingsRequest()) {
-                        settings.Open();
+                        settings.Open(game->GetGameId(), !game->IsGameOver());
                     }
                 } else if (shop.IsOpen()) {
                     shop.HandleInput(key);
@@ -1538,7 +1542,7 @@ void RunGameSession(std::unique_ptr<IGame> game,
                         canvas.ForceRedraw();
                     }
                 } else if (kb.Matches(key, ActionId::OpenSettings)) {
-                    settings.Open();
+                    settings.Open(game->GetGameId(), !game->IsGameOver());
                     RetroAudio::Instance().Play(SfxId::MenuSelect);
                 } else if (kb.Matches(key, ActionId::OpenManual)) {
                     manual.Open(game->GetGameId());
@@ -1587,8 +1591,28 @@ void RunGameSession(std::unique_ptr<IGame> game,
         // 后台云端存档合并或设置账户认领完成时，在主线程帧间安全重载内存偏好（老板键伪装期间延后，避免覆盖伪装主题）
         if (!boss.IsActive() &&
             (CloudSyncWorker::Instance().ConsumeArchiveMergedFlag() || settings.ConsumeAccountChanged())) {
+            const GameplayConfig& gc = GameplayConfig::Instance();
+            const std::string gid = game->GetGameId();
+            const GameSpeedConfig prev_sc = gc.GetSpeedConfig(gid);
+            const DinoMapSize prev_dino_map = gc.GetDinoMapSize();
+            const SnakeMapSize prev_snake_map = gc.GetSnakeMapSize();
+
             LoadUserPreferences(LocalDatabase::Instance(), canvas);
-            game->RefreshGameplayConfig();
+
+            const GameSpeedConfig cur_sc = gc.GetSpeedConfig(gid);
+            const bool persisted_tuning_changed =
+                (gid == "dino" || gid == "snake" || gid == "tetris") &&
+                ((cur_sc.tier != prev_sc.tier) ||
+                 (std::abs(cur_sc.accel_alpha - prev_sc.accel_alpha) > 1e-4f) ||
+                 (gid == "dino" && gc.GetDinoMapSize() != prev_dino_map) ||
+                 (gid == "snake" && gc.GetSnakeMapSize() != prev_snake_map));
+            if (persisted_tuning_changed) {
+                if (game->IsGameOver()) {
+                    game->RefreshGameplayConfig();
+                } else {
+                    game->QueueGameplayConfigForNextRun();
+                }
+            }
             game->RefreshShopState();
             canvas.ForceRedraw();
         }
