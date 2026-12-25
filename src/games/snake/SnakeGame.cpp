@@ -31,14 +31,11 @@ void SnakeGame::ResolveEffectiveTuning() {
             gameplay_override_.has_accel_alpha ? gameplay_override_.accel_alpha : sc.accel_alpha);
         active_map_size_ = gameplay_override_.has_snake_map_size ? gameplay_override_.snake_map_size : gc.GetSnakeMapSize();
     }
-    speed_params_ = GameplayConfig::GetSnakeSpeedParams(active_speed_tier_);
 }
 
 void SnakeGame::RecomputeStepInterval() {
-    step_interval_ = std::max(
-        speed_params_.min_interval,
-        speed_params_.base_interval -
-            static_cast<float>(foods_eaten_count_) * speed_params_.base_slope * active_accel_alpha_);
+    step_interval_ = GameplayConfig::ComputeSnakeStepInterval(
+        active_speed_tier_, foods_eaten_count_, active_accel_alpha_);
 }
 
 void SnakeGame::SetGameplayOverride(const GameplayOverride& ov) {
@@ -47,15 +44,38 @@ void SnakeGame::SetGameplayOverride(const GameplayOverride& ov) {
 }
 
 void SnakeGame::RefreshGameplayConfig() {
+    if (challenge_cfg_.IsDaily()) {
+        pending_config_refresh_ = false;
+        ResolveEffectiveTuning();
+        return;
+    }
+    const GameplayConfig& gc = GameplayConfig::Instance();
+    const GameSpeedConfig sc = gc.GetSpeedConfig("snake");
+    const SpeedTier next_tier = sc.tier;
+    const float next_alpha = GameplayConfig::ClampAccelAlpha(sc.accel_alpha);
+    const SnakeMapSize next_map = gc.GetSnakeMapSize();
+
+    const bool changed = (next_tier != active_speed_tier_) ||
+                         (std::abs(next_alpha - active_accel_alpha_) > 1e-4f) ||
+                         (next_map != active_map_size_);
+    if (!changed) {
+        pending_config_refresh_ = false;
+        return;
+    }
+
     int old_grid_w = grid_w_;
     int old_grid_h = grid_h_;
     gameplay_override_ = GameplayOverride{};
+    pending_config_refresh_ = false;
     ResolveEffectiveTuning();
     ComputeGridLayout();
     if (grid_w_ != old_grid_w || grid_h_ != old_grid_h) {
         ClampEntitiesToGrid();
     }
     RecomputeStepInterval();
+    if (!is_game_over_) {
+        tuning_mutated_in_run_ = true;
+    }
 }
 
 void SnakeGame::ConfigureChallenge(const ChallengeConfig& cfg) {
@@ -258,6 +278,11 @@ void SnakeGame::OnResize(int new_w, int new_h) {
 }
 
 void SnakeGame::Reset() {
+    if (pending_config_refresh_) {
+        gameplay_override_ = GameplayOverride{};
+        pending_config_refresh_ = false;
+    }
+    tuning_mutated_in_run_ = false;
     ResolveEffectiveTuning();
     ComputeGridLayout();
     snake_.clear();
@@ -419,6 +444,9 @@ void SnakeGame::ForceStep() {
 void SnakeGame::Update(float dt) {
     if (is_game_over_ || should_exit_ || is_paused_) return;
 
+    // 顶部统一钳制 dt，防止切窗/卡顿导致金苹果倒计时瞬间归零或步进失真
+    dt = std::clamp(dt, 0.0f, 0.05f);
+
     pulse_timer_ += dt;
     tongue_timer_ += dt;
     if (tongue_timer_ >= 0.45f) {
@@ -434,7 +462,6 @@ void SnakeGame::Update(float dt) {
     }
 
     // 步进计时器（减速卡期间平滑推进倒计时并按实时曲线倍率延长步进间隔；暂停时已早退同步冻结）
-    dt = std::min(dt, 0.05f);
     run_elapsed_sec_ += dt;
     run_elapsed_ms_ = static_cast<uint32_t>(run_elapsed_sec_ * 1000.0f);
 
@@ -446,11 +473,21 @@ void SnakeGame::Update(float dt) {
         }
     }
 
-    float eff_interval = GetEffectiveStepInterval();
     step_timer_ += dt;
-    if (step_timer_ >= eff_interval) {
+    constexpr int kMaxSnakeStepsPerFrame = 3;
+    int steps = 0;
+    while (!is_game_over_ && steps < kMaxSnakeStepsPerFrame) {
+        float eff_interval = GetEffectiveStepInterval();
+        if (step_timer_ < eff_interval) break;
         step_timer_ -= eff_interval;
         Step();
+        ++steps;
+    }
+    if (!is_game_over_) {
+        float eff_interval = GetEffectiveStepInterval();
+        if (step_timer_ > eff_interval) {
+            step_timer_ = eff_interval;
+        }
     }
 
     if (!is_game_over_) {
@@ -469,8 +506,9 @@ void SnakeGame::FinishRun() {
     is_game_over_ = true;
     RetroAudio::Instance().Play(SfxId::GameOver);
 
-    if (used_item_in_run_) {
-        // 道具局严格隔离排位、最高分与 PB 幽灵；本局赚取金币照常计入商店钱包
+    const bool unranked_run = used_item_in_run_ || tuning_mutated_in_run_;
+    if (unranked_run) {
+        // 道具局或局中改参局严格隔离排位、最高分与 PB 幽灵；本局赚取金币照常计入商店钱包
         LocalDatabase::Instance().RecordAssistedRun("snake", coins_);
         has_last_ghost_ = false;
         return;
@@ -551,7 +589,7 @@ void SnakeGame::Step() {
         foods_eaten_count_++;
         RetroAudio::Instance().Play(SfxId::EatFood);
 
-        // 步频逐渐加速: dt = max(dt_min, dt_0 - n * 0.002 * alpha)
+        // 步频等比平滑加速: dt = max(dt_min, dt_0 * 0.975^(n * alpha))
         RecomputeStepInterval();
 
         SpawnFood();
@@ -717,33 +755,43 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
 
     // 9. 游戏结束弹窗（UiKit 圆角模态框）
     if (is_game_over_) {
-        bool show_path = !used_item_in_run_ && (!exported_ghost_path_.empty() || export_failed_);
-        int popup_w = std::min((show_path || used_item_in_run_) ? 70 : 58, canvas_w_ - 4);
-        int popup_h_rows = show_path ? 11 : (used_item_in_run_ ? 8 : 7);
+        const bool unranked_run = used_item_in_run_ || tuning_mutated_in_run_;
+        bool show_path = !unranked_run && (!exported_ghost_path_.empty() || export_failed_);
+        int popup_w = std::min((show_path || unranked_run) ? 70 : 58, canvas_w_ - 4);
+        int popup_h_rows = show_path ? 11 : (unranked_run ? 8 : 7);
         int term_rows = canvas.GetTerminalRows();
         if (popup_h_rows > term_rows - 2) popup_h_rows = std::max(5, term_rows - 2);
         int popup_x = std::max(1, (canvas_w_ - popup_w) / 2);
         int top_r = std::max(1, (term_rows - popup_h_rows) / 2);
 
-        std::string modal_title = used_item_in_run_
-            ? (std::string(Tr(TextId::GameOver)) + " [" + Tr(TextId::AssistedRunBadge) + "]")
-            : std::string(Tr(TextId::GameOver));
+        std::string modal_title;
+        if (used_item_in_run_) {
+            modal_title = std::string(Tr(TextId::GameOver)) + " [" + Tr(TextId::AssistedRunBadge) + "]";
+        } else if (tuning_mutated_in_run_) {
+            modal_title = std::string(Tr(TextId::GameOver)) + " [" + TrPick("TUNING CHANGED", "改参未入榜") + "]";
+        } else {
+            modal_title = std::string(Tr(TextId::GameOver));
+        }
         ui::DrawModal(canvas, popup_x, top_r, popup_w, popup_h_rows,
-                      theme, used_item_in_run_ ? theme.accent_warning : theme.accent_danger,
-                      modal_title, used_item_in_run_ ? theme.accent_warning : theme.accent_danger, true);
+                      theme, unranked_run ? theme.accent_warning : theme.accent_danger,
+                      modal_title, unranked_run ? theme.accent_warning : theme.accent_danger, true);
 
-        std::string t2 = (!used_item_in_run_ && is_new_record_)
+        std::string t2 = (!unranked_run && is_new_record_)
             ? std::string(Tr(TextId::NewRecord))
             : (std::string(TrPick("FINAL SCORE: ", "最终得分: ")) + std::to_string(score_) +
                TrPick("  COINS: ", "  金币: ") + std::to_string(coins_));
-        Pixel c2 = (!used_item_in_run_ && is_new_record_) ? theme.accent_gold : theme.text_primary;
+        Pixel c2 = (!unranked_run && is_new_record_) ? theme.accent_gold : theme.text_primary;
         std::string t2_trim = TruncateUtf8Cols(t2, popup_w - 4);
         canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(t2_trim)) / 2),
                            top_r + 2, t2_trim, c2, theme.bg_panel, false, StyleBold);
 
         int div_row = top_r + 3;
-        if (used_item_in_run_ && popup_h_rows >= 8) {
-            std::string notice = TruncateUtf8Cols(Tr(TextId::AssistedRunNotice), popup_w - 4);
+        if (unranked_run && popup_h_rows >= 8) {
+            std::string raw_notice = used_item_in_run_
+                ? std::string(Tr(TextId::AssistedRunNotice))
+                : std::string(TrPick("Tuning changed mid-run: excluded from rankings & PB (coins kept)",
+                                     "局中修改过调优参数，本局不计入排位与最高分（金币照发）"));
+            std::string notice = TruncateUtf8Cols(raw_notice, popup_w - 4);
             canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(notice)) / 2),
                                top_r + 3, notice, theme.accent_warning, theme.bg_panel, false, StyleDim);
             div_row = top_r + 4;
@@ -758,7 +806,7 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
             {kb.GetKeyLabel(ActionId::Restart), TrPick("RESTART", "重开")},
             {kb.GetKeyLabel(ActionId::OpenShop), TrPick("SHOP", "商店补货")}
         };
-        if (!used_item_in_run_ && has_last_ghost_) {
+        if (!unranked_run && has_last_ghost_) {
             hints.push_back({kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT", "导出幽灵")});
         }
         hints.push_back({"Q", TrPick("QUIT", "退出")});

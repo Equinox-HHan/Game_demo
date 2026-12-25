@@ -52,6 +52,15 @@ struct DisplaySlot {
     std::string header_label;
 };
 
+constexpr uint8_t kAllTunableGamesMask = 0x07u;
+
+uint8_t GameTuningBit(const std::string& game_id) {
+    if (game_id == "dino") return 0x01u;
+    if (game_id == "snake") return 0x02u;
+    if (game_id == "tetris") return 0x04u;
+    return 0x00u;
+}
+
 } // namespace
 
 void SettingsOverlay::RefreshCachedDisplay() {
@@ -76,13 +85,16 @@ int SettingsOverlay::GetTotalRows() const {
     return kPrefRowCount + static_cast<int>(ActionId::Count) + 1; // +1 for Reset Key Bindings
 }
 
-void SettingsOverlay::Open() {
+void SettingsOverlay::Open(const std::string& context_game_id, bool run_tuning_locked) {
     open_ = true;
     capturing_key_ = false;
     edit_target_ = EditTarget::None;
     edit_buffer_.clear();
     font_check_.Close();
     tuning_changed_ = false;
+    tuning_changed_mask_ = 0;
+    context_game_id_ = context_game_id;
+    run_tuning_locked_ = run_tuning_locked;
     profile_changed_ = false;
     profile_pushed_on_close_ = false;
     account_changed_ = false;
@@ -124,6 +136,18 @@ void SettingsOverlay::Close() {
 bool SettingsOverlay::ConsumeTuningChanged() {
     bool changed = tuning_changed_;
     tuning_changed_ = false;
+    tuning_changed_mask_ = 0;
+    return changed;
+}
+
+bool SettingsOverlay::ConsumeTuningChangedForGame(const std::string& game_id) {
+    uint8_t bit = GameTuningBit(game_id);
+    if (bit == 0) return false;
+    bool changed = (tuning_changed_mask_ & bit) != 0;
+    tuning_changed_mask_ = static_cast<uint8_t>(tuning_changed_mask_ & ~bit);
+    if (tuning_changed_mask_ == 0) {
+        tuning_changed_ = false;
+    }
     return changed;
 }
 
@@ -508,15 +532,27 @@ void SettingsOverlay::ActivateCurrentRow(TerminalCanvas& canvas, int dir) {
         return;
     }
 
+    auto notifyLockedOrHint = [&](uint8_t changed_bits, const std::string& normal_msg, Pixel normal_col, float duration) {
+        if (run_tuning_locked_ && (GameTuningBit(context_game_id_) & changed_bits) != 0) {
+            SetStatus(TrPick("Saved! Active run locked; applies next run or [R] restart",
+                             "已保存！当前局参数已锁定，下一局 / 按 [R] 重开生效"),
+                      colors::AmberYellow, 4.0f);
+        } else {
+            SetStatus(normal_msg, normal_col, duration);
+        }
+    };
+
     if (selected_row_ == RowDinoSpeed || selected_row_ == RowSnakeSpeed || selected_row_ == RowTetrisSpeed) {
         const char* gid = (selected_row_ == RowDinoSpeed) ? "dino"
                         : (selected_row_ == RowSnakeSpeed ? "snake" : "tetris");
         SpeedTier next = GameplayConfig::StepSpeedTier(gc.GetSpeedConfig(gid).tier, dir);
         gc.SetSpeedTier(gid, next, true);
+        uint8_t bit = GameTuningBit(gid);
         tuning_changed_ = true;
+        tuning_changed_mask_ |= bit;
         profile_changed_ = true;
         audio.Play(SfxId::MenuSelect);
-        SetStatus(GameplayConfig::DescribeSpeedTierEffect(gid, next), colors::CoinGold, 4.0f);
+        notifyLockedOrHint(bit, GameplayConfig::DescribeSpeedTierEffect(gid, next), colors::CoinGold, 4.0f);
         return;
     }
 
@@ -525,39 +561,46 @@ void SettingsOverlay::ActivateCurrentRow(TerminalCanvas& canvas, int dir) {
                         : (selected_row_ == RowSnakeAccel ? "snake" : "tetris");
         float next_alpha = GameplayConfig::StepAccelAlpha(gc.GetSpeedConfig(gid).accel_alpha, dir);
         gc.SetAccelAlpha(gid, next_alpha, true);
+        uint8_t bit = GameTuningBit(gid);
         tuning_changed_ = true;
+        tuning_changed_mask_ |= bit;
         profile_changed_ = true;
         audio.Play(SfxId::MenuSelect);
-        SetStatus(GameplayConfig::DescribeAccelAlphaEffect(gid, next_alpha), colors::CyberCyan, 4.0f);
+        notifyLockedOrHint(bit, GameplayConfig::DescribeAccelAlphaEffect(gid, next_alpha), colors::CyberCyan, 4.0f);
         return;
     }
 
     if (selected_row_ == RowDinoMapSize) {
         DinoMapSize next_map = GameplayConfig::StepDinoMapSize(gc.GetDinoMapSize(), dir);
         gc.SetDinoMapSize(next_map, true);
+        uint8_t bit = GameTuningBit("dino");
         tuning_changed_ = true;
+        tuning_changed_mask_ |= bit;
         profile_changed_ = true;
         audio.Play(SfxId::MenuSelect);
-        SetStatus(GameplayConfig::DescribeDinoMapSizeEffect(next_map), colors::RetroGreen, 4.0f);
+        notifyLockedOrHint(bit, GameplayConfig::DescribeDinoMapSizeEffect(next_map), colors::RetroGreen, 4.0f);
         return;
     }
 
     if (selected_row_ == RowSnakeMapSize) {
         SnakeMapSize next_map = GameplayConfig::StepSnakeMapSize(gc.GetSnakeMapSize(), dir);
         gc.SetSnakeMapSize(next_map, true);
+        uint8_t bit = GameTuningBit("snake");
         tuning_changed_ = true;
+        tuning_changed_mask_ |= bit;
         profile_changed_ = true;
         audio.Play(SfxId::MenuSelect);
-        SetStatus(GameplayConfig::DescribeSnakeMapSizeEffect(next_map), colors::RetroGreen, 4.0f);
+        notifyLockedOrHint(bit, GameplayConfig::DescribeSnakeMapSizeEffect(next_map), colors::RetroGreen, 4.0f);
         return;
     }
 
     if (selected_row_ == RowResetTuning) {
         gc.ResetToDefaults(true);
         tuning_changed_ = true;
+        tuning_changed_mask_ |= kAllTunableGamesMask;
         profile_changed_ = true;
         audio.Play(SfxId::PowerToast);
-        SetStatus(Tr(TextId::SettingsTuningRestored), colors::RetroGreen, 3.2f);
+        notifyLockedOrHint(kAllTunableGamesMask, Tr(TextId::SettingsTuningRestored), colors::RetroGreen, 3.2f);
         return;
     }
 

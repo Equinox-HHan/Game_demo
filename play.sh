@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Terminal Retro Arcade v1.4.1 - Linux / macOS One-Line Bootstrap Launcher
+# Terminal Retro Arcade v1.5.1 - Linux / macOS One-Line Bootstrap Launcher
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Equinox-HHan/Game_demo/main/play.sh | bash
-#   ./play.sh [dino|snake|tetris|mario|rank|sync|font|help]
+#   ./play.sh [dino|snake|tetris|mario|shop|rank|sync|font|help]
 
 set -euo pipefail
 
-TARGET_VERSION="v1.4.1"
+TARGET_VERSION="v1.5.1"
 INSTALL_DIR="${HOME}/.local/bin"
 INSTALLED_BIN="${INSTALL_DIR}/retro"
 VERSION_FILE="${INSTALL_DIR}/.retro.version"
@@ -88,9 +88,11 @@ build_from_source() {
         "${src_root}/src/engine/KeyBindings.cpp" \
         "${src_root}/src/engine/GhostReplay.cpp" \
         "${src_root}/src/engine/GameplayConfig.cpp" \
+        "${src_root}/src/engine/ShopSystem.cpp" \
         "${src_root}/src/ui/UiKit.cpp" \
         "${src_root}/src/ui/FontCheckOverlay.cpp" \
         "${src_root}/src/ui/SettingsOverlay.cpp" \
+        "${src_root}/src/ui/ShopOverlay.cpp" \
         "${src_root}/src/ui/LeaderboardCenter.cpp" \
         "${src_root}/src/ui/ManualOverlay.cpp" \
         "${src_root}/src/ui/BossScreen.cpp" \

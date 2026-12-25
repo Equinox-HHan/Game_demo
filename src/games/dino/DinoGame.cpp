@@ -267,8 +267,8 @@ void DinoGame::ComputeArenaLayout(bool shift_existing_entities) {
 }
 
 void DinoGame::RecomputeCurrentSpeed() {
-    float bonus = static_cast<float>(score_) * speed_params_.base_slope * active_accel_alpha_;
-    current_speed_ = std::min(speed_params_.max_speed, speed_params_.base_speed + bonus);
+    current_speed_ = GameplayConfig::ComputeDinoSpeed(
+        active_speed_tier_, score_, active_accel_alpha_);
 }
 
 void DinoGame::SetArenaPixel(TerminalCanvas& canvas, int lx, int ly, Pixel color) const {
@@ -287,11 +287,33 @@ void DinoGame::SetGameplayOverride(const GameplayOverride& ov) {
 }
 
 void DinoGame::RefreshGameplayConfig() {
-    // 玩家在局内 [O] 设置界面主动修改参数时，覆盖初始一次性 CLI 覆盖参数使其立刻生效
+    if (challenge_cfg_.IsDaily()) {
+        pending_config_refresh_ = false;
+        ResolveEffectiveTuning();
+        return;
+    }
+    const GameplayConfig& gc = GameplayConfig::Instance();
+    const GameSpeedConfig sc = gc.GetSpeedConfig("dino");
+    const SpeedTier next_tier = sc.tier;
+    const float next_alpha = GameplayConfig::ClampAccelAlpha(sc.accel_alpha);
+    const DinoMapSize next_map = gc.GetDinoMapSize();
+
+    const bool changed = (next_tier != active_speed_tier_) ||
+                         (std::abs(next_alpha - active_accel_alpha_) > 1e-4f) ||
+                         (next_map != active_map_size_);
+    if (!changed) {
+        pending_config_refresh_ = false;
+        return;
+    }
+
     gameplay_override_ = GameplayOverride{};
+    pending_config_refresh_ = false;
     ResolveEffectiveTuning();
     ComputeArenaLayout(true);
     RecomputeCurrentSpeed();
+    if (!is_game_over_) {
+        tuning_mutated_in_run_ = true;
+    }
 }
 
 void DinoGame::Init(int canvas_w, int canvas_h) {
@@ -347,6 +369,11 @@ bool DinoGame::ExportLastGhost(std::string& out_path) {
 }
 
 void DinoGame::Reset() {
+    if (pending_config_refresh_) {
+        gameplay_override_ = GameplayOverride{};
+        pending_config_refresh_ = false;
+    }
+    tuning_mutated_in_run_ = false;
     ResolveEffectiveTuning();
     ComputeArenaLayout(false);
     dino_y_ = 0.0f;
@@ -366,6 +393,8 @@ void DinoGame::Reset() {
     star_twinkle_timer_ = 0.0f;
     flash_score_timer_ = 0.0f;
     speed_up_popup_timer_ = 0.0f;
+    popup_is_speed_boost_ = false;
+    ground_scroll_px_ = 0.0f;
 
     is_game_over_ = false;
     should_exit_ = false;
@@ -609,7 +638,7 @@ void DinoGame::ForceSpawnObstacle(ObstacleType type, float x) {
 void DinoGame::Update(float dt) {
     if (is_game_over_ || should_exit_) return;
 
-    dt = std::min(dt, 0.05f);
+    dt = std::clamp(dt, 0.0f, 0.05f);
     run_elapsed_sec_ += dt;
     run_elapsed_ms_ = static_cast<uint32_t>(run_elapsed_sec_ * 1000.0f);
 
@@ -701,13 +730,18 @@ void DinoGame::Update(float dt) {
     if (score_accumulator_ >= 1.0f) {
         int add = static_cast<int>(score_accumulator_);
         int old_score = score_;
+        float prev_speed = current_speed_;
         score_ += add;
         score_accumulator_ -= add;
+        // 速度平滑提升：v = min(v_max, v_0 + score * 0.040 * alpha)
+        RecomputeCurrentSpeed();
 
-        // 每整百奖励 1 枚金币与闪烁特效
+        // 每整百奖励 1 枚金币与闪烁特效；仅在确实发生提速时提示“速度提升”，匀速/满速时提示“满百奖励”
         if ((score_ / 100) > (old_score / 100)) {
             flash_score_timer_ = 1.0f;
             speed_up_popup_timer_ = 1.2f;
+            popup_is_speed_boost_ = (active_accel_alpha_ > 0.001f) &&
+                                    (current_speed_ > prev_speed + 1e-5f);
             coins_ += 1;
             RetroAudio::Instance().Play(SfxId::Coin);
         }
@@ -730,9 +764,6 @@ void DinoGame::Update(float dt) {
         }
     }
 
-    // 速度平滑提升：v = min(v_max, v_0 + score * 0.040 * alpha)
-    RecomputeCurrentSpeed();
-
     // 5. 云朵更新 (使用独立 bg_rng_，绝不污染每日模式障碍物 rng_)
     for (auto& cloud : clouds_) {
         cloud.x -= cloud.speed * dt;
@@ -743,7 +774,8 @@ void DinoGame::Update(float dt) {
         }
     }
 
-    // 6. 障碍物生成与移动
+    // 6. 地面沙砾、障碍物生成与移动（三者统一按 current_speed_ * dt 同步推进）
+    ground_scroll_px_ = std::fmod(ground_scroll_px_ + current_speed_ * dt, 60.0f);
     dist_since_last_spawn_ += current_speed_ * dt;
     spawn_cooldown_ -= dt;
     if (spawn_cooldown_ <= 0.0f) {
@@ -904,8 +936,9 @@ void DinoGame::CheckCollisions() {
             state_ = DinoState::Dead;
             RetroAudio::Instance().Play(SfxId::GameOver);
 
-            if (used_item_in_run_) {
-                // 道具局严格隔离排位、最高分与 PB 幽灵；本局赚取金币照常计入商店钱包
+            const bool unranked_run = used_item_in_run_ || tuning_mutated_in_run_;
+            if (unranked_run) {
+                // 道具局或局中改参局严格隔离排位、最高分与 PB 幽灵；本局赚取金币照常计入商店钱包
                 LocalDatabase::Instance().RecordAssistedRun("dino", coins_);
                 has_last_ghost_ = false;
             } else {
@@ -1010,33 +1043,43 @@ void DinoGame::Render(TerminalCanvas& canvas) {
 
     // 8. 游戏结束弹窗（统一 UiKit 圆角语义模态框）
     if (is_game_over_) {
-        bool show_path = !used_item_in_run_ && (!exported_ghost_path_.empty() || export_failed_);
-        int popup_w = std::min((show_path || used_item_in_run_) ? 70 : 58, canvas_w_ - 4);
-        int popup_h_rows = show_path ? 11 : (used_item_in_run_ ? 8 : 7);
+        const bool unranked_run = used_item_in_run_ || tuning_mutated_in_run_;
+        bool show_path = !unranked_run && (!exported_ghost_path_.empty() || export_failed_);
+        int popup_w = std::min((show_path || unranked_run) ? 70 : 58, canvas_w_ - 4);
+        int popup_h_rows = show_path ? 11 : (unranked_run ? 8 : 7);
         int term_rows = canvas.GetTerminalRows();
         if (popup_h_rows > term_rows - 2) popup_h_rows = std::max(5, term_rows - 2);
         int popup_x = std::max(1, (canvas_w_ - popup_w) / 2);
         int top_r = std::max(1, (term_rows - popup_h_rows) / 2);
 
-        std::string modal_title = used_item_in_run_
-            ? (std::string(Tr(TextId::GameOver)) + " [" + Tr(TextId::AssistedRunBadge) + "]")
-            : std::string(Tr(TextId::GameOver));
+        std::string modal_title;
+        if (used_item_in_run_) {
+            modal_title = std::string(Tr(TextId::GameOver)) + " [" + Tr(TextId::AssistedRunBadge) + "]";
+        } else if (tuning_mutated_in_run_) {
+            modal_title = std::string(Tr(TextId::GameOver)) + " [" + TrPick("TUNING CHANGED", "改参未入榜") + "]";
+        } else {
+            modal_title = std::string(Tr(TextId::GameOver));
+        }
         ui::DrawModal(canvas, popup_x, top_r, popup_w, popup_h_rows,
-                      theme, used_item_in_run_ ? theme.accent_warning : theme.accent_danger,
-                      modal_title, used_item_in_run_ ? theme.accent_warning : theme.accent_danger, true);
+                      theme, unranked_run ? theme.accent_warning : theme.accent_danger,
+                      modal_title, unranked_run ? theme.accent_warning : theme.accent_danger, true);
 
-        std::string t2 = (!used_item_in_run_ && is_new_record_)
+        std::string t2 = (!unranked_run && is_new_record_)
             ? std::string(Tr(TextId::NewRecord))
             : (std::string(TrPick("FINAL SCORE: ", "最终得分: ")) + std::to_string(score_) +
                TrPick("  COINS: ", "  金币: ") + std::to_string(coins_));
-        Pixel c2 = (!used_item_in_run_ && is_new_record_) ? theme.accent_gold : theme.text_primary;
+        Pixel c2 = (!unranked_run && is_new_record_) ? theme.accent_gold : theme.text_primary;
         std::string t2_trim = TruncateUtf8Cols(t2, popup_w - 4);
         canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(t2_trim)) / 2),
                            top_r + 2, t2_trim, c2, theme.bg_panel, false, StyleBold);
 
         int div_row = top_r + 3;
-        if (used_item_in_run_ && popup_h_rows >= 8) {
-            std::string notice = TruncateUtf8Cols(Tr(TextId::AssistedRunNotice), popup_w - 4);
+        if (unranked_run && popup_h_rows >= 8) {
+            std::string raw_notice = used_item_in_run_
+                ? std::string(Tr(TextId::AssistedRunNotice))
+                : std::string(TrPick("Tuning changed mid-run: excluded from rankings & PB (coins kept)",
+                                     "局中修改过调优参数，本局不计入排位与最高分（金币照发）"));
+            std::string notice = TruncateUtf8Cols(raw_notice, popup_w - 4);
             canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(notice)) / 2),
                                top_r + 3, notice, theme.accent_warning, theme.bg_panel, false, StyleDim);
             div_row = top_r + 4;
@@ -1051,7 +1094,7 @@ void DinoGame::Render(TerminalCanvas& canvas) {
             {kb.GetKeyLabel(ActionId::Restart), TrPick("RESTART", "重开")},
             {kb.GetKeyLabel(ActionId::OpenShop), TrPick("SHOP", "商店补货")}
         };
-        if (!used_item_in_run_ && has_last_ghost_) {
+        if (!unranked_run && has_last_ghost_) {
             hints.push_back({kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT", "导出幽灵")});
         }
         hints.push_back({"Q", TrPick("QUIT", "退出")});
@@ -1203,17 +1246,21 @@ void DinoGame::DrawGround(TerminalCanvas& canvas, Pixel color) {
         SetArenaPixel(canvas, lx, gy, color);
     }
 
-    // 次级砂砾细节层 (动态随分数移动)
-    int span = std::max(1, arena_w_ - 2);
-    int offset = static_cast<int>(score_ * 3) % span;
-    for (int x = 0; x < span; x += 5) {
-        int px = 1 + ((x - offset + span) % span);
-        if ((px / 5) % 3 == 0) {
-            SetArenaPixel(canvas, px, gy + 2, Pixel{70, 75, 85});
-            SetArenaPixel(canvas, px + 1, gy + 2, Pixel{70, 75, 85});
-        } else if ((px / 5) % 4 == 0) {
-            int sub_y = (arena_h_ <= 46) ? (gy + 3) : (gy + 4);
-            SetArenaPixel(canvas, px, sub_y, Pixel{50, 55, 65});
+    // 次级砂砾细节层（按真实 current_speed_ * dt 积分的 60px 世界坐标无缝滚动，周期 = LCM(5, 12)）
+    const int scroll_i = static_cast<int>(std::floor(ground_scroll_px_));
+    for (int lx = 1; lx < arena_w_ - 1; ++lx) {
+        int wx = scroll_i + lx;
+        if (wx % 5 == 0) {
+            int cell = (wx / 5) % 12;
+            if (cell % 3 == 0) {
+                SetArenaPixel(canvas, lx, gy + 2, Pixel{70, 75, 85});
+                if (lx + 1 < arena_w_ - 1) {
+                    SetArenaPixel(canvas, lx + 1, gy + 2, Pixel{70, 75, 85});
+                }
+            } else if (cell % 4 == 0) {
+                int sub_y = (arena_h_ <= 46) ? (gy + 3) : (gy + 4);
+                SetArenaPixel(canvas, lx, sub_y, Pixel{50, 55, 65});
+            }
         }
     }
 }
@@ -1417,8 +1464,11 @@ void DinoGame::DrawHUD(TerminalCanvas& canvas) {
         canvas.DrawText(arena_ox_ + 2, status_y, TruncateUtf8Cols(item_hud, arena_w_ - 4),
                         item_col, true, StyleBold);
     } else if (speed_up_popup_timer_ > 0.0f) {
+        const char* popup_text = popup_is_speed_boost_
+            ? TrPick("SPEED BOOST! +1 COIN", "速度提升！金币 +1")
+            : TrPick("100 PTS BONUS! +1 COIN", "满百奖励！金币 +1");
         canvas.DrawText(arena_ox_ + 2, status_y,
-                        TruncateUtf8Cols(TrPick("SPEED BOOST! +1 COIN", "速度提升！金币 +1"), arena_w_ - 4),
+                        TruncateUtf8Cols(popup_text, arena_w_ - 4),
                         arena_gold, true, StyleBold);
     } else if (ghost_visible_ && ghost_player_.HasReplay()) {
         GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);

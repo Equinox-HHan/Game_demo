@@ -1513,15 +1513,19 @@ void RunGameSession(std::unique_ptr<IGame> game,
 
                 if (settings.IsOpen()) {
                     settings.HandleInput(key, canvas);
-                    if (settings.ConsumeTuningChanged()) {
-                        game->RefreshGameplayConfig();
+                    if (settings.ConsumeTuningChangedForGame(game->GetGameId())) {
+                        if (game->IsGameOver()) {
+                            game->RefreshGameplayConfig();
+                        } else {
+                            game->QueueGameplayConfigForNextRun();
+                        }
                         canvas.ForceRedraw();
                     }
                     if (settings.IsEditingText()) break;
                 } else if (manual.IsOpen()) {
                     manual.HandleInput(key);
                     if (manual.ConsumeOpenSettingsRequest()) {
-                        settings.Open();
+                        settings.Open(game->GetGameId(), !game->IsGameOver());
                     }
                 } else if (shop.IsOpen()) {
                     shop.HandleInput(key);
@@ -1538,7 +1542,7 @@ void RunGameSession(std::unique_ptr<IGame> game,
                         canvas.ForceRedraw();
                     }
                 } else if (kb.Matches(key, ActionId::OpenSettings)) {
-                    settings.Open();
+                    settings.Open(game->GetGameId(), !game->IsGameOver());
                     RetroAudio::Instance().Play(SfxId::MenuSelect);
                 } else if (kb.Matches(key, ActionId::OpenManual)) {
                     manual.Open(game->GetGameId());
@@ -1587,8 +1591,28 @@ void RunGameSession(std::unique_ptr<IGame> game,
         // 后台云端存档合并或设置账户认领完成时，在主线程帧间安全重载内存偏好（老板键伪装期间延后，避免覆盖伪装主题）
         if (!boss.IsActive() &&
             (CloudSyncWorker::Instance().ConsumeArchiveMergedFlag() || settings.ConsumeAccountChanged())) {
+            const GameplayConfig& gc = GameplayConfig::Instance();
+            const std::string gid = game->GetGameId();
+            const GameSpeedConfig prev_sc = gc.GetSpeedConfig(gid);
+            const DinoMapSize prev_dino_map = gc.GetDinoMapSize();
+            const SnakeMapSize prev_snake_map = gc.GetSnakeMapSize();
+
             LoadUserPreferences(LocalDatabase::Instance(), canvas);
-            game->RefreshGameplayConfig();
+
+            const GameSpeedConfig cur_sc = gc.GetSpeedConfig(gid);
+            const bool persisted_tuning_changed =
+                (gid == "dino" || gid == "snake" || gid == "tetris") &&
+                ((cur_sc.tier != prev_sc.tier) ||
+                 (std::abs(cur_sc.accel_alpha - prev_sc.accel_alpha) > 1e-4f) ||
+                 (gid == "dino" && gc.GetDinoMapSize() != prev_dino_map) ||
+                 (gid == "snake" && gc.GetSnakeMapSize() != prev_snake_map));
+            if (persisted_tuning_changed) {
+                if (game->IsGameOver()) {
+                    game->RefreshGameplayConfig();
+                } else {
+                    game->QueueGameplayConfigForNextRun();
+                }
+            }
             game->RefreshShopState();
             canvas.ForceRedraw();
         }
@@ -2440,7 +2464,7 @@ int RunSyncCommand() {
     WeekInfo week = GetCurrentUtc8WeekInfo();
 
     std::cout << "\n===============================================================\n";
-    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C  v1.4.1\n";
+    std::cout << "   R E T R O   A R C A D E   //   C L O U D   S Y N C  v1.5.1\n";
     std::cout << "===============================================================\n";
     std::cout << "  Player    : " << db.GetNickname() << " (#" << db.GetPublicId() << ")\n";
     std::cout << "  Sync Code : " << MaskSyncCode(db.GetSyncCode(), true) << "\n";
@@ -3233,7 +3257,7 @@ int RunConfigCommand(int argc, char* argv[]) {
         SnakeSpeedParams sp = GameplayConfig::GetSnakeSpeedParams(ss.tier);
         TetrisSpeedParams tp = GameplayConfig::GetTetrisSpeedParams(ts.tier);
         std::cout << "\n=======================================================\n";
-        std::cout << "   R E T R O   A R C A D E   //   C O N F I G  v1.4.1\n";
+        std::cout << "   R E T R O   A R C A D E   //   C O N F I G  v1.5.1\n";
         std::cout << "=======================================================\n";
         std::cout << "  DB Path        : " << db.GetDbPath() << "\n";
         std::cout << "  Device ID      : " << db.GetDeviceId() << "\n";
@@ -4248,7 +4272,7 @@ void RunV120TuningAndFixesSelfTest() {
             std::exit(1);
         }
 
-        // Snake Low (130ms) + α=2.0 -> 吃 1 颗红苹果降 4ms 至 126ms
+        // Snake Low (130ms) + α=2.0 -> 吃 1 颗红苹果按等比公比 0.975^(1*2.0) 降至 ~123.58ms
         SnakeGame snake;
         snake.Init(120, 80);
         if (std::abs(snake.GetStepInterval() - 0.130f) > 0.001f) {
@@ -4258,12 +4282,15 @@ void RunV120TuningAndFixesSelfTest() {
         GridPoint head = snake.GetHeadPos();
         snake.ForceSetFoodPos({head.x + 1, head.y});
         snake.ForceStep();
-        if (std::abs(snake.GetStepInterval() - 0.126f) > 0.001f) {
-            std::cerr << "[FAIL] Snake alpha=2.0 step acceleration mismatch: " << snake.GetStepInterval() << std::endl;
+        const float expected_snake_step = GameplayConfig::ComputeSnakeStepInterval(SpeedTier::Low, 1, 2.0f);
+        if (std::abs(expected_snake_step - 0.123581f) > 0.0005f ||
+            std::abs(snake.GetStepInterval() - expected_snake_step) > 0.001f) {
+            std::cerr << "[FAIL] Snake alpha=2.0 step acceleration mismatch: got=" << snake.GetStepInterval()
+                      << ", expected=" << expected_snake_step << std::endl;
             std::exit(1);
         }
 
-        // Tetris High (500ms) + α=0.5 -> 消 10 行升至 Lv.2 降 35ms 至 465ms
+        // Tetris High (500ms) + α=0.5 -> 按消行数连续等比平滑提速：4 行即加速，10 行升至 Lv.2 降至 ~460.98ms
         TetrisGame tetris;
         tetris.Init(120, 80);
         if (std::abs(tetris.GetGravityInterval() - 0.500f) > 0.001f) {
@@ -4278,10 +4305,26 @@ void RunV120TuningAndFixesSelfTest() {
                 }
             }
             tetris.ForceClearFullLines();
+            if (round == 0) {
+                const float expected_4lines = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::High, 4, 0.5f);
+                if (tetris.GetLinesCleared() != 4 ||
+                    std::abs(expected_4lines - 0.484009f) > 0.0005f ||
+                    tetris.GetGravityInterval() >= 0.500f - 0.005f ||
+                    std::abs(tetris.GetGravityInterval() - expected_4lines) > 0.001f) {
+                    std::cerr << "[FAIL] Tetris 4-line continuous ramp mismatch! lines="
+                              << tetris.GetLinesCleared() << ", interval=" << tetris.GetGravityInterval()
+                              << ", expected=" << expected_4lines << std::endl;
+                    std::exit(1);
+                }
+            }
         }
-        if (tetris.GetLevel() != 2 || std::abs(tetris.GetGravityInterval() - 0.465f) > 0.001f) {
+        const float expected_tetris_10lines = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::High, 10, 0.5f);
+        if (tetris.GetLevel() != 2 ||
+            std::abs(expected_tetris_10lines - 0.460977f) > 0.0005f ||
+            std::abs(tetris.GetGravityInterval() - expected_tetris_10lines) > 0.001f) {
             std::cerr << "[FAIL] Tetris alpha=0.5 gravity scaling mismatch! level="
-                      << tetris.GetLevel() << ", interval=" << tetris.GetGravityInterval() << std::endl;
+                      << tetris.GetLevel() << ", interval=" << tetris.GetGravityInterval()
+                      << ", expected=" << expected_tetris_10lines << std::endl;
             std::exit(1);
         }
 
@@ -6415,10 +6458,653 @@ void RunV150ShopAndItemsSelfTest() {
     std::cout << "========================================" << std::endl;
 }
 
+// v1.5.1: 加速曲线重构、排位公平双保险与计时/视觉精修全量自动化回归自测（7 项矩阵）
+void RunV151SpeedAndFairnessSelfTest() {
+    std::cout << "========================================" << std::endl;
+    std::cout << "[v1.5.1] Running Speed Curves, Ranked Fairness & Timing Self-Test..." << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    const std::string db_fair = "test_v151_fairness.db";
+    const std::string db_queue = "test_v151_queue.db";
+    CleanupSqliteTestFiles(db_fair);
+    CleanupSqliteTestFiles(db_queue);
+
+    LocalDatabase& db = LocalDatabase::Instance();
+    GameplayConfig& gc = GameplayConfig::Instance();
+    ShopSystem& shop = ShopSystem::Instance();
+
+    if (!db.Open(db_fair)) {
+        std::cerr << "[FAIL] Failed to open test_v151_fairness.db!" << std::endl;
+        std::exit(1);
+    }
+    gc.ResetToDefaults(true);
+    shop.LoadFromDatabase();
+
+    // 1. 俄罗斯方块等比连续曲线验证 + 时间倒流重力精确回退
+    {
+        float t0 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Medium, 0, 1.0f);
+        float t5 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Medium, 5, 1.0f);
+        float t10 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Medium, 10, 1.0f);
+        float t50 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Medium, 50, 1.0f);
+        float t90 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Medium, 90, 1.0f);
+        float t100 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Medium, 100, 1.0f);
+        float t110 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Medium, 110, 1.0f);
+        float t159 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Medium, 159, 1.0f);
+        float t160 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Medium, 160, 1.0f);
+
+        if (std::abs(t0 - 0.800f) > 1e-5f ||
+            !(t0 > t5 && t5 > t10 && t10 > t50 && t50 > t100 && t100 > t159 && t159 > t160) ||
+            std::abs(t10 - 0.680f) > 0.001f ||
+            std::abs(t50 - 0.35496f) > 0.002f ||
+            std::abs(t100 - 0.15750f) > 0.002f ||
+            std::abs(t160 - 0.060f) > 1e-5f) {
+            std::cerr << "[FAIL] Tetris Medium exponential curve mismatch! t0=" << t0
+                      << " t5=" << t5 << " t10=" << t10 << " t50=" << t50
+                      << " t100=" << t100 << " t159=" << t159 << " t160=" << t160 << std::endl;
+            std::exit(1);
+        }
+
+        // 相邻 10 行相对提速比严格恒定在 +17.65% ± 0.5%
+        float boost_90_100 = (t90 / t100) - 1.0f;
+        float boost_100_110 = (t100 / t110) - 1.0f;
+        if (std::abs(boost_90_100 - 0.17647f) > 0.005f ||
+            std::abs(boost_100_110 - 0.17647f) > 0.005f) {
+            std::cerr << "[FAIL] Tetris 10-line relative boost not constant +17.65%! r1="
+                      << boost_90_100 << " r2=" << boost_100_110 << std::endl;
+            std::exit(1);
+        }
+
+        // Low (148 行封顶 100ms) 与 High (149 行封顶 45ms) 封顶行数校验
+        float low147 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Low, 147, 1.0f);
+        float low148 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Low, 148, 1.0f);
+        float hi148 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::High, 148, 1.0f);
+        float hi149 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::High, 149, 1.0f);
+        if (low147 <= 0.100f || std::abs(low148 - 0.100f) > 1e-5f ||
+            hi148 <= 0.045f || std::abs(hi149 - 0.045f) > 1e-5f) {
+            std::cerr << "[FAIL] Tetris Low/High cap line mismatch! low147=" << low147
+                      << " low148=" << low148 << " hi148=" << hi148 << " hi149=" << hi149 << std::endl;
+            std::exit(1);
+        }
+
+        // ExtraHigh 40 行远未封顶 (~146ms)，128 行到达 35ms 封顶
+        float eh40 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::ExtraHigh, 40, 1.0f);
+        float eh127 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::ExtraHigh, 127, 1.0f);
+        float eh128 = GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::ExtraHigh, 128, 1.0f);
+        if (std::abs(eh40 - 0.14616f) > 0.002f || eh127 <= 0.035f || std::abs(eh128 - 0.035f) > 1e-5f) {
+            std::cerr << "[FAIL] Tetris ExtraHigh curve mismatch! eh40=" << eh40
+                      << " eh127=" << eh127 << " eh128=" << eh128 << std::endl;
+            std::exit(1);
+        }
+
+        // α=0.0 全程锁死初始间隔
+        if (std::abs(GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Medium, 0, 0.0f) - 0.800f) > 1e-5f ||
+            std::abs(GameplayConfig::ComputeTetrisGravityInterval(SpeedTier::Medium, 150, 0.0f) - 0.800f) > 1e-5f) {
+            std::cerr << "[FAIL] Tetris alpha=0.0 failed to stay flat!" << std::endl;
+            std::exit(1);
+        }
+
+        // 时间倒流回退消行后，重力间隔同步精确回退
+        shop.AddWalletCoins(100);
+        shop.BuyItem(ShopItemId::TetrisRewind);
+        TetrisGame t_rw;
+        t_rw.SetItemModeEnabled(true);
+        t_rw.Init(120, 80);
+        float before_clear = t_rw.GetGravityInterval();
+        for (int r = 16; r < 20; ++r) {
+            for (int c = 0; c < TetrisGame::kBoardWidth; ++c) {
+                t_rw.ForceSetCell(c, r, TetrominoType::I);
+            }
+        }
+        t_rw.ForceClearFullLines();
+        float after_clear = t_rw.GetGravityInterval();
+        if (t_rw.GetLinesCleared() != 4 || !(after_clear < before_clear - 0.03f)) {
+            std::cerr << "[FAIL] Tetris 4-line clear did not accelerate smoothly!" << std::endl;
+            std::exit(1);
+        }
+        if (!t_rw.SimulateUseItem() || t_rw.GetLinesCleared() != 0 ||
+            std::abs(t_rw.GetGravityInterval() - before_clear) > 1e-4f) {
+            std::cerr << "[FAIL] Tetris rewind did not roll back gravity interval! lines="
+                      << t_rw.GetLinesCleared() << " dt=" << t_rw.GetGravityInterval()
+                      << " expected=" << before_clear << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] 1. Tetris exponential continuous curve (all tiers, +17.65%/10L, alpha=0 & rewind rollback) verified" << std::endl;
+
+    // 2. 贪吃蛇等比平滑曲线验证 + 减速卡兼容性
+    {
+        const SpeedTier tiers[4] = {SpeedTier::Low, SpeedTier::Medium, SpeedTier::High, SpeedTier::ExtraHigh};
+        const int expected_cap_foods[4] = {28, 30, 28, 23};
+        for (int ti = 0; ti < 4; ++ti) {
+            SnakeSpeedParams p = GameplayConfig::GetSnakeSpeedParams(tiers[ti]);
+            float prev = GameplayConfig::ComputeSnakeStepInterval(tiers[ti], 0, 1.0f);
+            if (std::abs(prev - p.base_interval) > 1e-5f) {
+                std::cerr << "[FAIL] Snake tier start mismatch!" << std::endl;
+                std::exit(1);
+            }
+            int cap_at = -1;
+            for (int n = 1; n <= 40; ++n) {
+                float cur = GameplayConfig::ComputeSnakeStepInterval(tiers[ti], n, 1.0f);
+                if (cur > prev + 1e-6f) {
+                    std::cerr << "[FAIL] Snake curve non-monotonic!" << std::endl;
+                    std::exit(1);
+                }
+                if (cap_at < 0 && std::abs(cur - p.min_interval) < 1e-5f) {
+                    cap_at = n;
+                }
+                prev = cur;
+            }
+            if (cap_at != expected_cap_foods[ti] || cap_at < 23 || cap_at > 30) {
+                std::cerr << "[FAIL] Snake tier " << ti << " capped at " << cap_at
+                          << ", expected " << expected_cap_foods[ti] << std::endl;
+                std::exit(1);
+            }
+        }
+
+        // ExtraHigh 吃 11 颗仍未封顶 (~37.84ms > 28ms)
+        float eh11 = GameplayConfig::ComputeSnakeStepInterval(SpeedTier::ExtraHigh, 11, 1.0f);
+        if (std::abs(eh11 - 0.03784f) > 0.001f || eh11 <= 0.028f) {
+            std::cerr << "[FAIL] Snake ExtraHigh @ 11 foods mismatch: " << eh11 << std::endl;
+            std::exit(1);
+        }
+
+        // α=0.0 吃苹果全程匀速
+        gc.SetSpeedTier("snake", SpeedTier::Low, true);
+        gc.SetAccelAlpha("snake", 0.0f, true);
+        SnakeGame flat_snake;
+        flat_snake.Init(120, 80);
+        for (int i = 0; i < 3; ++i) {
+            GridPoint h = flat_snake.GetHeadPos();
+            flat_snake.ForceSetFoodPos({h.x + 1, h.y});
+            flat_snake.ForceStep();
+        }
+        if (std::abs(flat_snake.GetStepInterval() - 0.130f) > 1e-5f) {
+            std::cerr << "[FAIL] Snake alpha=0.0 did not remain flat 130ms! got="
+                      << flat_snake.GetStepInterval() << std::endl;
+            std::exit(1);
+        }
+
+        // 减速卡 8s 半余弦恢复曲线与新步进间隔兼容
+        gc.ResetToDefaults(true);
+        shop.AddWalletCoins(100);
+        shop.BuyItem(ShopItemId::SnakeSlowdown);
+        SnakeGame slow_snake;
+        slow_snake.SetItemModeEnabled(true);
+        slow_snake.Init(120, 80);
+        for (int i = 0; i < 5; ++i) {
+            GridPoint h = slow_snake.GetHeadPos();
+            slow_snake.ForceSetFoodPos({h.x + 1, h.y});
+            slow_snake.ForceStep();
+        }
+        float base_5 = slow_snake.GetStepInterval();
+        float exp_5 = GameplayConfig::ComputeSnakeStepInterval(SpeedTier::Medium, 5, 1.0f);
+        if (std::abs(base_5 - exp_5) > 1e-4f || !slow_snake.SimulateUseItem()) {
+            std::cerr << "[FAIL] Snake slowdown compat setup failed!" << std::endl;
+            std::exit(1);
+        }
+        float slowed_0 = slow_snake.GetEffectiveStepInterval();
+        if (std::abs(slowed_0 - base_5 / 0.50f) > 0.002f) {
+            std::cerr << "[FAIL] Snake slowdown initial factor mismatch! got=" << slowed_0
+                      << " expected=" << (base_5 / 0.50f) << std::endl;
+            std::exit(1);
+        }
+        // 推进至 8.05s（期间保持远离墙体：转弯绕圈无需关心，只验证有效步进在半程和结束时恢复）
+        float factor_mid = SnakeGame::ComputeSlowdownSpeedFactor(0.60f);
+        if (!(factor_mid > 0.50f && factor_mid < 1.0f)) {
+            std::cerr << "[FAIL] Snake slowdown half-cosine midpoint out of range!" << std::endl;
+            std::exit(1);
+        }
+        slow_snake.ForceSetFoodPos({0, 0});
+        // 沿中央宽阔矩形（x∈[10,24], y∈[9,14], 周长 38 >> 蛇长 9）按阶段单次转向巡航 8.1s，免疫咬尾与重复入队
+        int leg = 0; // 0:Right->24, 1:Down->14, 2:Left->10, 3:Up->9
+        for (int f = 0; f < 162; ++f) {
+            GridPoint h = slow_snake.GetHeadPos();
+            if (leg == 0 && h.x >= 24)      { slow_snake.SimulateDirection(SnakeDir::Down);  leg = 1; }
+            else if (leg == 1 && h.y >= 14) { slow_snake.SimulateDirection(SnakeDir::Left);  leg = 2; }
+            else if (leg == 2 && h.x <= 10) { slow_snake.SimulateDirection(SnakeDir::Up);    leg = 3; }
+            else if (leg == 3 && h.y <= 9)  { slow_snake.SimulateDirection(SnakeDir::Right); leg = 0; }
+            slow_snake.Update(0.05f);
+            if (slow_snake.IsGameOver()) break;
+        }
+        if (slow_snake.IsGameOver() || slow_snake.IsSlowdownActive() ||
+            std::abs(slow_snake.GetEffectiveStepInterval() - base_5) > 1e-4f) {
+            std::cerr << "[FAIL] Snake slowdown did not cleanly recover to new curve interval!" << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] 2. Snake exponential curve (23-30 food caps, ExtraHigh@11, alpha=0 & slowdown compat) verified" << std::endl;
+
+    // 3. 排位公平双保险 · 内核硬防线（Dino / Snake / Tetris 三游戏全覆盖）
+    {
+        db.Close();
+        CleanupSqliteTestFiles(db_fair);
+        if (!db.Open(db_fair)) {
+            std::cerr << "[FAIL] Failed to reopen clean fairness db!" << std::endl;
+            std::exit(1);
+        }
+        shop.LoadFromDatabase();
+        const std::string cur_week = GetCurrentUtc8WeekInfo().week_id;
+        TerminalCanvas modal_canvas(120, 60);
+
+        // 3a. Dino: Low + α=0.0 开局刷高分与金币 -> 局中 RefreshGameplayConfig 切标准挡 -> 结算严格隔离
+        gc.SetSpeedTier("dino", SpeedTier::Low, true);
+        gc.SetAccelAlpha("dino", 0.0f, true);
+        gc.SetDinoMapSize(DinoMapSize::Large, true);
+        DinoGame dino_cheat;
+        dino_cheat.Init(160, 64);
+        dino_cheat.ForceClearObstacles();
+        for (int i = 0; i < 210; ++i) dino_cheat.Update(0.05f); // score >= 100, coins >= 1
+        gc.SetSpeedTier("dino", SpeedTier::Medium, true);
+        gc.SetAccelAlpha("dino", 1.0f, true);
+        gc.SetDinoMapSize(DinoMapSize::Medium, true);
+        dino_cheat.RefreshGameplayConfig();
+        if (!dino_cheat.IsTuningMutatedInRun() || dino_cheat.GetActiveSpeedTier() != SpeedTier::Medium) {
+            std::cerr << "[FAIL] Dino kernel RefreshGameplayConfig failed to mark tuning_mutated_in_run_!" << std::endl;
+            std::exit(1);
+        }
+        int wallet_before = shop.GetWalletCoins();
+        int earned = dino_cheat.GetCoins();
+        dino_cheat.ForceSpawnObstacle(ObstacleType::CactusSingle, dino_cheat.GetDinoX() + 3.0f);
+        dino_cheat.Update(0.016f);
+        if (!dino_cheat.IsGameOver() || earned < 1 ||
+            shop.GetWalletCoins() != wallet_before + earned ||
+            !db.GetPersonalRecords("dino").empty() ||
+            !db.GetWeeklyRecords(cur_week, "dino").empty() ||
+            db.GetPendingParamSyncCount() != 0 ||
+            db.HasGhostReplay("pb", "dino")) {
+            std::cerr << "[FAIL] Dino mid-run tuning mutation polluted rankings/sync/PB or missed coins!" << std::endl;
+            std::exit(1);
+        }
+        I18n::Instance().SetPreference(LangPreference::Zh, false);
+        dino_cheat.Render(modal_canvas);
+        I18n::Instance().SetPreference(LangPreference::En, false);
+        dino_cheat.Render(modal_canvas);
+
+        // 3b. Snake: Low + α=0.0 开局吃普通苹果+金苹果 -> 局中切标准挡 -> 撞墙结算严格隔离
+        gc.SetSpeedTier("snake", SpeedTier::Low, true);
+        gc.SetAccelAlpha("snake", 0.0f, true);
+        gc.SetSnakeMapSize(SnakeMapSize::Large, true);
+        SnakeGame snake_cheat;
+        snake_cheat.Init(120, 80);
+        GridPoint sh = snake_cheat.GetHeadPos();
+        snake_cheat.ForceSetFoodPos({sh.x + 1, sh.y});
+        snake_cheat.ForceStep();
+        sh = snake_cheat.GetHeadPos();
+        snake_cheat.ForceSpawnGoldenAppleAt({sh.x + 1, sh.y});
+        snake_cheat.ForceStep(); // coins == 1, score == 450
+        gc.SetSpeedTier("snake", SpeedTier::Medium, true);
+        gc.SetAccelAlpha("snake", 1.0f, true);
+        gc.SetSnakeMapSize(SnakeMapSize::Medium, true);
+        snake_cheat.RefreshGameplayConfig();
+        if (!snake_cheat.IsTuningMutatedInRun() || snake_cheat.GetActiveSpeedTier() != SpeedTier::Medium) {
+            std::cerr << "[FAIL] Snake kernel RefreshGameplayConfig failed to mark tuning_mutated_in_run_!" << std::endl;
+            std::exit(1);
+        }
+        wallet_before = shop.GetWalletCoins();
+        earned = snake_cheat.GetReport().coins_earned;
+        snake_cheat.ForceSetFoodPos({0, 0});
+        for (int s = 0; s < 60 && !snake_cheat.IsGameOver(); ++s) snake_cheat.ForceStep();
+        if (!snake_cheat.IsGameOver() || earned != 1 ||
+            shop.GetWalletCoins() != wallet_before + earned ||
+            !db.GetPersonalRecords("snake").empty() ||
+            !db.GetWeeklyRecords(cur_week, "snake").empty() ||
+            db.GetPendingParamSyncCount() != 0 ||
+            db.HasGhostReplay("pb", "snake")) {
+            std::cerr << "[FAIL] Snake mid-run tuning mutation polluted rankings/sync/PB or missed coins!" << std::endl;
+            std::exit(1);
+        }
+        I18n::Instance().SetPreference(LangPreference::Zh, false);
+        snake_cheat.Render(modal_canvas);
+        I18n::Instance().SetPreference(LangPreference::En, false);
+        snake_cheat.Render(modal_canvas);
+
+        // 3c. Tetris: Low + α=0.0 消 4 行赚分与金币 -> 局中切标准挡 -> 恢复 db_high_score_ 且死亡严格隔离
+        gc.SetSpeedTier("tetris", SpeedTier::Low, true);
+        gc.SetAccelAlpha("tetris", 0.0f, true);
+        TetrisGame tetris_cheat;
+        tetris_cheat.Init(120, 80);
+        for (int r = 16; r < 20; ++r) {
+            for (int c = 0; c < TetrisGame::kBoardWidth; ++c) {
+                tetris_cheat.ForceSetCell(c, r, TetrominoType::I);
+            }
+        }
+        tetris_cheat.ForceClearFullLines(); // score=800, coins=6
+        gc.SetSpeedTier("tetris", SpeedTier::Medium, true);
+        gc.SetAccelAlpha("tetris", 1.0f, true);
+        tetris_cheat.RefreshGameplayConfig();
+        if (!tetris_cheat.IsTuningMutatedInRun() ||
+            tetris_cheat.GetReport().high_score != 0 ||
+            tetris_cheat.GetReport().is_new_record) {
+            std::cerr << "[FAIL] Tetris mid-run tuning mutation did not mark or restore db_high_score_!" << std::endl;
+            std::exit(1);
+        }
+        wallet_before = shop.GetWalletCoins();
+        earned = tetris_cheat.GetCoins();
+        for (int r = 0; r < 2; ++r) {
+            for (int c = 0; c < TetrisGame::kBoardWidth; ++c) {
+                tetris_cheat.ForceSetCell(c, r, TetrominoType::O);
+            }
+        }
+        tetris_cheat.ForceSpawn(TetrominoType::O);
+        if (!tetris_cheat.IsGameOver() || earned < 4 ||
+            shop.GetWalletCoins() != wallet_before + earned ||
+            !db.GetPersonalRecords("tetris").empty() ||
+            !db.GetWeeklyRecords(cur_week, "tetris").empty() ||
+            db.GetPendingParamSyncCount() != 0 ||
+            db.HasGhostReplay("pb", "tetris")) {
+            std::cerr << "[FAIL] Tetris mid-run tuning mutation polluted rankings/sync/PB or missed coins!" << std::endl;
+            std::exit(1);
+        }
+        I18n::Instance().SetPreference(LangPreference::Zh, false);
+        tetris_cheat.Render(modal_canvas);
+        I18n::Instance().SetPreference(LangPreference::En, false);
+        tetris_cheat.Render(modal_canvas);
+    }
+    std::cout << "[PASS] 3. Kernel hard-isolation on mid-run RefreshGameplayConfig (Dino/Snake/Tetris) verified" << std::endl;
+
+    // 4. 排位公平双保险 · 宿主下一局生效与跨游戏无误伤
+    {
+        db.Close();
+        CleanupSqliteTestFiles(db_queue);
+        if (!db.Open(db_queue)) {
+            std::cerr << "[FAIL] Failed to open test_v151_queue.db!" << std::endl;
+            std::exit(1);
+        }
+        gc.ResetToDefaults(true);
+        shop.LoadFromDatabase();
+
+        GameplayOverride cli_ov{true, SpeedTier::Low, true, 0.0f, true, DinoMapSize::Small};
+        DinoGame dino_q;
+        dino_q.SetGameplayOverride(cli_ov);
+        dino_q.Init(160, 80);
+        if (dino_q.GetActiveSpeedTier() != SpeedTier::Low ||
+            std::abs(dino_q.GetActiveAccelAlpha() - 0.0f) > 1e-4f ||
+            dino_q.GetActiveMapSize() != DinoMapSize::Small) {
+            std::cerr << "[FAIL] Dino initial CLI override setup failed!" << std::endl;
+            std::exit(1);
+        }
+        // 局中修改全局配置并排队至下一局：本局参数与排位资格完全锁定不动
+        gc.SetSpeedTier("dino", SpeedTier::High, true);
+        gc.SetAccelAlpha("dino", 1.5f, true);
+        gc.SetDinoMapSize(DinoMapSize::Large, true);
+        dino_q.QueueGameplayConfigForNextRun();
+        if (dino_q.GetActiveSpeedTier() != SpeedTier::Low ||
+            std::abs(dino_q.GetActiveAccelAlpha() - 0.0f) > 1e-4f ||
+            dino_q.GetActiveMapSize() != DinoMapSize::Small ||
+            dino_q.IsTuningMutatedInRun()) {
+            std::cerr << "[FAIL] QueueGameplayConfigForNextRun mutated active run!" << std::endl;
+            std::exit(1);
+        }
+        dino_q.ForceClearObstacles();
+        for (int i = 0; i < 210; ++i) dino_q.Update(0.05f);
+        dino_q.ForceSpawnObstacle(ObstacleType::CactusSingle, dino_q.GetDinoX() + 3.0f);
+        dino_q.Update(0.016f);
+        RunParamKey orig_key{"small", "low", 0};
+        RunParamKey next_key{"large", "high", 150};
+        if (!dino_q.IsGameOver() ||
+            db.GetParamHighScore("dino", orig_key) < 100 ||
+            db.GetParamHighScore("dino", next_key) != 0) {
+            std::cerr << "[FAIL] Queued run did not settle into original parameter bucket!" << std::endl;
+            std::exit(1);
+        }
+        // 下一局 Reset() 清除旧 CLI override 并按新设置公平冲榜
+        dino_q.Reset();
+        if (dino_q.GetActiveSpeedTier() != SpeedTier::High ||
+            std::abs(dino_q.GetActiveAccelAlpha() - 1.5f) > 1e-4f ||
+            dino_q.GetActiveMapSize() != DinoMapSize::Large ||
+            dino_q.IsTuningMutatedInRun()) {
+            std::cerr << "[FAIL] Next Reset() did not adopt queued tuning cleanly!" << std::endl;
+            std::exit(1);
+        }
+        dino_q.ForceClearObstacles();
+        for (int i = 0; i < 210; ++i) dino_q.Update(0.05f);
+        dino_q.ForceSpawnObstacle(ObstacleType::CactusSingle, dino_q.GetDinoX() + 3.0f);
+        dino_q.Update(0.016f);
+        if (!dino_q.IsGameOver() || db.GetParamHighScore("dino", next_key) < 100) {
+            std::cerr << "[FAIL] Next run after Reset() failed to settle into new parameter bucket!" << std::endl;
+            std::exit(1);
+        }
+
+        // SettingsOverlay::Open("dino", true) 跨游戏粒度隔离与锁定提示
+        gc.ResetToDefaults(true);
+        TerminalCanvas s_canvas(100, 56);
+        SettingsOverlay settings;
+        I18n::Instance().SetPreference(LangPreference::En, false);
+        settings.Open("dino", true);
+        settings.SelectRow(SettingsOverlay::RowSnakeSpeed);
+        settings.HandleInput(KeyCode::Right, s_canvas);
+        if (gc.GetSpeedConfig("snake").tier != SpeedTier::High ||
+            settings.ConsumeTuningChangedForGame("dino") ||
+            !settings.ConsumeTuningChangedForGame("snake") ||
+            settings.ConsumeTuningChangedForGame("snake")) {
+            std::cerr << "[FAIL] SettingsOverlay per-game ConsumeTuningChangedForGame cross-game isolation failed!" << std::endl;
+            std::exit(1);
+        }
+        settings.SelectRow(SettingsOverlay::RowDinoSpeed);
+        settings.HandleInput(KeyCode::Right, s_canvas);
+        if (gc.GetSpeedConfig("dino").tier != SpeedTier::High ||
+            !settings.ConsumeTuningChangedForGame("dino") ||
+            settings.GetStatusMessage().find("next run") == std::string::npos) {
+            std::cerr << "[FAIL] SettingsOverlay EN locked next-run notice failed! msg="
+                      << settings.GetStatusMessage() << std::endl;
+            std::exit(1);
+        }
+        I18n::Instance().SetPreference(LangPreference::Zh, false);
+        settings.SelectRow(SettingsOverlay::RowResetTuning);
+        settings.HandleInput(KeyCode::Enter, s_canvas);
+        if (!settings.ConsumeTuningChangedForGame("dino") ||
+            settings.GetStatusMessage().find("下一局") == std::string::npos) {
+            std::cerr << "[FAIL] SettingsOverlay ZH RowResetTuning locked notice failed! msg="
+                      << settings.GetStatusMessage() << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] 4. Host next-run queueing, Reset() transition & per-game SettingsOverlay isolation verified" << std::endl;
+
+    // 5. 计时器多步 while 消费验证（Tetris ExtraHigh 35ms + Snake ExtraHigh 28ms）
+    {
+        gc.SetSpeedTier("tetris", SpeedTier::ExtraHigh, true);
+        gc.SetAccelAlpha("tetris", 3.0f, true);
+        TetrisGame t_fast;
+        t_fast.Init(120, 80);
+        // 消 50 行直达 35ms 封顶 (ExtraHigh α=3.0 在 43 行已封顶)
+        for (int round = 0; round < 13; ++round) {
+            for (int r = 16; r < 20; ++r) {
+                for (int c = 0; c < TetrisGame::kBoardWidth; ++c) {
+                    t_fast.ForceSetCell(c, r, TetrominoType::I);
+                }
+            }
+            t_fast.ForceClearFullLines();
+        }
+        if (std::abs(t_fast.GetGravityInterval() - 0.035f) > 1e-5f) {
+            std::cerr << "[FAIL] Tetris fast setup did not cap at 35ms: " << t_fast.GetGravityInterval() << std::endl;
+            std::exit(1);
+        }
+        t_fast.ForceSpawn(TetrominoType::O); // y = 0
+        // 3 帧 * 0.05s = 0.15s -> floor(0.15 / 0.035) = 4 格（单 if 最多掉 3 格）
+        for (int f = 0; f < 3; ++f) t_fast.Update(0.05f);
+        if (t_fast.GetCurrentY() != 4) {
+            std::cerr << "[FAIL] Tetris while-loop multi-step failed! y=" << t_fast.GetCurrentY()
+                      << ", expected=4" << std::endl;
+            std::exit(1);
+        }
+        // 继续下落直至触底：不越界且进入 Lock Delay
+        for (int f = 0; f < 11; ++f) {
+            t_fast.Update(0.05f);
+            if (t_fast.IsOnGround()) break;
+        }
+        if (!t_fast.IsOnGround() || t_fast.GetCurrentY() != 18 ||
+            t_fast.IsGameOver() || t_fast.GetLockDelayTimer() >= 0.5f) {
+            std::cerr << "[FAIL] Tetris while-loop landing / Lock Delay violated! y=" << t_fast.GetCurrentY()
+                      << " on_ground=" << t_fast.IsOnGround() << " lock=" << t_fast.GetLockDelayTimer() << std::endl;
+            std::exit(1);
+        }
+        // 专项覆盖 while 循环内部同帧多步触底分支（在第 3 帧内跨越落座 + 撞底立即置 is_on_ground_ 且保留 0.0s Lock Delay）
+        for (int c = 0; c < TetrisGame::kBoardWidth; ++c) {
+            t_fast.ForceSetCell(c, 5, TetrominoType::T);
+        }
+        t_fast.ForceSpawn(TetrominoType::O); // y = 0; O 块占 y 与 y+1，故 y=3 时底边落在第 4 行紧贴第 5 行障碍
+        for (int f = 0; f < 3; ++f) t_fast.Update(0.05f); // 第 3 帧累计 0.080s 触发 2 步：y=2->3 成功，再试 y=3->4 触底中止
+        if (!t_fast.IsOnGround() || t_fast.GetCurrentY() != 3 ||
+            t_fast.IsGameOver() || t_fast.GetLockDelayTimer() > 1e-5f) {
+            std::cerr << "[FAIL] Tetris in-loop multi-step landing guard failed! y=" << t_fast.GetCurrentY()
+                      << " on_ground=" << t_fast.IsOnGround() << " lock=" << t_fast.GetLockDelayTimer() << std::endl;
+            std::exit(1);
+        }
+
+        // Snake ExtraHigh 28ms: 多帧 dt=0.05f 精确匹配 total_time / 0.028，撞墙即停
+        gc.SetSpeedTier("snake", SpeedTier::ExtraHigh, true);
+        gc.SetAccelAlpha("snake", 3.0f, true);
+        gc.SetSnakeMapSize(SnakeMapSize::Large, true);
+        SnakeGame s_fast;
+        s_fast.Init(120, 80);
+        for (int i = 0; i < 8; ++i) {
+            GridPoint h = s_fast.GetHeadPos();
+            s_fast.ForceSetFoodPos({h.x + 1, h.y});
+            s_fast.ForceStep();
+        }
+        if (std::abs(s_fast.GetStepInterval() - 0.028f) > 1e-5f) {
+            std::cerr << "[FAIL] Snake fast setup did not cap at 28ms: " << s_fast.GetStepInterval() << std::endl;
+            std::exit(1);
+        }
+        s_fast.ForceSetFoodPos({0, 0});
+        int x_start = s_fast.GetHeadPos().x; // 24 on 48-wide grid
+        for (int f = 0; f < 10; ++f) s_fast.Update(0.05f); // 0.50s / 0.028s = 17.857 -> 17 steps
+        int moved = s_fast.GetHeadPos().x - x_start;
+        if (s_fast.IsGameOver() || moved != 17) {
+            std::cerr << "[FAIL] Snake while-loop multi-step count mismatch! moved=" << moved
+                      << ", expected=17" << std::endl;
+            std::exit(1);
+        }
+        // 继续推进撞右侧墙壁：循环应立即在死亡帧中止
+        for (int f = 0; f < 10 && !s_fast.IsGameOver(); ++f) s_fast.Update(0.05f);
+        if (!s_fast.IsGameOver()) {
+            std::cerr << "[FAIL] Snake failed to stop on wall collision during while-loop!" << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] 5. Bounded while-loop multi-step consumption (Tetris 35ms + Snake 28ms) verified" << std::endl;
+
+    // 6. 贪吃蛇大 dt 保护验证（dt 钳制前置保护 7.0s 金苹果不瞬间消失）
+    {
+        gc.ResetToDefaults(true);
+        SnakeGame s_dt;
+        s_dt.Init(120, 80);
+        s_dt.ForceSetFoodPos({0, 0});
+        s_dt.ForceSpawnGoldenAppleAt({0, 1});
+        if (!s_dt.IsGoldenAppleActive() || std::abs(s_dt.GetGoldenAppleTimer() - 7.0f) > 0.01f) {
+            std::cerr << "[FAIL] Snake golden apple test setup failed!" << std::endl;
+            std::exit(1);
+        }
+        s_dt.Update(10.0f);
+        if (!s_dt.IsGoldenAppleActive() ||
+            s_dt.GetGoldenAppleTimer() < 6.90f || s_dt.GetGoldenAppleTimer() > 6.99f) {
+            std::cerr << "[FAIL] Snake extreme dt=10.0s expired golden apple! active="
+                      << s_dt.IsGoldenAppleActive() << " timer=" << s_dt.GetGoldenAppleTimer() << std::endl;
+            std::exit(1);
+        }
+    }
+    std::cout << "[PASS] 6. Snake top-of-Update dt clamp protecting 7.0s golden apple verified" << std::endl;
+
+    // 7. 小恐龙满百提示精准区分与地面 60px 世界坐标同步无缝滚动验证
+    {
+        TerminalCanvas d_canvas(120, 54);
+
+        // 7a. α=0.0 跑过 100 分：金币 +1、弹窗亮起，但绝不误报“速度提升！”
+        gc.SetSpeedTier("dino", SpeedTier::Medium, true);
+        gc.SetAccelAlpha("dino", 0.0f, true);
+        gc.SetDinoMapSize(DinoMapSize::Medium, true);
+        DinoGame d_flat;
+        d_flat.Init(120, 54);
+        d_flat.ForceClearObstacles();
+        for (int f = 0; f < 205 && d_flat.GetScore() < 100; ++f) d_flat.Update(0.05f);
+        if (d_flat.GetScore() < 100 || d_flat.GetCoins() != 1 ||
+            !d_flat.IsMilestonePopupActive() || d_flat.IsSpeedBoostPopupActive()) {
+            std::cerr << "[FAIL] Dino alpha=0.0 falsely triggered speed boost popup! score="
+                      << d_flat.GetScore() << " coins=" << d_flat.GetCoins()
+                      << " boost=" << d_flat.IsSpeedBoostPopupActive() << std::endl;
+            std::exit(1);
+        }
+        d_flat.Render(d_canvas);
+
+        // 7b. α=1.0 未满速过 100 分提示提速；达到 max_speed 后再过 1400 分不再提示提速
+        gc.SetAccelAlpha("dino", 1.0f, true);
+        DinoGame d_acc;
+        d_acc.Init(120, 54);
+        d_acc.ForceClearObstacles();
+        for (int f = 0; f < 205 && d_acc.GetScore() < 100; ++f) d_acc.Update(0.05f);
+        if (d_acc.GetScore() < 100 || d_acc.GetCoins() != 1 || !d_acc.IsSpeedBoostPopupActive()) {
+            std::cerr << "[FAIL] Dino alpha=1.0 @ 100 pts failed to show speed boost popup!" << std::endl;
+            std::exit(1);
+        }
+        d_acc.Render(d_canvas);
+        // 继续跑到 1310 分确认已满速 (106 px/s)，再跨 1400 分
+        for (int f = 0; f < 2600 && d_acc.GetScore() < 1310; ++f) d_acc.Update(0.05f);
+        if (std::abs(d_acc.GetCurrentSpeed() - 106.0f) > 0.01f) {
+            std::cerr << "[FAIL] Dino Medium alpha=1.0 did not reach max_speed=106 at 1310 pts! spd="
+                      << d_acc.GetCurrentSpeed() << std::endl;
+            std::exit(1);
+        }
+        for (int f = 0; f < 250 && d_acc.GetScore() < 1400; ++f) d_acc.Update(0.05f);
+        if (d_acc.GetScore() < 1400 || d_acc.GetCoins() != 14 ||
+            !d_acc.IsMilestonePopupActive() || d_acc.IsSpeedBoostPopupActive()) {
+            std::cerr << "[FAIL] Dino capped at max_speed falsely triggered speed boost popup at 1400! boost="
+                      << d_acc.IsSpeedBoostPopupActive() << std::endl;
+            std::exit(1);
+        }
+        d_acc.Render(d_canvas);
+
+        // 7c. 地面沙砾按 current_speed_ * dt 积分推进且 60px 无缝回绕
+        gc.SetAccelAlpha("dino", 0.0f, true);
+        gc.SetSpeedTier("dino", SpeedTier::Low, true);
+        DinoGame d_slow;
+        d_slow.Init(120, 54);
+        d_slow.ForceClearObstacles();
+
+        gc.SetSpeedTier("dino", SpeedTier::ExtraHigh, true);
+        DinoGame d_fast;
+        d_fast.Init(120, 54);
+        d_fast.ForceClearObstacles();
+
+        for (int f = 0; f < 10; ++f) {
+            d_slow.Update(0.05f); // 44 * 0.5 = 22.0px
+            d_fast.Update(0.05f); // 82 * 0.5 = 41.0px
+        }
+        float scroll_slow = d_slow.GetGroundScrollPx();
+        float scroll_fast = d_fast.GetGroundScrollPx();
+        if (std::abs(scroll_slow - 22.0f) > 0.1f ||
+            std::abs(scroll_fast - 41.0f) > 0.1f ||
+            !(scroll_fast > scroll_slow * 1.8f)) {
+            std::cerr << "[FAIL] Dino ground scroll speed scaling mismatch! slow=" << scroll_slow
+                      << " fast=" << scroll_fast << std::endl;
+            std::exit(1);
+        }
+        // 再推 10 帧验证 60px 无缝回绕: (41 + 41) mod 60 = 22.0
+        for (int f = 0; f < 10; ++f) d_fast.Update(0.05f);
+        float wrapped = d_fast.GetGroundScrollPx();
+        if (wrapped < 0.0f || wrapped >= 60.0f || std::abs(wrapped - 22.0f) > 0.1f) {
+            std::cerr << "[FAIL] Dino ground scroll 60px wrap mismatch! wrapped=" << wrapped << std::endl;
+            std::exit(1);
+        }
+        d_fast.Render(d_canvas);
+    }
+    std::cout << "[PASS] 7. Dino milestone popup accuracy (flat/accel/capped) & 60px speed-synced ground scroll verified" << std::endl;
+
+    I18n::Instance().SetPreference(LangPreference::Auto, false);
+    gc.ResetToDefaults(false);
+    shop.ResetMemoryDefaults();
+    db.Close();
+    CleanupSqliteTestFiles(db_fair);
+    CleanupSqliteTestFiles(db_queue);
+    std::cout << "----------------------------------------" << std::endl;
+    std::cout << "[SUCCESS] ALL v1.5.1 Speed Curves, Ranked Fairness & Timing Tests Passed!" << std::endl;
+    std::cout << "========================================" << std::endl;
+}
+
 // CLI 帮助手册
 void ShowRetroGuide() {
     std::cout << "\n=======================================================\n";
-    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.5.0\n";
+    std::cout << "  T E R M I N A L   R E T R O   A R C A D E   v1.5.1\n";
     std::cout << "=======================================================\n\n";
     std::cout << "  Interactive Lobby & Direct Game Dispatch:\n";
     std::cout << "    retro                 Launch Interactive ASCII Art Lobby\n";
@@ -6454,7 +7140,7 @@ void ShowRetroGuide() {
     std::cout << "    retro <game> --ghost <file.rghost>   Auto-match ghost's seed & race\n";
     std::cout << "    retro ghost info <file.rghost>       Inspect .rghost metadata & CRC32\n\n";
     std::cout << "  Automated Verification:\n";
-    std::cout << "    retro --test-all      Run full offline automated suite (v1.5.0 + All)\n";
+    std::cout << "    retro --test-all      Run full offline automated suite (v1.5.1 + All)\n";
     std::cout << "    retro --test-cloud [url]  Run cloud sync & E2E mock HTTP tests\n";
     std::cout << "    retro --test-games    Run headless automated tests for all 4 games\n";
     std::cout << "    retro --test-lobby    Run ASCII lobby & 7-theme palette tests\n";
@@ -6539,11 +7225,12 @@ int main(int argc, char* argv[]) {
         RunTerminalFontAdapterSelfTest();
         RunV141SnakeFixedArenaSelfTest();
         RunV150ShopAndItemsSelfTest();
+        RunV151SpeedAndFairnessSelfTest();
         RunDatabaseSelfTest();
         RunGamesSelfTest();
         RunLobbySelfTest();
         RunCloudSelfTest("");
-        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.5.0 SELF-TEST SUITE PASSED 100%!\n";
+        std::cout << "\n[SUCCESS] FULL RETRO ARCADE v1.5.1 SELF-TEST SUITE PASSED 100%!\n";
         return 0;
     } else if (command == "--test-games") {
         RunGamesSelfTest();

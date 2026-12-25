@@ -84,6 +84,8 @@ public:
     // v1.2.0 速度挡位、增速系数 α 与固定场地配置接口
     void SetGameplayOverride(const GameplayOverride& ov) override;
     void RefreshGameplayConfig() override;
+    void QueueGameplayConfigForNextRun() override { pending_config_refresh_ = true; }
+    bool IsTuningMutatedInRun() const override { return tuning_mutated_in_run_; }
 
     // v1.5.0 物资商店与主动道具生命周期钩子（小恐龙 · 喷火器）
     void SetItemModeEnabled(bool enabled) override;
@@ -101,6 +103,10 @@ public:
     void ForceClearObstacles() { obstacles_.clear(); spawn_cooldown_ = 999.0f; dist_since_last_spawn_ = 9999.0f; }
     void ForceSpawnObstacle(ObstacleType type, float x);
     int GetScore() const { return score_; }
+    int GetCoins() const { return coins_; }
+    bool IsSpeedBoostPopupActive() const { return speed_up_popup_timer_ > 0.0f && popup_is_speed_boost_; }
+    bool IsMilestonePopupActive() const { return speed_up_popup_timer_ > 0.0f; }
+    float GetGroundScrollPx() const { return ground_scroll_px_; }
     float GetDinoX() const { return dino_x_; }
     float GetDinoY() const { return dino_y_; }
     float GetCurrentSpeed() const { return current_speed_; }
@@ -152,6 +158,8 @@ private:
     float active_accel_alpha_ = 1.0f;
     DinoMapSize active_map_size_ = DinoMapSize::Medium;
     DinoSpeedParams speed_params_;
+    bool pending_config_refresh_ = false;
+    bool tuning_mutated_in_run_ = false;
 
     // Dino 物理属性 (高精标定)
     float dino_x_ = 16.0f;
@@ -184,7 +192,9 @@ private:
     bool is_night_mode_ = false;
     float star_twinkle_timer_ = 0.0f;
     float flash_score_timer_ = 0.0f; // 满百整百闪烁特效
-    float speed_up_popup_timer_ = 0.0f; // 提速提示
+    float speed_up_popup_timer_ = 0.0f; // 提速/满百提示
+    bool popup_is_speed_boost_ = false; // 区分“速度提升”与匀速/满速下的“满百奖励”
+    float ground_scroll_px_ = 0.0f;     // 地面沙砾按真实 current_speed_ * dt 积分滚动 (mod 60)
 
     // 运行状态
     bool is_game_over_ = false;

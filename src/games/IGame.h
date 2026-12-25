@@ -69,6 +69,10 @@ public:
     virtual void SetGameplayOverride(const GameplayOverride& ov) { (void)ov; }
     virtual void RefreshGameplayConfig() {}
 
+    // v1.5.1: 将新调优配置排队至下次 Reset() 生效，绝不篡改进行中的活跃对局参数
+    virtual void QueueGameplayConfigForNextRun() {}
+    virtual bool IsTuningMutatedInRun() const { return false; }
+
     // v1.4.1+: 当设置/说明书/老板键等全局覆盖层关闭回到游戏时重置实时键态边沿，防止串键误触
     virtual void OnOverlayClosed() {}
 

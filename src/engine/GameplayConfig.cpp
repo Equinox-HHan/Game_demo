@@ -210,22 +210,56 @@ DinoSpeedParams GameplayConfig::GetDinoSpeedParams(SpeedTier tier) {
 
 SnakeSpeedParams GameplayConfig::GetSnakeSpeedParams(SpeedTier tier) {
     switch (tier) {
-        case SpeedTier::Low:       return {0.130f, 0.065f, 0.002f};
-        case SpeedTier::High:      return {0.070f, 0.035f, 0.002f};
-        case SpeedTier::ExtraHigh: return {0.050f, 0.028f, 0.002f};
+        case SpeedTier::Low:       return {0.130f, 0.065f, 0.975f};
+        case SpeedTier::High:      return {0.070f, 0.035f, 0.975f};
+        case SpeedTier::ExtraHigh: return {0.050f, 0.028f, 0.975f};
         case SpeedTier::Medium:
-        default:                   return {0.095f, 0.045f, 0.002f};
+        default:                   return {0.095f, 0.045f, 0.975f};
     }
 }
 
 TetrisSpeedParams GameplayConfig::GetTetrisSpeedParams(SpeedTier tier) {
     switch (tier) {
-        case SpeedTier::Low:       return {1.100f, 0.100f, 0.070f};
-        case SpeedTier::High:      return {0.500f, 0.045f, 0.070f};
-        case SpeedTier::ExtraHigh: return {0.280f, 0.035f, 0.070f};
+        case SpeedTier::Low:       return {1.100f, 0.100f, 0.85f};
+        case SpeedTier::High:      return {0.500f, 0.045f, 0.85f};
+        case SpeedTier::ExtraHigh: return {0.280f, 0.035f, 0.85f};
         case SpeedTier::Medium:
-        default:                   return {0.800f, 0.060f, 0.070f};
+        default:                   return {0.800f, 0.060f, 0.85f};
     }
+}
+
+float GameplayConfig::ComputeDinoSpeed(SpeedTier tier, int score, float alpha) {
+    DinoSpeedParams p = GetDinoSpeedParams(tier);
+    float a = ClampAccelAlpha(alpha);
+    if (score <= 0 || a <= 0.0f) {
+        return p.base_speed;
+    }
+    float bonus = static_cast<float>(score) * p.base_slope * a;
+    return std::min(p.max_speed, p.base_speed + bonus);
+}
+
+float GameplayConfig::ComputeSnakeStepInterval(SpeedTier tier, int foods_eaten, float alpha) {
+    SnakeSpeedParams p = GetSnakeSpeedParams(tier);
+    float a = ClampAccelAlpha(alpha);
+    if (foods_eaten <= 0 || a <= 0.0f) {
+        return p.base_interval;
+    }
+    double exponent = static_cast<double>(foods_eaten) * static_cast<double>(a);
+    float interval = static_cast<float>(
+        static_cast<double>(p.base_interval) * std::pow(static_cast<double>(p.decay_per_food), exponent));
+    return std::max(p.min_interval, interval);
+}
+
+float GameplayConfig::ComputeTetrisGravityInterval(SpeedTier tier, int lines_cleared, float alpha) {
+    TetrisSpeedParams p = GetTetrisSpeedParams(tier);
+    float a = ClampAccelAlpha(alpha);
+    if (lines_cleared <= 0 || a <= 0.0f) {
+        return p.base_interval;
+    }
+    double exponent = (static_cast<double>(lines_cleared) / 10.0) * static_cast<double>(a);
+    float interval = static_cast<float>(
+        static_cast<double>(p.base_interval) * std::pow(static_cast<double>(p.decay_per_10lines), exponent));
+    return std::max(p.min_interval, interval);
 }
 
 DinoMapDims GameplayConfig::GetDinoMapDims(DinoMapSize size) {
@@ -507,33 +541,35 @@ std::string GameplayConfig::DescribeAccelAlphaEffect(const std::string& game_id,
             return zh ? "增速 α=0.0x: 吃苹果不提速，全程保持起始步频 (每日模式锁定 1.0x)"
                       : "Accel a=0.0x: Constant speed, eating apples won't speed up (Daily locks 1.0x)";
         }
-        float per_apple_ms = 2.0f * a;
+        SnakeSpeedParams p = GetSnakeSpeedParams(SpeedTier::Medium);
+        float pct = (std::pow(1.0f / p.decay_per_food, a) - 1.0f) * 100.0f;
         if (zh) {
             std::snprintf(buf, sizeof(buf),
-                          "增速 α=%s: 每吃1红苹果间隔 -%.1fms (1.0x标准, 0.0x匀速; 每日锁定)",
-                          a_str.c_str(), per_apple_ms);
+                          "增速 α=%s: 每吃1红苹果平滑提速 +%.1f%% (等比衰减, 0.0x匀速; 每日锁定)",
+                          a_str.c_str(), pct);
         } else {
             std::snprintf(buf, sizeof(buf),
-                          "Accel a=%s: -%.1fms per apple eaten (1.0x std, 0.0x flat; Daily locks 1.0x)",
-                          a_str.c_str(), per_apple_ms);
+                          "Accel a=%s: +%.1f%% speed per apple (smooth ratio, 0.0x flat; Daily locks 1.0x)",
+                          a_str.c_str(), pct);
         }
         return buf;
     }
 
     if (game_id == "tetris") {
         if (a <= 0.001f) {
-            return zh ? "增速 α=0.0x: 升级不加快下落，全程保持起始重力 (每日模式锁定 1.0x)"
-                      : "Accel a=0.0x: Constant gravity, level-ups won't speed up (Daily locks 1.0x)";
+            return zh ? "增速 α=0.0x: 消行不加快下落，全程保持起始重力 (每日模式锁定 1.0x)"
+                      : "Accel a=0.0x: Constant gravity, line clears won't speed up (Daily locks 1.0x)";
         }
-        float per_level_ms = 70.0f * a;
+        TetrisSpeedParams p = GetTetrisSpeedParams(SpeedTier::Medium);
+        float pct = (std::pow(1.0f / p.decay_per_10lines, a) - 1.0f) * 100.0f;
         if (zh) {
             std::snprintf(buf, sizeof(buf),
-                          "增速 α=%s: 每消10行升1级间隔 -%.0fms (1.0x标准, 0.0x匀速; 每日锁定)",
-                          a_str.c_str(), per_level_ms);
+                          "增速 α=%s: 按消行平滑加速, 每10行提速 +%.1f%% (等比无突变; 每日锁定)",
+                          a_str.c_str(), pct);
         } else {
             std::snprintf(buf, sizeof(buf),
-                          "Accel a=%s: -%.0fms per level (10 lines; 1.0x std, Daily locks 1.0x)",
-                          a_str.c_str(), per_level_ms);
+                          "Accel a=%s: Smooth per-line ramp, +%.1f%% per 10 lines (Daily locks 1.0x)",
+                          a_str.c_str(), pct);
         }
         return buf;
     }
