@@ -145,6 +145,25 @@ void RetroAudio::SynthesizeAllClips() {
                              {WaveType::Square, 784.0f, 784.0f, 0.075f, 0.52f},
                              {WaveType::Square, 1047.0f, 1047.0f, 0.090f, 0.54f},
                              {WaveType::Square, 1319.0f, 1319.0f, 0.180f, 0.55f}});
+    set(SfxId::ShopBuy,     {{WaveType::Square, 784.0f, 784.0f, 0.050f, 0.45f},
+                             {WaveType::Square, 1047.0f, 1047.0f, 0.055f, 0.48f},
+                             {WaveType::Square, 1568.0f, 1600.0f, 0.110f, 0.50f}});
+    set(SfxId::ShopError,   {{WaveType::Square, 170.0f, 150.0f, 0.055f, 0.45f},
+                             {WaveType::Square, 130.0f, 110.0f, 0.085f, 0.48f}});
+    set(SfxId::ItemFlame,   {{WaveType::Noise, 1600.0f, 650.0f, 0.110f, 0.55f},
+                             {WaveType::Square, 140.0f, 95.0f, 0.095f, 0.48f},
+                             {WaveType::Noise, 950.0f, 380.0f, 0.130f, 0.45f}});
+    set(SfxId::ItemSlowdown,{{WaveType::Triangle, 720.0f, 320.0f, 0.130f, 0.55f},
+                             {WaveType::Square, 320.0f, 160.0f, 0.160f, 0.45f}});
+    set(SfxId::ItemRewind,  {{WaveType::Pulse25, 280.0f, 440.0f, 0.045f, 0.45f},
+                             {WaveType::Pulse25, 440.0f, 680.0f, 0.045f, 0.48f},
+                             {WaveType::Pulse25, 680.0f, 1040.0f, 0.055f, 0.50f},
+                             {WaveType::Pulse25, 1040.0f, 1480.0f, 0.075f, 0.48f}});
+    set(SfxId::ItemStar,    {{WaveType::Square, 659.0f, 659.0f, 0.045f, 0.48f},
+                             {WaveType::Square, 784.0f, 784.0f, 0.045f, 0.48f},
+                             {WaveType::Square, 1047.0f, 1047.0f, 0.045f, 0.50f},
+                             {WaveType::Square, 1319.0f, 1319.0f, 0.050f, 0.52f},
+                             {WaveType::Square, 1568.0f, 1620.0f, 0.105f, 0.52f}});
 
     synthesized_ = true;
 }

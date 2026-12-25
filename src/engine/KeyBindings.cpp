@@ -37,7 +37,10 @@ constexpr ActionMeta kActionMeta[static_cast<size_t>(ActionId::Count)] = {
     {"bind.boss_key",         KeyCode::Tab,   kScopeGlobal,   "Boss Key (Stealth)",          "全局摸鱼老板键"},
     {"bind.toggle_daily",     KeyCode::KeyD,  kScopeLobby,    "Lobby: Daily Mode",           "大厅: 切换每日挑战"},
     {"bind.toggle_ghost",     KeyCode::KeyV,  kScopeGameplay, "Show / Hide Ghost",           "显示 / 隐藏幽灵残影"},
-    {"bind.export_ghost",     KeyCode::KeyX,  kScopeGameplay, "Export Ghost (.rghost)",      "导出幽灵战报 (.rghost)"}
+    {"bind.export_ghost",     KeyCode::KeyX,  kScopeGameplay, "Export Ghost (.rghost)",      "导出幽灵战报 (.rghost)"},
+    {"bind.use_item",         KeyCode::KeyE,  kScopeGameplay, "Use Supply Item",             "发动携带物资"},
+    {"bind.open_shop",        KeyCode::KeyB,  kScopeGlobal,   "Open Supply Shop",            "打开物资商店"},
+    {"bind.toggle_item_mode", KeyCode::KeyI,  kScopeLobby,    "Toggle Equip Supplies",       "开关携带物资"}
 };
 
 } // namespace

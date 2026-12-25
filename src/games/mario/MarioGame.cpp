@@ -4,6 +4,7 @@
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
 #include "engine/I18n.h"
+#include "engine/ShopSystem.h"
 #include "engine/UiTheme.h"
 #include "ui/UiKit.h"
 #include <iomanip>
@@ -167,6 +168,67 @@ void MarioGame::ResetPlayer() {
 void MarioGame::ConfigureChallenge(const ChallengeConfig& cfg) {
     challenge_cfg_ = cfg;
     ghost_visible_ = cfg.ghost_enabled;
+    if (challenge_cfg_.IsDaily()) {
+        item_mode_enabled_ = false;
+    }
+}
+
+void MarioGame::SetItemModeEnabled(bool enabled) {
+    item_mode_enabled_ = (!challenge_cfg_.IsDaily() && enabled);
+}
+
+void MarioGame::RefreshShopState() {
+    item_mode_enabled_ = (!challenge_cfg_.IsDaily() && ShopSystem::Instance().IsItemModeEnabled());
+}
+
+void MarioGame::SpawnStarSparkles(float world_x, float world_y, int count) {
+    static const Pixel kRainbow[6] = {
+        Pixel{255, 80, 80},
+        Pixel{255, 168, 45},
+        Pixel{255, 240, 75},
+        Pixel{80, 240, 125},
+        Pixel{75, 225, 255},
+        Pixel{220, 115, 255}
+    };
+    for (int i = 0; i < count; ++i) {
+        float angle = (6.2831853f * static_cast<float>(i)) / static_cast<float>(std::max(1, count)) +
+                      star_flash_phase_ * 3.0f;
+        StarSparkle sp;
+        sp.x = world_x + std::cos(angle) * 2.5f;
+        sp.y = world_y + std::sin(angle) * 2.5f;
+        sp.vx = std::cos(angle) * (24.0f + static_cast<float>(i % 3) * 10.0f);
+        sp.vy = std::sin(angle) * (22.0f + static_cast<float>(i % 2) * 10.0f) - 10.0f;
+        sp.color = kRainbow[(i + static_cast<int>(star_flash_phase_ * 12.0f)) % 6];
+        sp.life = 0.36f + static_cast<float>(i % 3) * 0.07f;
+        sp.active = true;
+        star_sparkles_.push_back(sp);
+    }
+}
+
+bool MarioGame::TryUseItem() {
+    if (!IsItemModeEnabled() || state_ != MarioState::Normal || is_paused_ || is_game_over_) {
+        return false;
+    }
+    if (star_active_) {
+        RetroAudio::Instance().Play(SfxId::ShopError);
+        return false;
+    }
+    if (!ShopSystem::Instance().ConsumeCharge(ShopItemId::MarioStar)) {
+        RetroAudio::Instance().Play(SfxId::ShopError);
+        return false;
+    }
+    used_item_in_run_ = true;
+    star_active_ = true;
+    star_timer_ = kStarDuration;
+    star_flash_phase_ = 0.0f;
+    star_trail_timer_ = 0.0f;
+    RetroAudio::Instance().Play(SfxId::ItemStar);
+    SpawnStarSparkles(mario_box_.x + mario_box_.w * 0.5f, mario_box_.y + mario_box_.h * 0.5f, 10);
+    return true;
+}
+
+bool MarioGame::SimulateUseItem() {
+    return TryUseItem();
 }
 
 void MarioGame::SetGhostReplay(const GhostReplay* ghost) {
@@ -195,6 +257,14 @@ void MarioGame::Reset() {
     time_remaining_ = 300.0f;
     is_game_over_ = false;
     should_exit_ = false;
+    used_item_in_run_ = false;
+    star_active_ = false;
+    star_timer_ = 0.0f;
+    star_flash_phase_ = 0.0f;
+    star_trail_timer_ = 0.0f;
+    if (challenge_cfg_.IsDaily()) {
+        item_mode_enabled_ = false;
+    }
     run_elapsed_sec_ = 0.0f;
     run_elapsed_ms_ = 0;
     exported_ghost_path_.clear();
@@ -205,6 +275,7 @@ void MarioGame::Reset() {
     brick_debris_.clear();
     bouncing_coins_.clear();
     floating_texts_.clear();
+    star_sparkles_.clear();
 
     // 根据地图实体锚点生成巡逻怪
     goombas_.clear();
@@ -355,6 +426,11 @@ void MarioGame::HandleInput(KeyCode key) {
     if (kb.Matches(key, ActionId::ToggleGhost)) {
         ghost_visible_ = !ghost_visible_;
         RetroAudio::Instance().Play(SfxId::MenuMove);
+        return;
+    }
+
+    if (state_ == MarioState::Normal && kb.Matches(key, ActionId::UseItem)) {
+        TryUseItem();
         return;
     }
 
@@ -608,6 +684,22 @@ void MarioGame::UpdateEffects(float dt) {
         std::remove_if(floating_texts_.begin(), floating_texts_.end(),
                        [](const FloatingText& ft) { return !ft.active; }),
         floating_texts_.end());
+
+    // 5. 无敌星彩虹星尘粒子
+    for (auto& sp : star_sparkles_) {
+        if (!sp.active) continue;
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+        sp.vy += 45.0f * dt;
+        sp.life -= dt;
+        if (sp.life <= 0.0f) {
+            sp.active = false;
+        }
+    }
+    star_sparkles_.erase(
+        std::remove_if(star_sparkles_.begin(), star_sparkles_.end(),
+                       [](const StarSparkle& sp) { return !sp.active; }),
+        star_sparkles_.end());
 }
 
 void MarioGame::FinalizeGhostAndDaily(bool cleared, float final_x, float final_y) {
@@ -631,11 +723,20 @@ void MarioGame::FinalizeGhostAndDaily(bool cleared, float final_x, float final_y
 void MarioGame::FinalizeStageClear() {
     if (score_persisted_) return;
     score_ += mario_physics::kScoreStageClearBonus;
+    LocalDatabase& db = LocalDatabase::Instance();
+    if (used_item_in_run_) {
+        // 道具局严格隔离排位、最高分与 PB 幽灵；本局赚取金币照常入钱包
+        is_new_record_ = false;
+        db.RecordAssistedRun("mario", coins_collected_);
+        has_last_ghost_ = false;
+        score_persisted_ = true;
+        is_game_over_ = true;
+        return;
+    }
     if (score_ > 0 && score_ > high_score_) {
         high_score_ = score_;
         is_new_record_ = true;
     }
-    LocalDatabase& db = LocalDatabase::Instance();
     db.SaveRunRecord("mario", RunParamKey{"default", "medium", 100}, score_, coins_collected_, true);
     high_score_ = std::max(high_score_, db.GetHighScore("mario"));
 
@@ -651,17 +752,26 @@ void MarioGame::TriggerDeath() {
     const float death_y = mario_box_.y;
 
     state_ = MarioState::Dead;
+    star_active_ = false;
+    star_timer_ = 0.0f;
     death_timer_ = 2.0f;
     vy_ = -140.0f;
     vx_ = 0.0f;
     stomp_combo_ = 0;
     RetroAudio::Instance().Play(SfxId::GameOver);
 
+    LocalDatabase& db = LocalDatabase::Instance();
+    if (used_item_in_run_) {
+        is_new_record_ = false;
+        db.RecordAssistedRun("mario", coins_collected_);
+        has_last_ghost_ = false;
+        return;
+    }
+
     if (score_ > 0 && score_ > high_score_) {
         high_score_ = score_;
         is_new_record_ = true;
     }
-    LocalDatabase& db = LocalDatabase::Instance();
     db.SaveRunRecord("mario", RunParamKey{"default", "medium", 100}, score_, coins_collected_, false);
     high_score_ = std::max(high_score_, db.GetHighScore("mario"));
     FinalizeGhostAndDaily(false, death_x, death_y);
@@ -681,6 +791,8 @@ void MarioGame::TriggerFlagpoleHit() {
     const int bonus = FlagpoleScoreForRatio(grab_ratio);
 
     state_ = MarioState::FlagSliding;
+    star_active_ = false;
+    star_timer_ = 0.0f;
     mario_box_.x = level_map_.GetFlagpoleX() - mario_box_.w + 2.0f;
     // 确保马里奥不低于底座顶部起始滑落
     const float slide_end_y = pole_base - mario_box_.h;
@@ -1182,6 +1294,18 @@ void MarioGame::CheckEntityCollisions() {
         if (!g.is_alive || g.is_squished) continue;
         if (!mario_box_.Intersects(g.box)) continue;
 
+        // v1.5.0 无敌星状态：任意方向接触板栗仔直接撞飞击杀 +200，绝不触发死亡
+        if (star_active_) {
+            g.is_alive = false;
+            g.is_squished = true;
+            g.squish_timer = 0.25f;
+            score_ += kStarKillScore;
+            RetroAudio::Instance().Play(SfxId::Stomp);
+            SpawnStarSparkles(g.box.x + g.box.w * 0.5f, g.box.y + g.box.h * 0.5f, 8);
+            AddFloatingText(g.box.x, g.box.Top() - 5.0f, "+" + std::to_string(kStarKillScore), colors::CoinGold);
+            continue;
+        }
+
         // 结合上一帧足底高度 (prev_mario_bottom_) 与当前相对深度，杜绝高速下落穿模误判侧撞
         const bool from_above = (prev_mario_bottom_ <= g.box.Top() + g.box.h * 0.55f) ||
                                 (pre_stomp_vy > 0.0f && mario_box_.Bottom() <= g.box.Top() + g.box.h * 0.65f);
@@ -1306,6 +1430,21 @@ void MarioGame::Update(float dt) {
         time_remaining_ = 0.0f;
         TriggerDeath();
         return;
+    }
+
+    // 无敌星倒计时推进（仅在 Normal 且未暂停时递减）
+    if (star_active_) {
+        star_flash_phase_ += dt;
+        star_timer_ -= dt;
+        star_trail_timer_ += dt;
+        if (star_trail_timer_ >= 0.07f && (std::abs(vx_) > 5.0f || !is_grounded_)) {
+            star_trail_timer_ = 0.0f;
+            SpawnStarSparkles(mario_box_.x + mario_box_.w * 0.5f, mario_box_.y + mario_box_.h * 0.5f, 2);
+        }
+        if (star_timer_ <= 0.0f) {
+            star_timer_ = 0.0f;
+            star_active_ = false;
+        }
     }
 
     UpdatePlayerPhysics(dt);
@@ -1702,7 +1841,17 @@ void MarioGame::DrawEffects(TerminalCanvas& canvas, int render_offset_y) {
         }
     }
 
-    // 3. 浮空得分飘字 (修复右侧 20 列消失 Bug：自动夹紧到右缘且避让顶部 HUD)
+    // 3.5 无敌星彩虹星尘粒子
+    for (const auto& sp : star_sparkles_) {
+        if (!sp.active) continue;
+        int sx = static_cast<int>(std::round(sp.x - camera_x_));
+        int sy = static_cast<int>(std::round(sp.y)) + render_offset_y;
+        if (sx >= 0 && sx < canvas_w_ && sy >= mario_physics::kHudHeightPx && sy < canvas_h_) {
+            canvas.SetPixel(sx, sy, sp.color);
+        }
+    }
+
+    // 4. 浮空得分飘字 (修复右侧 20 列消失 Bug：自动夹紧到右缘且避让顶部 HUD)
     for (const auto& ft : floating_texts_) {
         if (!ft.active) continue;
         int tw = DisplayWidthUtf8(ft.text);
@@ -1728,12 +1877,37 @@ void MarioGame::DrawMario(TerminalCanvas& canvas, int render_offset_y) {
         return;
     }
 
-    const Pixel red = colors::ClassicRed;
-    const Pixel red_hi{255, 102, 92};
-    const Pixel peach{255, 206, 156};
-    const Pixel brown{112, 58, 18};
-    const Pixel blue{32, 92, 212};
-    const Pixel gold{252, 214, 68};
+    Pixel red = colors::ClassicRed;
+    Pixel red_hi{255, 102, 92};
+    Pixel peach{255, 206, 156};
+    Pixel brown{112, 58, 18};
+    Pixel blue{32, 92, 212};
+    Pixel gold{252, 214, 68};
+
+    // v1.5.0 无敌星高频彩虹轮换（最后 1.5s 与原色交替快闪预警）
+    if (star_active_ && state_ == MarioState::Normal) {
+        bool show_rainbow = true;
+        if (star_timer_ <= kStarBlinkWarnSec) {
+            show_rainbow = (static_cast<int>(star_flash_phase_ * 18.0f) % 2 == 0);
+        }
+        if (show_rainbow) {
+            static const Pixel kStarPalette[6] = {
+                Pixel{255, 65, 75},
+                Pixel{255, 158, 35},
+                Pixel{255, 238, 65},
+                Pixel{65, 238, 120},
+                Pixel{55, 222, 255},
+                Pixel{215, 95, 255}
+            };
+            int idx = static_cast<int>(star_flash_phase_ * 14.0f) % 6;
+            red = kStarPalette[idx];
+            red_hi = colors::White;
+            blue = kStarPalette[(idx + 2) % 6];
+            gold = kStarPalette[(idx + 4) % 6];
+            peach = Pixel{255, 245, 210};
+            brown = kStarPalette[(idx + 3) % 6];
+        }
+    }
 
     auto Put = [&](int dx, int dy, Pixel color) {
         int px = facing_right_ ? (sx + dx) : (sx + (mario_physics::kMarioSpriteW - 1 - dx));
@@ -1912,7 +2086,39 @@ void MarioGame::DrawHUD(TerminalCanvas& canvas) {
                       "  [" + kb.GetKeyLabel(ActionId::ActionSecondary) + "] " + TrPick("Sprint", "疾跑") +
                       "  [" + kb.GetKeyLabel(ActionId::Pause) + "] " + TrPick("Pause", "暂停") +
                       "  [" + kb.GetKeyLabel(ActionId::ToggleGhost) + "] " + TrPick("Ghost", "幽灵");
-    if (ghost_visible_ && ghost_player_.HasReplay()) {
+    if (star_active_) {
+        std::ostringstream ss_star;
+        ss_star << std::fixed << std::setprecision(1) << std::max(0.0f, star_timer_);
+        std::string star_lbl = std::string(TrPick("STAR ", "无敌星 ")) + ss_star.str() + "s ";
+        Pixel star_col = (star_timer_ <= kStarBlinkWarnSec && (static_cast<int>(star_flash_phase_ * 12.0f) % 2 == 0))
+            ? Pixel{255, 120, 100} : Pixel{255, 235, 95};
+        canvas.DrawTextRow(2, 1, star_lbl, star_col, hud_tint, true, StyleBold);
+        int bx_bar = 2 + DisplayWidthUtf8(star_lbl);
+        int bar_w = std::min(14, std::max(0, canvas_w_ - bx_bar - 18));
+        if (bar_w >= 4) {
+            ui::DrawProgressBar(canvas, bx_bar, 1, bar_w,
+                                std::clamp(star_timer_ / kStarDuration, 0.0f, 1.0f),
+                                star_col, Pixel{68, 86, 120}, hud_tint);
+            std::string badge = std::string("  [") + Tr(TextId::AssistedRunBadge) + "]";
+            if (bx_bar + bar_w + DisplayWidthUtf8(badge) <= canvas_w_ - 2) {
+                canvas.DrawTextRow(bx_bar + bar_w, 1, badge, Pixel{248, 200, 104}, hud_tint, true, StyleBold);
+            }
+        }
+    } else if (IsItemModeEnabled()) {
+        int ch = ShopSystem::Instance().GetCharges(ShopItemId::MarioStar);
+        const ShopItemDef& def = ShopSystem::GetItemDef(ShopItemId::MarioStar);
+        bool zh = I18n::Instance().IsZh();
+        std::string item_tip = "[" + kb.GetKeyLabel(ActionId::UseItem) + "] " +
+                               (zh ? def.short_tag_zh : def.short_tag_en) +
+                               " x" + std::to_string(ch);
+        if (used_item_in_run_) {
+            item_tip += std::string(" [") + Tr(TextId::AssistedRunBadge) + "]";
+        }
+        canvas.DrawTextRow(2, 1, TruncateUtf8Cols(item_tip + "  |  " + tip, canvas_w_ - 4),
+                           used_item_in_run_ ? Pixel{248, 200, 104}
+                           : (ch > 0 ? Pixel{126, 232, 168} : Pixel{188, 208, 236}),
+                           hud_tint, true, StyleBold);
+    } else if (ghost_visible_ && ghost_player_.HasReplay()) {
         GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
         float gx = gs.x;
         if ((gs.flags & kGhostFlagScale8x8) == 0 && !ghost_player_.GetReplay().samples.empty() &&
@@ -1971,50 +2177,73 @@ void MarioGame::DrawHUD(TerminalCanvas& canvas) {
 
     // 阵亡结算弹窗
     if (state_ == MarioState::Dead && is_game_over_) {
-        bool show_path = !exported_ghost_path_.empty() || export_failed_;
-        int box_w = std::min(show_path ? 70 : 54, canvas_w_ - 4);
-        int box_h_rows = show_path ? 10 : 6;
+        bool show_path = !used_item_in_run_ && (!exported_ghost_path_.empty() || export_failed_);
+        int box_w = std::min((show_path || used_item_in_run_) ? 70 : 58, canvas_w_ - 4);
+        int box_h_rows = show_path ? 10 : (used_item_in_run_ ? 8 : 6);
         if (box_h_rows > term_rows - 2) box_h_rows = std::max(5, term_rows - 2);
         int bx = std::max(1, (canvas_w_ - box_w) / 2);
         int top_r = std::max(2, (term_rows - box_h_rows) / 2);
 
+        std::string modal_title = used_item_in_run_
+            ? (std::string(Tr(TextId::GameOver)) + " [" + Tr(TextId::AssistedRunBadge) + "]")
+            : std::string(Tr(TextId::GameOver));
         ui::DrawModal(canvas, bx, top_r, box_w, box_h_rows,
-                      theme, theme.accent_danger, Tr(TextId::GameOver), theme.accent_danger, true);
+                      theme, used_item_in_run_ ? theme.accent_warning : theme.accent_danger,
+                      modal_title, used_item_in_run_ ? theme.accent_warning : theme.accent_danger, true);
 
         std::string sc_line = std::string(TrPick("SCORE: ", "最终得分: ")) + std::to_string(score_) +
                               TrPick("  COINS: ", "  金币: ") + std::to_string(coins_collected_);
         canvas.DrawTextRow(bx + std::max(2, (box_w - DisplayWidthUtf8(sc_line)) / 2), top_r + 2,
                            TruncateUtf8Cols(sc_line, box_w - 4), theme.text_primary, theme.bg_panel, false, StyleBold);
-        if (box_h_rows >= 6) {
-            ui::DrawDivider(canvas, bx, top_r + 3, box_w, theme.border_subtle, theme.bg_panel, true);
+
+        int div_row = top_r + 3;
+        if (used_item_in_run_ && box_h_rows >= 8) {
+            std::string notice = TruncateUtf8Cols(Tr(TextId::AssistedRunNotice), box_w - 4);
+            canvas.DrawTextRow(bx + std::max(2, (box_w - DisplayWidthUtf8(notice)) / 2), top_r + 3,
+                               notice, theme.accent_warning, theme.bg_panel, false, StyleDim);
+            div_row = top_r + 4;
+        }
+        if (div_row < top_r + box_h_rows - 2) {
+            ui::DrawDivider(canvas, bx, div_row, box_w, theme.border_subtle, theme.bg_panel, true);
         }
         std::vector<ui::KeyHintItem> hints = {
             {kb.GetKeyLabel(ActionId::Restart), TrPick("RETRY", "重试")},
-            {kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT .rghost", "导出幽灵")},
-            {"Q", TrPick("QUIT", "退出")}
+            {kb.GetKeyLabel(ActionId::OpenShop), TrPick("SHOP", "商店补货")}
         };
-        ui::DrawKeyHintBar(canvas, bx + 2, top_r + 4, box_w - 4, hints, theme, theme.bg_panel, true);
+        if (!used_item_in_run_ && has_last_ghost_) {
+            hints.push_back({kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT", "导出幽灵")});
+        }
+        hints.push_back({"Q", TrPick("QUIT", "退出")});
+        int hint_row = std::min(div_row + 1, top_r + box_h_rows - 2);
+        ui::DrawKeyHintBar(canvas, bx + 2, hint_row, box_w - 4, hints, theme, theme.bg_panel, true);
         if (show_path && box_h_rows >= 9) {
             drawExportRows(bx, top_r + 6, box_w, top_r + box_h_rows - 1);
         }
     } else if (state_ == MarioState::LevelClear && is_game_over_) {
         // 通关大结算面板
-        bool show_path = !exported_ghost_path_.empty() || export_failed_;
-        int box_w = std::min(show_path ? 70 : 56, canvas_w_ - 4);
+        bool show_path = !used_item_in_run_ && (!exported_ghost_path_.empty() || export_failed_);
+        int box_w = std::min((show_path || used_item_in_run_) ? 70 : 58, canvas_w_ - 4);
         int box_h_rows = show_path ? 11 : 8;
         if (box_h_rows > term_rows - 2) box_h_rows = std::max(6, term_rows - 2);
         int bx = std::max(1, (canvas_w_ - box_w) / 2);
         int top_r = std::max(2, (term_rows - box_h_rows) / 2);
 
+        std::string modal_title = used_item_in_run_
+            ? (std::string(Tr(TextId::StageClear)) + " [" + Tr(TextId::AssistedRunBadge) + "]")
+            : std::string(Tr(TextId::StageClear));
         ui::DrawModal(canvas, bx, top_r, box_w, box_h_rows,
-                      theme, theme.accent_gold, Tr(TextId::StageClear), theme.accent_gold, true);
+                      theme, theme.accent_gold, modal_title, theme.accent_gold, true);
 
         std::string final_score = std::string(TrPick("SCORE: ", "得分: ")) + std::to_string(score_) +
                                   TrPick("  TIME: ", "  用时: ") + FormatDurationMs(run_elapsed_ms_);
         canvas.DrawTextRow(bx + std::max(2, (box_w - DisplayWidthUtf8(final_score)) / 2), top_r + 2,
                            TruncateUtf8Cols(final_score, box_w - 4), theme.text_primary, theme.bg_panel, false, StyleBold);
 
-        if (is_new_record_) {
+        if (used_item_in_run_) {
+            std::string notice = TruncateUtf8Cols(Tr(TextId::AssistedRunNotice), box_w - 4);
+            canvas.DrawTextRow(bx + std::max(2, (box_w - DisplayWidthUtf8(notice)) / 2), top_r + 3,
+                               notice, theme.accent_warning, theme.bg_panel, false, StyleDim);
+        } else if (is_new_record_) {
             std::string rec = TruncateUtf8Cols(Tr(TextId::NewRecord), box_w - 4);
             canvas.DrawTextRow(bx + std::max(2, (box_w - DisplayWidthUtf8(rec)) / 2), top_r + 3,
                                rec, theme.accent_success, theme.bg_panel, false, StyleBold);
@@ -2023,9 +2252,12 @@ void MarioGame::DrawHUD(TerminalCanvas& canvas) {
 
         std::vector<ui::KeyHintItem> hints = {
             {kb.GetKeyLabel(ActionId::Restart), TrPick("AGAIN", "再玩")},
-            {kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT .rghost", "导出幽灵")},
-            {"Q", TrPick("QUIT", "退出")}
+            {kb.GetKeyLabel(ActionId::OpenShop), TrPick("SHOP", "商店补货")}
         };
+        if (!used_item_in_run_ && has_last_ghost_) {
+            hints.push_back({kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT", "导出幽灵")});
+        }
+        hints.push_back({"Q", TrPick("QUIT", "退出")});
         ui::DrawKeyHintBar(canvas, bx + 2, top_r + 5, box_w - 4, hints, theme, theme.bg_panel, true);
         if (show_path && box_h_rows >= 10) {
             drawExportRows(bx, top_r + 7, box_w, top_r + box_h_rows - 1);

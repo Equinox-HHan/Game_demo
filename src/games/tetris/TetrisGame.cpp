@@ -3,6 +3,7 @@
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
 #include "engine/I18n.h"
+#include "engine/ShopSystem.h"
 #include "engine/UiTheme.h"
 #include "ui/UiKit.h"
 #include <algorithm>
@@ -24,6 +25,7 @@ void TetrisGame::Init(int canvas_w, int canvas_h) {
 
     LocalDatabase& db = LocalDatabase::Instance();
     high_score_ = db.GetHighScore("tetris");
+    db_high_score_ = high_score_;
 
     Reset();
 }
@@ -85,7 +87,101 @@ void TetrisGame::RefreshGameplayConfig() {
 void TetrisGame::ConfigureChallenge(const ChallengeConfig& cfg) {
     challenge_cfg_ = cfg;
     ghost_visible_ = cfg.ghost_enabled;
+    if (challenge_cfg_.IsDaily()) {
+        item_mode_enabled_ = false;
+    }
     ResolveEffectiveTuning();
+}
+
+void TetrisGame::SetItemModeEnabled(bool enabled) {
+    item_mode_enabled_ = (!challenge_cfg_.IsDaily() && enabled);
+}
+
+void TetrisGame::RefreshShopState() {
+    item_mode_enabled_ = (!challenge_cfg_.IsDaily() && ShopSystem::Instance().IsItemModeEnabled());
+}
+
+void TetrisGame::PushRewindSnapshot() {
+    TetrisTurnSnapshot snap;
+    snap.grid = grid_;
+    snap.bag = bag_;
+    snap.next_queue = next_queue_;
+    snap.rng = rng_;
+    snap.current_piece = current_piece_;
+    snap.piece_x = piece_x_;
+    snap.piece_y = piece_y_;
+    snap.piece_rot = piece_rot_;
+    snap.hold_piece = hold_piece_;
+    snap.can_hold = can_hold_;
+    snap.score = score_;
+    snap.lines_cleared = lines_cleared_;
+    snap.level = level_;
+    snap.coins = coins_;
+    rewind_history_.push_back(std::move(snap));
+    while (rewind_history_.size() > kMaxRewindSnapshots) {
+        rewind_history_.pop_front();
+    }
+}
+
+bool TetrisGame::TryUseItem() {
+    // 铁律：仅自由模式、存活、未暂停且至少已有 1 块落定时可发动（严禁 Game Over 复活，0 块落定不浪费次数）
+    if (!IsItemModeEnabled() || is_game_over_ || is_paused_) {
+        return false;
+    }
+    if (rewind_history_.empty() || (!is_clearing_ && rewind_history_.size() < 2)) {
+        RetroAudio::Instance().Play(SfxId::ShopError);
+        return false;
+    }
+    if (!ShopSystem::Instance().ConsumeCharge(ShopItemId::TetrisRewind)) {
+        RetroAudio::Instance().Play(SfxId::ShopError);
+        return false;
+    }
+
+    used_item_in_run_ = true;
+    high_score_ = db_high_score_;
+    is_new_record_ = false;
+
+    TetrisTurnSnapshot target = rewind_history_.front();
+    grid_ = target.grid;
+    bag_ = target.bag;
+    next_queue_ = target.next_queue;
+    rng_ = target.rng;
+    current_piece_ = target.current_piece;
+    piece_x_ = target.piece_x;
+    piece_y_ = target.piece_y;
+    piece_rot_ = target.piece_rot;
+    hold_piece_ = target.hold_piece;
+    can_hold_ = target.can_hold;
+    score_ = target.score;
+    lines_cleared_ = target.lines_cleared;
+    level_ = target.level;
+    coins_ = target.coins;
+
+    gravity_timer_ = 0.0f;
+    lock_delay_timer_ = 0.0f;
+    lock_resets_count_ = 0;
+    is_on_ground_ = false;
+    is_clearing_ = false;
+    clear_anim_timer_ = 0.0f;
+    cleared_rows_.clear();
+    tetris_splash_timer_ = 0.0f;
+    das_dir_ = 0;
+    das_timer_ = 0.0f;
+    arr_timer_ = 0.0f;
+    RecomputeGravityInterval();
+
+    // 防止连续空按在同一快照上重复浪费次数
+    rewind_history_.clear();
+    rewind_history_.push_back(std::move(target));
+
+    rewind_fx_timer_ = 0.45f;
+    RetroAudio::Instance().Play(SfxId::ItemRewind);
+    TerminalCanvas::RequestGlobalShake(1, 0.10f);
+    return true;
+}
+
+bool TetrisGame::SimulateUseItem() {
+    return TryUseItem();
 }
 
 void TetrisGame::SetGhostReplay(const GhostReplay* ghost) {
@@ -150,6 +246,16 @@ void TetrisGame::Reset() {
     is_paused_ = false;
     should_exit_ = false;
     is_new_record_ = false;
+    used_item_in_run_ = false;
+    rewind_history_.clear();
+    rewind_fx_timer_ = 0.0f;
+    if (challenge_cfg_.IsDaily()) {
+        item_mode_enabled_ = false;
+    }
+    if (LocalDatabase::Instance().IsOpen()) {
+        db_high_score_ = LocalDatabase::Instance().GetHighScore("tetris");
+        high_score_ = db_high_score_;
+    }
     run_elapsed_sec_ = 0.0f;
     run_elapsed_ms_ = 0;
     exported_ghost_path_.clear();
@@ -227,8 +333,17 @@ void TetrisGame::SpawnPiece(TetrominoType type, bool reset_hold) {
         is_game_over_ = true;
         RetroAudio::Instance().Play(SfxId::GameOver);
         LocalDatabase& db = LocalDatabase::Instance();
+        if (used_item_in_run_) {
+            // 道具局严格隔离排位、最高分与 PB 幽灵；本局金币照常入钱包
+            high_score_ = db_high_score_;
+            is_new_record_ = false;
+            db.RecordAssistedRun("tetris", coins_);
+            has_last_ghost_ = false;
+            return;
+        }
         if (score_ > 0 && score_ > high_score_) {
             high_score_ = score_;
+            db_high_score_ = high_score_;
             is_new_record_ = true;
         }
         RunParamKey run_key{
@@ -255,6 +370,12 @@ void TetrisGame::SpawnPiece(TetrominoType type, bool reset_hold) {
                 ghost_player_.Load(&last_recorded_ghost_);
             }
         }
+        return;
+    }
+
+    // 仅在新方块回合起点（非 Hold 换块）抓拍确定性快照，维持最近 4 槽（撤回最近 3 块）
+    if (reset_hold) {
+        PushRewindSnapshot();
     }
 }
 
@@ -447,7 +568,7 @@ void TetrisGame::CompleteLineClears() {
     level_ = 1 + (lines_cleared_ / 10);
     RecomputeGravityInterval();
 
-    if (score_ > high_score_) {
+    if (!used_item_in_run_ && score_ > high_score_) {
         high_score_ = score_;
         is_new_record_ = true;
     }
@@ -498,6 +619,11 @@ void TetrisGame::HandleInput(KeyCode key) {
 
     if (is_paused_) return;
 
+    if (kb.Matches(key, ActionId::UseItem)) {
+        TryUseItem();
+        return;
+    }
+
     const bool has_rt_keys = TerminalDriver::Instance().HasRealTimeKeyState();
 
     if (kb.Matches(key, ActionId::MoveLeft)) {
@@ -544,6 +670,9 @@ void TetrisGame::Update(float dt) {
 
     if (tetris_splash_timer_ > 0.0f) {
         tetris_splash_timer_ -= dt;
+    }
+    if (rewind_fx_timer_ > 0.0f) {
+        rewind_fx_timer_ = std::max(0.0f, rewind_fx_timer_ - dt);
     }
 
     // 消行闪烁动画状态
@@ -727,6 +856,21 @@ void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
         drawCtrlLine(guide_y + 20, kb.GetKeyLabel(ActionId::ActionHold), TrPick(" Hold", " 暂存"), theme.accent_special);
         drawCtrlLine(guide_y + 24, kb.GetKeyLabel(ActionId::OpenManual), TrPick(" Help", " 说明书"), theme.accent_success);
         drawCtrlLine(guide_y + 28, "Q", TrPick("   Quit", "   退出"), theme.text_muted);
+        if (IsItemModeEnabled() && guide_y + 34 <= canvas_h_) {
+            int ch = ShopSystem::Instance().GetCharges(ShopItemId::TetrisRewind);
+            const ShopItemDef& def = ShopSystem::GetItemDef(ShopItemId::TetrisRewind);
+            bool zh = I18n::Instance().IsZh();
+            std::string item_tag = " " + std::string(zh ? def.short_tag_zh : def.short_tag_en) +
+                                   " x" + std::to_string(ch);
+            drawCtrlLine(guide_y + 32, kb.GetKeyLabel(ActionId::UseItem), item_tag,
+                         (rewind_fx_timer_ > 0.0f) ? theme.accent_special
+                         : (ch > 0 ? theme.accent_success : theme.text_muted));
+            if (used_item_in_run_ && guide_y + 38 <= canvas_h_) {
+                canvas.DrawTextRow(left_x, (guide_y + 36) / 2,
+                                   std::string("[") + Tr(TextId::AssistedRunBadge) + "]",
+                                   theme.accent_warning, theme.bg_canvas, false, StyleBold);
+            }
+        }
     }
 
     // 2. 右侧 NEXT 预览视窗与语义层级战绩面板
@@ -820,36 +964,45 @@ void TetrisGame::DrawHUD(TerminalCanvas& canvas) {
 
     // 6. Game Over 结算弹窗（UiKit 圆角模态框）
     if (is_game_over_) {
-        bool show_path = !exported_ghost_path_.empty() || export_failed_;
-        int gw = std::min(show_path ? 68 : 48, canvas_w_ - 4);
-        int gh_rows = show_path ? 11 : 8;
+        bool show_path = !used_item_in_run_ && (!exported_ghost_path_.empty() || export_failed_);
+        int gw = std::min((show_path || used_item_in_run_) ? 68 : 54, canvas_w_ - 4);
+        int gh_rows = show_path ? 11 : (used_item_in_run_ ? 9 : 8);
         int term_rows = canvas.GetTerminalRows();
         if (gh_rows > term_rows - 2) gh_rows = std::max(6, term_rows - 2);
         int gx = std::max(1, (canvas_w_ - gw) / 2);
         int top_r = std::max(1, (term_rows - gh_rows) / 2);
 
+        std::string modal_title = used_item_in_run_
+            ? (std::string(Tr(TextId::GameOver)) + " [" + Tr(TextId::AssistedRunBadge) + "]")
+            : std::string(Tr(TextId::GameOver));
         ui::DrawModal(canvas, gx, top_r, gw, gh_rows,
-                      theme, theme.accent_danger, Tr(TextId::GameOver), theme.accent_danger, true);
+                      theme, used_item_in_run_ ? theme.accent_warning : theme.accent_danger,
+                      modal_title, used_item_in_run_ ? theme.accent_warning : theme.accent_danger, true);
 
         std::string s_line = std::string(TrPick("SCORE: ", "最终得分: ")) + std::to_string(score_) +
                              TrPick("   LINES: ", "   消行: ") + std::to_string(lines_cleared_);
-        std::string b_line = is_new_record_
-            ? std::string(Tr(TextId::NewRecord))
-            : (std::string(TrPick("BEST: ", "历史最高: ")) + std::to_string(high_score_));
+        std::string b_line = used_item_in_run_
+            ? std::string(Tr(TextId::AssistedRunNotice))
+            : (is_new_record_
+                ? std::string(Tr(TextId::NewRecord))
+                : (std::string(TrPick("BEST: ", "历史最高: ")) + std::to_string(high_score_)));
 
         canvas.DrawTextRow(gx + std::max(2, (gw - DisplayWidthUtf8(s_line)) / 2), top_r + 2,
                            TruncateUtf8Cols(s_line, gw - 4), theme.text_primary, theme.bg_panel, false, StyleBold);
         canvas.DrawTextRow(gx + std::max(2, (gw - DisplayWidthUtf8(b_line)) / 2), top_r + 3,
                            TruncateUtf8Cols(b_line, gw - 4),
-                           is_new_record_ ? theme.accent_gold : theme.accent_warning,
-                           theme.bg_panel, false, StyleBold);
+                           (!used_item_in_run_ && is_new_record_) ? theme.accent_gold : theme.accent_warning,
+                           theme.bg_panel, false, used_item_in_run_ ? StyleDim : StyleBold);
         ui::DrawDivider(canvas, gx, top_r + 4, gw, theme.border_subtle, theme.bg_panel, true);
 
         std::vector<ui::KeyHintItem> hints = {
             {kb.GetKeyLabel(ActionId::Restart), TrPick("REPLAY", "重开")},
-            {kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT .rghost", "导出幽灵")},
-            {"Q", TrPick("QUIT", "退出")}
+            {kb.GetKeyLabel(ActionId::OpenShop), TrPick("SHOP", "商店补货")}
         };
+        if (!used_item_in_run_ && has_last_ghost_) {
+            hints.push_back({kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT", "导出幽灵")});
+        }
+        hints.push_back({"Q", TrPick("QUIT", "退出")});
         ui::DrawKeyHintBar(canvas, gx + 2, top_r + 5, gw - 4, hints, theme, theme.bg_panel, true);
 
         if (show_path && gh_rows >= 10) {
@@ -880,11 +1033,12 @@ void TetrisGame::Render(TerminalCanvas& canvas) {
     int board_pixel_h = kBoardHeight * cell_size_;
 
     // 1. 深色棋盘底与主题化双线井框（保证 7 色宝石方块在含 Soft Paper 的所有主题下均清晰鲜明）
+    Pixel well_border = (rewind_fx_timer_ > 0.0f) ? Pixel{150, 195, 255} : theme.border_focus;
     canvas.FillRect(board_ox_, board_oy_, board_pixel_w, board_pixel_h, Pixel{10, 13, 22});
     canvas.DrawRect(board_ox_ - 1, board_oy_ - 1, board_pixel_w + 2, board_pixel_h + 2, theme.border_subtle);
-    canvas.DrawLine(board_ox_ - 1, board_oy_ - 1, board_ox_ - 1, board_oy_ + board_pixel_h, theme.border_focus);
-    canvas.DrawLine(board_ox_ + board_pixel_w, board_oy_ - 1, board_ox_ + board_pixel_w, board_oy_ + board_pixel_h, theme.border_focus);
-    canvas.DrawLine(board_ox_ - 1, board_oy_ + board_pixel_h, board_ox_ + board_pixel_w, board_oy_ + board_pixel_h, theme.border_focus);
+    canvas.DrawLine(board_ox_ - 1, board_oy_ - 1, board_ox_ - 1, board_oy_ + board_pixel_h, well_border);
+    canvas.DrawLine(board_ox_ + board_pixel_w, board_oy_ - 1, board_ox_ + board_pixel_w, board_oy_ + board_pixel_h, well_border);
+    canvas.DrawLine(board_ox_ - 1, board_oy_ + board_pixel_h, board_ox_ + board_pixel_w, board_oy_ + board_pixel_h, well_border);
 
     // 2. 绘制容器网格内像素底纹
     for (int y = 0; y < kBoardHeight; ++y) {
@@ -941,6 +1095,21 @@ void TetrisGame::Render(TerminalCanvas& canvas) {
                 int px = board_ox_ + gx * cell_size_;
                 int py = board_oy_ + gy * cell_size_;
                 DrawBlock(canvas, px, py, piece_color, false);
+            }
+        }
+    }
+
+    // 4.5 时间倒流青紫色波纹特效（自底向上扫过整个棋盘）
+    if (rewind_fx_timer_ > 0.0f) {
+        float prog = 1.0f - std::clamp(rewind_fx_timer_ / 0.45f, 0.0f, 1.0f);
+        int wave_y = board_oy_ + static_cast<int>((1.0f - prog) * static_cast<float>(board_pixel_h));
+        for (int dy = -2; dy <= 2; ++dy) {
+            int py = wave_y + dy;
+            if (py < board_oy_ || py >= board_oy_ + board_pixel_h) continue;
+            Pixel wave_col = (dy == 0) ? Pixel{120, 235, 255} : Pixel{175, 110, 255};
+            uint8_t alpha = (dy == 0) ? 72 : 42;
+            for (int px = board_ox_; px < board_ox_ + board_pixel_w; ++px) {
+                canvas.BlendPixel(px, py, wave_col, alpha);
             }
         }
     }

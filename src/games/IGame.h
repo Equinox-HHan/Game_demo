@@ -71,6 +71,12 @@ public:
 
     // v1.4.1+: 当设置/说明书/老板键等全局覆盖层关闭回到游戏时重置实时键态边沿，防止串键误触
     virtual void OnOverlayClosed() {}
+
+    // v1.5.0: 物资商店与主动道具生命周期钩子
+    virtual void SetItemModeEnabled(bool enabled) { (void)enabled; }
+    virtual bool IsItemModeEnabled() const { return false; }
+    virtual bool IsAssistedRun() const { return false; }
+    virtual void RefreshShopState() {}
 };
 
 } // namespace retro

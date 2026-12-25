@@ -64,9 +64,24 @@ public:
     void SetGameplayOverride(const GameplayOverride& ov) override;
     void RefreshGameplayConfig() override;
 
+    // v1.5.0 物资商店与主动道具生命周期钩子（贪吃蛇 · 减速卡）
+    static constexpr float kSlowdownDuration = 8.0f;
+    static constexpr float kSlowdownPlateauRatio = 0.20f;
+    static constexpr float kSlowdownMinSpeedFactor = 0.50f;
+    static float ComputeSlowdownSpeedFactor(float progress);
+
+    void SetItemModeEnabled(bool enabled) override;
+    bool IsItemModeEnabled() const override { return item_mode_enabled_ && !challenge_cfg_.IsDaily(); }
+    bool IsAssistedRun() const override { return used_item_in_run_; }
+    void RefreshShopState() override;
+
     // 无头/自动化自测辅助接口
     void SimulateDirection(SnakeDir dir);
     void ForceStep();
+    bool SimulateUseItem();
+    bool IsSlowdownActive() const { return slowdown_active_; }
+    float GetSlowdownElapsed() const { return slowdown_elapsed_; }
+    float GetEffectiveStepInterval() const;
     void ForceSetFoodPos(GridPoint pt) { food_pos_ = pt; }
     int GetScore() const { return score_; }
     int GetSnakeLength() const { return static_cast<int>(snake_.size()); }
@@ -92,6 +107,7 @@ private:
     void RecomputeStepInterval();
     void ComputeGridLayout();
     void ClampEntitiesToGrid();
+    bool TryUseItem();
     void FinishRun();
     void SpawnFood();
     void SpawnGoldenApple();
@@ -154,6 +170,12 @@ private:
     // 视觉与动画
     float pulse_timer_ = 0.0f;
     float tongue_timer_ = 0.0f;
+
+    // v1.5.0 减速卡主动道具状态（前 20%=1.6s 平台 + 后 80%=6.4s 半余弦平滑恢复）
+    bool item_mode_enabled_ = false;
+    bool used_item_in_run_ = false;
+    bool slowdown_active_ = false;
+    float slowdown_elapsed_ = 0.0f;
 
     // v1.1.0 每日同种挑战与轨迹幽灵状态（每日模式锁定标准中地图 36x18，由 GameplayConfig 提供）
     ChallengeConfig challenge_cfg_;

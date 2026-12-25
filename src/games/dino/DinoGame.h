@@ -44,6 +44,8 @@ struct DustParticle {
     float vy = 0.0f;
     float life = 0.0f;
     float max_life = 0.0f;
+    bool custom_color = false;
+    Pixel color{200, 200, 200};
 };
 
 struct Star {
@@ -83,9 +85,19 @@ public:
     void SetGameplayOverride(const GameplayOverride& ov) override;
     void RefreshGameplayConfig() override;
 
+    // v1.5.0 物资商店与主动道具生命周期钩子（小恐龙 · 喷火器）
+    void SetItemModeEnabled(bool enabled) override;
+    bool IsItemModeEnabled() const override { return item_mode_enabled_ && !challenge_cfg_.IsDaily(); }
+    bool IsAssistedRun() const override { return used_item_in_run_; }
+    void RefreshShopState() override;
+
     // 无头/自动化自测辅助接口
     void SimulateJump();
     void SimulateDuck();
+    bool SimulateUseItem();
+    bool IsFlameActive() const { return flame_timer_ > 0.0f; }
+    float GetFlameTimer() const { return flame_timer_; }
+    float GetFlameCooldown() const { return flame_cooldown_; }
     void ForceClearObstacles() { obstacles_.clear(); spawn_cooldown_ = 999.0f; dist_since_last_spawn_ = 9999.0f; }
     void ForceSpawnObstacle(ObstacleType type, float x);
     int GetScore() const { return score_; }
@@ -110,8 +122,11 @@ private:
     void SetArenaPixel(TerminalCanvas& canvas, int lx, int ly, Pixel color) const;
     void BlendArenaPixel(TerminalCanvas& canvas, int lx, int ly, Pixel color, uint8_t alpha_pct) const;
     void SpawnObstacle();
+    bool TryUseItem();
+    void ApplyFlameIncineration();
     void CheckCollisions();
     void DrawDino(TerminalCanvas& canvas, int draw_x, int draw_y, Pixel color);
+    void DrawFlameCone(TerminalCanvas& canvas);
     void DrawGhostDino(TerminalCanvas& canvas);
     void DrawObstacle(TerminalCanvas& canvas, const Obstacle& obs, Pixel color);
     void DrawGround(TerminalCanvas& canvas, Pixel color);
@@ -175,6 +190,17 @@ private:
     bool is_game_over_ = false;
     bool should_exit_ = false;
     bool is_new_record_ = false;
+
+    // v1.5.0 喷火器主动道具状态
+    static constexpr float kFlameDuration = 0.35f;
+    static constexpr float kFlameCooldown = 0.40f;
+    static constexpr float kFlameRangePx = 40.0f;
+    static constexpr float kFlameHalfHStart = 2.5f;
+    static constexpr float kFlameHalfHEnd = 8.5f;
+    bool item_mode_enabled_ = false;
+    bool used_item_in_run_ = false;
+    float flame_timer_ = 0.0f;
+    float flame_cooldown_ = 0.0f;
 
     // v1.1.0 每日同种挑战与轨迹幽灵状态
     ChallengeConfig challenge_cfg_;

@@ -97,6 +97,7 @@ private:
     std::string player_name_ = "RetroGeek";
     std::string device_short_ = "retro-local";
     int total_coins_all_ = 0;
+    int wallet_coins_ = 0;
     int total_plays_all_ = 0;
     int pending_sync_count_ = 0;
 

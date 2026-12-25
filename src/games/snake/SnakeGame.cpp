@@ -4,10 +4,12 @@
 #include "engine/RetroAudio.h"
 #include "engine/KeyBindings.h"
 #include "engine/I18n.h"
+#include "engine/ShopSystem.h"
 #include "engine/UiTheme.h"
 #include "ui/UiKit.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 namespace retro {
 
@@ -59,7 +61,58 @@ void SnakeGame::RefreshGameplayConfig() {
 void SnakeGame::ConfigureChallenge(const ChallengeConfig& cfg) {
     challenge_cfg_ = cfg;
     ghost_visible_ = cfg.ghost_enabled;
+    if (challenge_cfg_.IsDaily()) {
+        item_mode_enabled_ = false;
+    }
     ResolveEffectiveTuning();
+}
+
+float SnakeGame::ComputeSlowdownSpeedFactor(float progress) {
+    float u = std::clamp(progress, 0.0f, 1.0f);
+    float f = 1.0f;
+    if (u > kSlowdownPlateauRatio) {
+        constexpr float kPi = 3.14159265358979323846f;
+        float phase = (u - kSlowdownPlateauRatio) / (1.0f - kSlowdownPlateauRatio);
+        f = 0.5f * (1.0f + std::cos(kPi * phase));
+    }
+    return 1.0f - (1.0f - kSlowdownMinSpeedFactor) * f;
+}
+
+float SnakeGame::GetEffectiveStepInterval() const {
+    if (!slowdown_active_) return step_interval_;
+    float factor = ComputeSlowdownSpeedFactor(slowdown_elapsed_ / kSlowdownDuration);
+    return step_interval_ / std::max(0.1f, factor);
+}
+
+void SnakeGame::SetItemModeEnabled(bool enabled) {
+    item_mode_enabled_ = (!challenge_cfg_.IsDaily() && enabled);
+}
+
+void SnakeGame::RefreshShopState() {
+    item_mode_enabled_ = (!challenge_cfg_.IsDaily() && ShopSystem::Instance().IsItemModeEnabled());
+}
+
+bool SnakeGame::TryUseItem() {
+    if (!IsItemModeEnabled() || is_game_over_ || is_paused_) {
+        return false;
+    }
+    if (slowdown_active_) {
+        RetroAudio::Instance().Play(SfxId::ShopError);
+        return false;
+    }
+    if (!ShopSystem::Instance().ConsumeCharge(ShopItemId::SnakeSlowdown)) {
+        RetroAudio::Instance().Play(SfxId::ShopError);
+        return false;
+    }
+    used_item_in_run_ = true;
+    slowdown_active_ = true;
+    slowdown_elapsed_ = 0.0f;
+    RetroAudio::Instance().Play(SfxId::ItemSlowdown);
+    return true;
+}
+
+bool SnakeGame::SimulateUseItem() {
+    return TryUseItem();
 }
 
 void SnakeGame::SetGhostReplay(const GhostReplay* ghost) {
@@ -238,6 +291,12 @@ void SnakeGame::Reset() {
     is_game_over_ = false;
     should_exit_ = false;
     is_new_record_ = false;
+    used_item_in_run_ = false;
+    slowdown_active_ = false;
+    slowdown_elapsed_ = 0.0f;
+    if (challenge_cfg_.IsDaily()) {
+        item_mode_enabled_ = false;
+    }
     pulse_timer_ = 0.0f;
     tongue_timer_ = 0.0f;
     run_elapsed_sec_ = 0.0f;
@@ -313,6 +372,11 @@ void SnakeGame::HandleInput(KeyCode key) {
 
     if (is_paused_) return;
 
+    if (kb.Matches(key, ActionId::UseItem)) {
+        TryUseItem();
+        return;
+    }
+
     // 2 级连按输入缓冲队列 (Input Queue) — 支持自定义方向键 + 箭头键
     SnakeDir next_dir = current_dir_;
     bool has_dir = false;
@@ -369,14 +433,23 @@ void SnakeGame::Update(float dt) {
         }
     }
 
-    // 步进计时器
+    // 步进计时器（减速卡期间平滑推进倒计时并按实时曲线倍率延长步进间隔；暂停时已早退同步冻结）
     dt = std::min(dt, 0.05f);
     run_elapsed_sec_ += dt;
     run_elapsed_ms_ = static_cast<uint32_t>(run_elapsed_sec_ * 1000.0f);
 
+    if (slowdown_active_) {
+        slowdown_elapsed_ += dt;
+        if (slowdown_elapsed_ >= kSlowdownDuration) {
+            slowdown_active_ = false;
+            slowdown_elapsed_ = 0.0f;
+        }
+    }
+
+    float eff_interval = GetEffectiveStepInterval();
     step_timer_ += dt;
-    if (step_timer_ >= step_interval_) {
-        step_timer_ -= step_interval_;
+    if (step_timer_ >= eff_interval) {
+        step_timer_ -= eff_interval;
         Step();
     }
 
@@ -395,6 +468,14 @@ void SnakeGame::FinishRun() {
     if (is_game_over_) return;
     is_game_over_ = true;
     RetroAudio::Instance().Play(SfxId::GameOver);
+
+    if (used_item_in_run_) {
+        // 道具局严格隔离排位、最高分与 PB 幽灵；本局赚取金币照常计入商店钱包
+        LocalDatabase::Instance().RecordAssistedRun("snake", coins_);
+        has_last_ghost_ = false;
+        return;
+    }
+
     if (score_ > high_score_) {
         high_score_ = score_;
         is_new_record_ = true;
@@ -562,8 +643,13 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
     int bw = grid_w_ * cell_size_ + 2;
     int bh = grid_h_ * cell_size_ + 2;
 
+    Pixel board_border = theme.border_focus;
+    if (slowdown_active_) {
+        bool pulse = (static_cast<int>(pulse_timer_ * 6.0f) % 2 == 0);
+        board_border = pulse ? Pixel{90, 232, 255} : Pixel{52, 182, 235};
+    }
     canvas.FillRect(board_ox_, board_oy_, grid_w_ * cell_size_, grid_h_ * cell_size_, Pixel{10, 14, 22});
-    canvas.DrawRect(bx, by, bw, bh, theme.border_focus);
+    canvas.DrawRect(bx, by, bw, bh, board_border);
     if (bx - 1 > arena_ox_ && by - 1 > arena_oy_ &&
         bx + bw < arena_ox_ + arena_w_ - 1 && by + bh < arena_oy_ + arena_h_ - 1) {
         canvas.DrawRect(bx - 1, by - 1, bw + 2, bh + 2, theme.border_subtle);
@@ -590,6 +676,11 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
             uint8_t b = static_cast<uint8_t>(140 + ratio * 100);
 
             Pixel body_col{r, g, b};
+            if (slowdown_active_) {
+                body_col.r = static_cast<uint8_t>(std::min(255, static_cast<int>(body_col.r) + 32));
+                body_col.g = static_cast<uint8_t>(std::min(255, static_cast<int>(body_col.g) + 18));
+                body_col.b = static_cast<uint8_t>(std::min(255, static_cast<int>(body_col.b) + 45));
+            }
             if (i == len - 1) {
                 DrawSnakeTail(canvas, snake_[i].x, snake_[i].y, current_dir_, body_col);
             } else {
@@ -626,37 +717,53 @@ void SnakeGame::Render(TerminalCanvas& canvas) {
 
     // 9. 游戏结束弹窗（UiKit 圆角模态框）
     if (is_game_over_) {
-        bool show_path = !exported_ghost_path_.empty() || export_failed_;
-        int popup_w = std::min(show_path ? 70 : 54, canvas_w_ - 4);
-        int popup_h_rows = show_path ? 11 : 7;
+        bool show_path = !used_item_in_run_ && (!exported_ghost_path_.empty() || export_failed_);
+        int popup_w = std::min((show_path || used_item_in_run_) ? 70 : 58, canvas_w_ - 4);
+        int popup_h_rows = show_path ? 11 : (used_item_in_run_ ? 8 : 7);
         int term_rows = canvas.GetTerminalRows();
         if (popup_h_rows > term_rows - 2) popup_h_rows = std::max(5, term_rows - 2);
         int popup_x = std::max(1, (canvas_w_ - popup_w) / 2);
         int top_r = std::max(1, (term_rows - popup_h_rows) / 2);
 
+        std::string modal_title = used_item_in_run_
+            ? (std::string(Tr(TextId::GameOver)) + " [" + Tr(TextId::AssistedRunBadge) + "]")
+            : std::string(Tr(TextId::GameOver));
         ui::DrawModal(canvas, popup_x, top_r, popup_w, popup_h_rows,
-                      theme, theme.accent_danger, Tr(TextId::GameOver), theme.accent_danger, true);
+                      theme, used_item_in_run_ ? theme.accent_warning : theme.accent_danger,
+                      modal_title, used_item_in_run_ ? theme.accent_warning : theme.accent_danger, true);
 
-        std::string t2 = is_new_record_
+        std::string t2 = (!used_item_in_run_ && is_new_record_)
             ? std::string(Tr(TextId::NewRecord))
             : (std::string(TrPick("FINAL SCORE: ", "最终得分: ")) + std::to_string(score_) +
                TrPick("  COINS: ", "  金币: ") + std::to_string(coins_));
-        Pixel c2 = is_new_record_ ? theme.accent_gold : theme.text_primary;
+        Pixel c2 = (!used_item_in_run_ && is_new_record_) ? theme.accent_gold : theme.text_primary;
         std::string t2_trim = TruncateUtf8Cols(t2, popup_w - 4);
         canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(t2_trim)) / 2),
                            top_r + 2, t2_trim, c2, theme.bg_panel, false, StyleBold);
 
-        if (popup_h_rows >= 7) {
-            ui::DrawDivider(canvas, popup_x, top_r + 3, popup_w, theme.border_subtle, theme.bg_panel, true);
+        int div_row = top_r + 3;
+        if (used_item_in_run_ && popup_h_rows >= 8) {
+            std::string notice = TruncateUtf8Cols(Tr(TextId::AssistedRunNotice), popup_w - 4);
+            canvas.DrawTextRow(popup_x + std::max(2, (popup_w - DisplayWidthUtf8(notice)) / 2),
+                               top_r + 3, notice, theme.accent_warning, theme.bg_panel, false, StyleDim);
+            div_row = top_r + 4;
+        }
+
+        if (div_row < top_r + popup_h_rows - 2) {
+            ui::DrawDivider(canvas, popup_x, div_row, popup_w, theme.border_subtle, theme.bg_panel, true);
         }
 
         const KeyBindings& kb = KeyBindings::Instance();
         std::vector<ui::KeyHintItem> hints = {
             {kb.GetKeyLabel(ActionId::Restart), TrPick("RESTART", "重开")},
-            {kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT .rghost", "导出幽灵")},
-            {"Q", TrPick("QUIT", "退出")}
+            {kb.GetKeyLabel(ActionId::OpenShop), TrPick("SHOP", "商店补货")}
         };
-        ui::DrawKeyHintBar(canvas, popup_x + 2, top_r + 4, popup_w - 4, hints, theme, theme.bg_panel, true);
+        if (!used_item_in_run_ && has_last_ghost_) {
+            hints.push_back({kb.GetKeyLabel(ActionId::ExportGhost), TrPick("EXPORT", "导出幽灵")});
+        }
+        hints.push_back({"Q", TrPick("QUIT", "退出")});
+        int hint_row = std::min(div_row + 1, top_r + popup_h_rows - 2);
+        ui::DrawKeyHintBar(canvas, popup_x + 2, hint_row, popup_w - 4, hints, theme, theme.bg_panel, true);
 
         if (show_path && popup_h_rows >= 9) {
             if (!exported_ghost_path_.empty()) {
@@ -850,11 +957,27 @@ void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
         }
     }
 
-    // 第 3 行 HUD：金苹果限时进度条 / 实时幽灵配速条 / 窄终端夹紧提示
+    // 第 3 行 HUD：减速卡倒计时进度条 / 金苹果限时进度条 / 携物提示 / 实时幽灵配速条 / 窄终端夹紧提示
     if (arena_top_pad_ >= 10) {
         int status_row = top_row + 3;
         int max_status_w = std::max(8, arena_w_ - 4);
-        if (golden_apple_.active) {
+        if (slowdown_active_) {
+            float remain = std::max(0.0f, kSlowdownDuration - slowdown_elapsed_);
+            float ratio = std::clamp(remain / kSlowdownDuration, 0.0f, 1.0f);
+            int pct = static_cast<int>(std::round(ComputeSlowdownSpeedFactor(slowdown_elapsed_ / kSlowdownDuration) * 100.0f));
+            std::string s_lbl = std::string(TrPick("SLOW ", "减速 ")) + std::to_string(pct) + "% ";
+            canvas.DrawTextRow(arena_ox_ + 2, status_row, TruncateUtf8Cols(s_lbl, max_status_w),
+                               theme.accent_primary, hud_bg, false, StyleBold);
+            int sx = arena_ox_ + 2 + DisplayWidthUtf8(s_lbl);
+            int bar_w = std::min(12, std::max(0, arena_ox_ + arena_w_ - 7 - sx));
+            if (bar_w >= 4) {
+                ui::DrawProgressBar(canvas, sx, status_row, bar_w, ratio, theme.accent_primary, theme.border_subtle, hud_bg);
+                std::string sec_s = " " + std::to_string(static_cast<int>(remain + 0.9f)) + "s";
+                if (sx + bar_w + DisplayWidthUtf8(sec_s) <= arena_ox_ + arena_w_ - 2) {
+                    canvas.DrawTextRow(sx + bar_w, status_row, sec_s, theme.accent_primary, hud_bg, false, StyleBold);
+                }
+            }
+        } else if (golden_apple_.active) {
             float ratio = std::clamp(golden_apple_.timer / golden_apple_.max_timer, 0.0f, 1.0f);
             std::string g_lbl = TrPick("GOLD ", "金苹果 ");
             canvas.DrawTextRow(arena_ox_ + 2, status_row, TruncateUtf8Cols(g_lbl, max_status_w),
@@ -868,6 +991,19 @@ void SnakeGame::DrawHUD(TerminalCanvas& canvas) {
                     canvas.DrawTextRow(gx + bar_w, status_row, sec_s, theme.accent_gold, hud_bg, false, StyleBold);
                 }
             }
+        } else if (IsItemModeEnabled()) {
+            int ch = ShopSystem::Instance().GetCharges(ShopItemId::SnakeSlowdown);
+            const ShopItemDef& def = ShopSystem::GetItemDef(ShopItemId::SnakeSlowdown);
+            bool zh = I18n::Instance().IsZh();
+            std::string item_s = "[" + kb.GetKeyLabel(ActionId::UseItem) + "] " +
+                                 (zh ? def.short_tag_zh : def.short_tag_en) +
+                                 " x" + std::to_string(ch);
+            if (used_item_in_run_) {
+                item_s += std::string(" [") + Tr(TextId::AssistedRunBadge) + "]";
+            }
+            canvas.DrawTextRow(arena_ox_ + 2, status_row, TruncateUtf8Cols(item_s, max_status_w),
+                               used_item_in_run_ ? theme.accent_warning : (ch > 0 ? theme.accent_success : theme.text_muted),
+                               hud_bg, false, StyleBold);
         } else if (ghost_visible_ && ghost_player_.HasReplay()) {
             GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
             int diff = score_ - gs.score;

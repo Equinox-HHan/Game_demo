@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(RetroArcade VERSION 1.4.1 LANGUAGES C CXX)
+project(RetroArcade VERSION 1.5.0 LANGUAGES C CXX)
 
 set(RETRO_DEFAULT_CLOUD_URL "" CACHE STRING "Optional default Cloudflare Worker URL baked at compile time")
 
@@ -26,9 +26,11 @@ set(SOURCES
     src/engine/KeyBindings.cpp
     src/engine/GhostReplay.cpp
     src/engine/GameplayConfig.cpp
+    src/engine/ShopSystem.cpp
     src/ui/UiKit.cpp
     src/ui/FontCheckOverlay.cpp
     src/ui/SettingsOverlay.cpp
+    src/ui/ShopOverlay.cpp
     src/ui/LeaderboardCenter.cpp
     src/ui/ManualOverlay.cpp
     src/ui/BossScreen.cpp
