@@ -118,7 +118,10 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
             (zh ? "  下蹲 / 空中急坠  : " : "  Duck / Air Plunge  : ") + keyTag(ActionId::MoveDown) + " / [DOWN]",
             colors::White, ManualTone::Primary});
         lines.push_back({
-            (zh ? "  死亡后重新开局   : " : "  Restart on Death   : ") + keyTag(ActionId::Restart) + " / [ENTER]",
+            (zh ? "  发动携带喷火器   : " : "  Use Flamethrower   : ") + keyTag(ActionId::UseItem) + (zh ? " (自由模式)" : " (Free Play)"),
+            colors::AmberYellow, ManualTone::AccentWarning});
+        lines.push_back({
+            (zh ? "  死亡后重开/补货  : " : "  Restart / Restock  : ") + keyTag(ActionId::Restart) + " / " + keyTag(ActionId::OpenShop),
             colors::LightGray, ManualTone::Secondary});
     } else if (context_id_ == "snake") {
         lines.push_back({
@@ -130,7 +133,10 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
             (zh ? "  暂停 / 继续游戏: " : "  Pause / Resume   : ") + keyTag(ActionId::Pause) + " / " + keyTag(ActionId::ActionPrimary),
             colors::White, ManualTone::Primary});
         lines.push_back({
-            (zh ? "  立即重新开局   : " : "  Instant Restart  : ") + keyTag(ActionId::Restart),
+            (zh ? "  发动减速卡物资 : " : "  Use Slowdown Card: ") + keyTag(ActionId::UseItem) + (zh ? " (自由模式)" : " (Free Play)"),
+            colors::CyberCyan, ManualTone::AccentPrimary});
+        lines.push_back({
+            (zh ? "  重开 / 结算补货: " : "  Restart / Restock: ") + keyTag(ActionId::Restart) + " / " + keyTag(ActionId::OpenShop),
             colors::LightGray, ManualTone::Secondary});
     } else if (context_id_ == "tetris") {
         lines.push_back({
@@ -146,6 +152,9 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
             (zh ? "  暂存 Hold 方块 : " : "  Hold Piece       : ") + keyTag(ActionId::ActionHold),
             colors::CyberCyan, ManualTone::AccentPrimary});
         lines.push_back({
+            (zh ? "  发动时间倒流   : " : "  Use Time Rewind  : ") + keyTag(ActionId::UseItem) + (zh ? " (存活回溯3块)" : " (Rewind 3, Alive)"),
+            colors::CyberCyan, ManualTone::AccentPrimary});
+        lines.push_back({
             (zh ? "  暂停 / 重开    : " : "  Pause / Restart  : ") + keyTag(ActionId::Pause) + " / " + keyTag(ActionId::Restart),
             colors::LightGray, ManualTone::Secondary});
     } else if (context_id_ == "mario") {
@@ -159,6 +168,9 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
             (zh ? "  切换疾跑加速   : " : "  Toggle Sprint    : ") + keyTag(ActionId::ActionSecondary) + " / " + keyTag(ActionId::ActionHold),
             colors::RetroGreen, ManualTone::AccentSuccess});
         lines.push_back({
+            (zh ? "  发动无敌星物资 : " : "  Use Super Star   : ") + keyTag(ActionId::UseItem) + (zh ? " (6秒彩虹无敌)" : " (6s Invincible)"),
+            colors::CoinGold, ManualTone::AccentGold});
+        lines.push_back({
             (zh ? "  暂停 / 重开    : " : "  Pause / Restart  : ") + keyTag(ActionId::Pause) + " / " + keyTag(ActionId::Restart),
             colors::LightGray, ManualTone::Secondary});
     } else {
@@ -168,6 +180,10 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
         lines.push_back({
             std::string(zh ? "  启动选中游戏   : " : "  Launch Game      : ") + "[ENTER] / " + keyTag(ActionId::ActionPrimary),
             colors::RetroGreen, ManualTone::AccentSuccess});
+        lines.push_back({
+            std::string(zh ? "  复古物资商店   : " : "  Supply Shop      : ") + keyTag(ActionId::OpenShop) +
+                (zh ? "  |  开关携带: " : "  |  Equip: ") + keyTag(ActionId::ToggleItemMode),
+            colors::CoinGold, ManualTone::AccentGold});
         lines.push_back({
             std::string(zh ? "  每日同种挑战   : " : "  Daily Challenge  : ") + keyTag(ActionId::ToggleDailyMode),
             colors::CoinGold, ManualTone::AccentGold});
@@ -193,6 +209,13 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
         std::string(zh ? "  摸鱼老板键伪装 : " : "  Boss Key Stealth : ") + keyTag(ActionId::BossKey),
         colors::AmberYellow, ManualTone::AccentWarning});
     lines.push_back({
+        std::string(zh ? "  复古物资商店   : " : "  Supply Shop      : ") + keyTag(ActionId::OpenShop) +
+            (zh ? " (大厅/结算页，暂停禁购)" : " (Lobby/GameOver, not Pause)"),
+        colors::CoinGold, ManualTone::AccentGold});
+    lines.push_back({
+        std::string(zh ? "  局内物资 / 开关: " : "  Use / Equip Item : ") + keyTag(ActionId::UseItem) + " / " + keyTag(ActionId::ToggleItemMode),
+        colors::RetroGreen, ManualTone::AccentSuccess});
+    lines.push_back({
         std::string(zh ? "  幽灵显隐 / 导出: " : "  Ghost Show/Export: ") + keyTag(ActionId::ToggleGhost) + " / " + keyTag(ActionId::ExportGhost),
         colors::CyberCyan, ManualTone::Primary});
     lines.push_back({
@@ -211,21 +234,26 @@ std::vector<ManualLine> ManualOverlay::BuildLines() const {
         lines.push_back({zh ? "  - 空中按下蹲可急速落地，遇低飞翼龙请按住下蹲贴地滑过。" : "  - Press Duck mid-air to fast-fall; hold Duck under low birds.", colors::LightGray, ManualTone::Secondary});
         lines.push_back({zh ? "  - 在设置 [O] 可独立调起始速度挡位、增速系数 α 与小/中/大固定场地。" : "  - Adjust Speed Tier, Accel a & Fixed S/M/L Arena in [O] Settings.", colors::CyberCyan, ManualTone::Primary});
         lines.push_back({zh ? "  - 自由模式缩放终端不影响逻辑场地；每日挑战锁定中速/1.0x/中图。" : "  - Resizing window won't alter arena; Daily locks Med / 1.0x / M.", colors::AmberYellow, ManualTone::AccentWarning});
+        lines.push_back({zh ? "  - 专属物资「喷火器」(15币/+10次)：40px 扇形烈焰 0.35s 焚毁障碍，触发后标为道具局。" : "  - Supply [Flamethrower] (15c/+10): 40px 0.35s cone burns obstacles (Assisted run).", colors::CoinGold, ManualTone::AccentGold});
     } else if (context_id_ == "snake") {
         lines.push_back({zh ? "  - 支持双级连按输入缓冲，高速下可提前连续拐弯。" : "  - 2-step input queue lets you buffer rapid corner turns.", colors::RetroGreen, ManualTone::AccentSuccess});
         lines.push_back({zh ? "  - 每吃 4 颗红苹果刷出限时金苹果，吃掉 +350 分与金币。" : "  - Every 4 apples spawns a timed Golden Apple (+350 & coin).", colors::LightGray, ManualTone::Secondary});
         lines.push_back({zh ? "  - 在设置 [O] 可独立调起始步频、增速系数 α 与小/中/大固定场地。" : "  - Tune Speed Tier, Accel a & Fixed S/M/L Arena in [O] Settings.", colors::CyberCyan, ManualTone::Primary});
         lines.push_back({zh ? "  - 终端>=地图时锁死居中画布不拉伸；每日挑战锁定中速/1.0x/中图(36x18)。" : "  - Locks centered canvas when terminal fits; Daily locks Med / 1.0x / M (36x18).", colors::AmberYellow, ManualTone::AccentWarning});
+        lines.push_back({zh ? "  - 专属物资「减速卡」(20币/+10次)：8 秒先半速稳态 1.6s 再半余弦平滑回速。" : "  - Supply [Slowdown Card] (20c/+10): 8s 50% speed (1.6s hold + 6.4s cosine recovery).", colors::CoinGold, ManualTone::AccentGold});
     } else if (context_id_ == "tetris") {
         lines.push_back({zh ? "  - 内置 SRS 踢墙与 0.5s 触底锁死延迟，贴墙可微调。" : "  - SRS wall-kicks + 0.5s lock delay let you tuck pieces in.", colors::RetroGreen, ManualTone::AccentSuccess});
         lines.push_back({zh ? "  - 一次消 4 行触发 TETRIS 爆奖与额外金币奖励。" : "  - Clear 4 lines at once for TETRIS bonus & extra coins.", colors::LightGray, ManualTone::Secondary});
         lines.push_back({zh ? "  - 在设置 [O] 可独立调四挡起始下落速度与升级增速系数 α。" : "  - Tune Gravity Speed Tier & Accel a in [O] Settings (Daily locked).", colors::CyberCyan, ManualTone::Primary});
+        lines.push_back({zh ? "  - 专属物资「时间倒流」(25币/+5次)：存活时完整回溯最近 3 块及分数/队列（不可复活）。" : "  - Supply [Time Rewind] (25c/+5): Undo last 3 pieces, score & queue (alive only).", colors::CoinGold, ManualTone::AccentGold});
     } else if (context_id_ == "mario") {
         lines.push_back({zh ? "  - 轻点方向键微移即稳停，松手高摩擦急刹；长按跳跃高跳，轻点短跳。" : "  - Crisp high-friction stops on micro-taps; tap/hold Jump for arc height.", colors::RetroGreen, ManualTone::AccentSuccess});
         lines.push_back({zh ? "  - 普通红砖 2 级破砖：首击裂纹 +30，次击碎裂 +20（单砖封顶 50，禁刷分）。" : "  - 2-hit Bricks: Crack (+30) -> Shatter (+20, max 50/brick, anti-farm).", colors::CoinGold, ManualTone::AccentGold});
         lines.push_back({zh ? "  - 空中不落地连踩板栗仔享 +200/+400/+800 连击；从阶梯顶疾跑抓旗顶 +1000！" : "  - Mid-air stomp combos (+200/+400/+800) & sprint off stairs for +1000 flag!", colors::CyberCyan, ManualTone::Primary});
         lines.push_back({zh ? "  - 镜头支持横向弹性有限回退与低矮终端平滑垂直跟镜，绝不裁顶。" : "  - Elastic horizontal backtrack & smooth vertical camera keep sky/ground clear.", colors::LightGray, ManualTone::Secondary});
+        lines.push_back({zh ? "  - 专属物资「无敌星」(20币/+5次)：6 秒彩虹无敌撞飞板栗仔 +200，掉深坑仍致命。" : "  - Supply [Super Star] (20c/+5): 6s rainbow invincibility blasts Goombas +200 (pits fatal).", colors::CoinGold, ManualTone::AccentGold});
     } else {
+        lines.push_back({zh ? "  - 按 [B] 打开复古物资商店用金币囤货，按 [I] 开关携带物资（与每日挑战互斥）。" : "  - Press [B] for Supply Shop, [I] to toggle Equip Supplies (mutually exclusive with Daily).", colors::CoinGold, ManualTone::AccentGold});
         lines.push_back({zh ? "  - 按 [O] 进入分组设置：支持字体体检、边框风格、7套主题与速度调优。" : "  - Press [O] for grouped Settings: Font Check, Borders, 7 Themes & Tuning.", colors::RetroGreen, ManualTone::AccentSuccess});
         lines.push_back({zh ? "  - 命令行运行 retro font check 可检测终端字体与 lineHeight=1.0 对齐。" : "  - Run 'retro font check' in CLI to inspect fonts & lineHeight=1.0 seams.", colors::CyberCyan, ManualTone::Primary});
         lines.push_back({zh ? "  - 按老板键可瞬间暂停游戏并伪装成原色 CMake 编译日志。" : "  - Hit Boss Key anytime to pause & disguise as plain CMake build logs.", colors::LightGray, ManualTone::Secondary});

@@ -21,6 +21,8 @@ public:
     bool ConsumeChangedOnClose();
     // 商店内主动打开携带物资开关时置位，供大厅自动关闭每日挑战实现严格互斥
     bool ConsumeSuppliesEnabledEvent();
+    // 商店内主动切换过携带物资开关时置位，供 --items 会话判断是否覆盖初始 CLI 标志
+    bool ConsumeSuppliesToggledEvent();
 
     // 处理按键；返回 true 表示已被商店消费
     bool HandleInput(KeyCode key);
@@ -54,6 +56,7 @@ private:
     bool changed_in_session_ = false;
     bool changed_on_close_ = false;
     bool supplies_enabled_event_ = false;
+    bool supplies_toggled_event_ = false;
 
     std::string status_msg_;
     Pixel status_color_ = colors::RetroGreen;

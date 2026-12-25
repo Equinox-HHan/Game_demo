@@ -358,8 +358,22 @@ std::string SettingsOverlay::GetCurrentRowHint() const {
         case RowResetTuning:
             return zh ? "将三款游戏的起始速度、增速系数 α 与小恐龙/贪吃蛇地图尺寸全部还原为默认 (中速 / 1.0x)"
                       : "Reset speed tiers, accel factor a & Dino/Snake arena sizes to Medium / 1.0x";
-        default:
+        default: {
+            int action_idx = selected_row_ - kPrefRowCount;
+            if (action_idx == static_cast<int>(ActionId::UseItem)) {
+                return zh ? "自由模式开启携带物资后，局内按此键发动该游戏专属主动道具（触发后标为道具局）"
+                          : "Activate active supply item in Free Play when Equip is ON (marks run Assisted)";
+            }
+            if (action_idx == static_cast<int>(ActionId::OpenShop)) {
+                return zh ? "在大厅或 Game Over 结算页打开复古物资商店补货（局内暂停严禁开店）"
+                          : "Open Retro Supply Shop in Lobby or on Game Over (disabled during Pause)";
+            }
+            if (action_idx == static_cast<int>(ActionId::ToggleItemMode)) {
+                return zh ? "大厅快捷开关携带物资模式（开启后自动关闭每日同种挑战，保持排位公平）"
+                          : "Toggle Equip Supplies in Lobby (auto-disables Daily Challenge for fairness)";
+            }
             return "";
+        }
     }
 }
 

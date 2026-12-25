@@ -61,6 +61,7 @@ void ShopOverlay::Open(const std::string& focus_game_id) {
     changed_in_session_ = false;
     changed_on_close_ = false;
     supplies_enabled_event_ = false;
+    supplies_toggled_event_ = false;
     status_msg_.clear();
     status_timer_ = 0.0f;
 }
@@ -83,6 +84,12 @@ bool ShopOverlay::ConsumeChangedOnClose() {
 bool ShopOverlay::ConsumeSuppliesEnabledEvent() {
     bool v = supplies_enabled_event_;
     supplies_enabled_event_ = false;
+    return v;
+}
+
+bool ShopOverlay::ConsumeSuppliesToggledEvent() {
+    bool v = supplies_toggled_event_;
+    supplies_toggled_event_ = false;
     return v;
 }
 
@@ -135,6 +142,7 @@ void ShopOverlay::ToggleSupplies() {
     bool now_on = ShopSystem::Instance().ToggleItemMode(true);
     RefreshCache();
     changed_in_session_ = true;
+    supplies_toggled_event_ = true;
     if (now_on) {
         supplies_enabled_event_ = true;
     }

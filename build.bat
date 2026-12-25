@@ -80,7 +80,8 @@ echo  [SUCCESS] Build complete! Standalone binary: retro.exe
 echo  Binary Size: %BIN_SIZE% bytes (zero runtime DLL deps)
 echo ========================================================
 echo  Launch ASCII Lobby:    .\retro.exe
-echo  Direct Game Launch:    .\retro.exe [dino^|snake^|tetris^|mario]
+echo  Retro Supply Shop:     .\retro.exe shop  /  .\retro.exe shop list
+echo  Direct Game Launch:    .\retro.exe [dino^|snake^|tetris^|mario] [--items]
 echo  Leaderboard ^& Sync:    .\retro.exe rank  /  .\retro.exe sync
 echo  Configure Cloud/Theme: .\retro.exe config show
 echo  Full Self-Test Suite:  .\retro.exe --test-all
