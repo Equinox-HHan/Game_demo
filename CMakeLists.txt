@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(RetroArcade VERSION 1.5.0 LANGUAGES C CXX)
+project(RetroArcade VERSION 1.5.1 LANGUAGES C CXX)
 
 set(RETRO_DEFAULT_CLOUD_URL "" CACHE STRING "Optional default Cloudflare Worker URL baked at compile time")
 

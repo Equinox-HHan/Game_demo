@@ -1,8 +1,8 @@
-# 🎮 Terminal Retro Arcade v1.4.1 (极客复古终端街机平台)
+# 🎮 Terminal Retro Arcade v1.5.1 (极客复古终端街机平台)
 
-> **纯终端原生 60 FPS 真彩渲染 · 7 套 WCAG 语义主题与统一圆角 UI · 跨终端字体与行高适配 · 经典四合一矩阵 + 云存档排行榜 · 一行命令秒级开玩**
+> **纯终端原生 60 FPS 真彩渲染 · 复古物资商店与四合一主动道具 · 平滑等比加速曲线与排位公平双保险 · 7 套 WCAG 主题 + 跨设备云存档 · 一行命令秒级开玩**
 
-[![Release](https://img.shields.io/badge/Release-v1.4.1-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.5.1-brightgreen?style=flat-square)](https://github.com/Equinox-HHan/Game_demo/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Render Engine](https://img.shields.io/badge/Render-ANSI%20Half--Block%20TrueColor-cyan?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
 [![Database](https://img.shields.io/badge/Database-SQLite%20(Local--First)%20%2B%20Cloudflare%20D1%20(Optional)-orange?style=flat-square)](https://github.com/Equinox-HHan/Game_demo)
@@ -27,6 +27,17 @@
   2. 🐍 **经典贪吃蛇（Snake）**：2×2 宝石网格、小/中/大三挡居中固定场地（终端足够大时锁死画布不拉伸）、2 级连按输入缓冲队列防丢键、同帧防反向自毙锁与限时倒计时金苹果。
   3. 🧱 **经典俄罗斯方块（Tetris）**：12×20 街机宽幅容器、7-Bag 公平发牌、完整 SRS 踢墙旋转、0.5s 触底锁死延迟、Ghost 落点虚影、单次锁存 Hold 暂存与 4 行 `TETRIS!` 爆奖。
   4. 🍄 **像素马里奥（Mario 1-1）**：`8×8` 图块与 `8×10` 精细像素建模、自然比例 ~4.5 格可变跳跃、高摩擦精准启停与反向急刹、普通砖 2 级裂纹/击碎防刷分、空中连踩与旗杆高度分级计分、矮屏平滑垂直跟镜、`P` 暂停及终点像素城堡。
+- **v1.5.1 游戏加速曲线重构、排位公平双保险与计时/视觉精修**：
+  - 📈 **平滑等比加速曲线（彻底告别尾端暴走与过早封顶）**：在 `GameplayConfig` 收口三游戏速度/间隔单点真源纯函数——俄罗斯方块改为 `0.85^(lines/10 × α)` **按消行数连续等比加速**（标准 1.0x 下每 10 行恒定 +17.65%，Medium 160 行平滑封顶，时间倒流同步回退重力）；贪吃蛇改为 `0.975^(n × α)` 等比衰减（四挡均在 23～30 颗红苹果平滑封顶，修复 `ExtraHigh` 11 颗即封顶失衡）；
+  - 🛡️ **排位公平双保险架构（零污染个人榜 / 周榜 / 同步队列 / PB 幽灵）**：活跃对局内按 `[O]` 修改调优参数或后台云存档合并完成时，**锁定本局原参数与排位桶，新参数排队至下一局 / `[R]` 重开生效**（且跨游戏改参互不干扰 CLI 临时覆盖）；内核层同步增设 `tuning_mutated_in_run_` 硬防线，任何路径在活跃局强改参数都将强制走排位隔离（只发金币，结算标注 `[改参未入榜]`）；
+  - ⏱️ **计时与视觉细节精修**：俄罗斯方块（上限 4 步/帧，触底即转 Lock Delay）与贪吃蛇（上限 3 步/帧，遇死即停）步进计时器重构为有上限 `while` 循环；贪吃蛇 `dt` 钳制前置至 `Update()` 顶部防止切窗瞬消金苹果；小恐龙满百精准区分「速度提升！」与匀速/满速下的「满百奖励！」，地面沙砾改为按 `current_speed_ * dt` 积分的 60px 世界坐标无缝滚动。
+- **v1.5.0 复古物资商店与四合一局内主动道具系统（零改云端排位隔离）**：
+  - 🛒 **跨游戏金币钱包与复古物资商店（大厅 / Game Over 按 `[B]`，或 `retro shop`）**：四款游戏赚取的金币统一汇总至个人钱包（老玩家自动无损继承历史累计金币），`shop.*` 库存复用 Tier-2 `profile_json` 跨设备双向同步；大厅支持 `[I]` 携带物资与 `[D]` 每日挑战互斥切换，局内暂停严禁开店，Game Over 可就地补货；
+  - ⚡ **四合一专属局内主动道具（自由模式按 `[E]` 发动，自动标为 `[道具局]` 排位隔离但金币照发）**：
+    - 🦖 **小恐龙 · 喷火器**：40px 扇形烈焰（0.35s 持续 / 0.4s CD）同帧焚毁前方仙人掌与翼龙；
+    - 🐍 **贪吃蛇 · 减速卡**：8 秒“前 20% 平台半速 + 后 80% 半余弦平滑恢复”精准控场；
+    - 🧱 **俄罗斯方块 · 时间倒流**：4 槽确定性快照精确回溯最近 3 块落块（同步回退分数/消行/重力，防刷分且 Game Over 禁复活）；
+    - 🍄 **像素马里奥 · 无敌星**：6 秒彩虹无敌状态（末 1.5s 快闪预警），任意方向撞飞板栗仔 +200（深坑仍致命）。
 - **v1.4.1 贪吃蛇三挡固定地图锁定 & 像素马里奥全面重构排雷**：
   - 🐍 **贪吃蛇小/中/大居中固定竞技盘（`Small 28×14` / `Medium 36×18` / `Large 48×24`）**：与小恐龙对齐，对应锁定逻辑画布 `64×42` / `80×50` / `104×62`；当终端实际尺寸 `>=` 所选地图尺寸时**严格锁死居中画布与网格**，拖拽放大终端不再拉伸棋盘，窄终端自动安全夹紧并显示提示；同步打通 `[O]` 设置、CLI `--map` / `config set-map snake`、`[L]` 榜单 `[M]` 筛选及本地/云端 `default -> medium` 无损迁移（每日挑战锁定标准中图 `36×18`）；
   - 🍄 **马里奥 8×8 建模、高摩擦精准手感、分级破砖与 9 类 Bug 排雷**：
@@ -72,10 +83,10 @@
 
 | 游戏 | CLI 直达命令 | 核心机制与亮点 | 状态 |
 | :--- | :--- | :--- | :---: |
-| **Google 小恐龙** | `retro dino` | 13×13 暴龙、宽容复合碰撞体、`S` 空中急坠/下蹲、小/中/大固定场地与昼夜星月 | ✅ v1.2.0 |
-| **经典贪吃蛇** | `retro snake` | 2×2 宝石网格、小/中/大固定场地锁死画布、2 级输入缓冲防丢键与限时倒计时金苹果 | ✅ v1.4.1 |
-| **俄罗斯方块** | `retro tetris` | 12×20 宽幅容器、7-Bag、SRS 踢墙、0.5s 锁死延迟、Ghost 虚影、Hold 暂存 | ✅ v1.0.0 |
-| **像素马里奥** | `retro mario` | `8×8` 图块/`8×10` 建模、高摩擦精准微移、2 级破砖防刷分、连踩/旗杆分级、`P` 暂停与终点城堡 | ✅ v1.4.1 |
+| **Google 小恐龙** | `retro dino` | 13×13 暴龙、宽容复合碰撞体、`S` 空中急坠/下蹲、喷火器道具、S/M/L 固定场地与速度同步无缝地面 | ✅ v1.5.1 |
+| **经典贪吃蛇** | `retro snake` | 2×2 宝石网格、S/M/L 固定场地锁死画布、平滑等比加速曲线、半余弦减速卡、2 级输入缓冲与金苹果 | ✅ v1.5.1 |
+| **俄罗斯方块** | `retro tetris` | 12×20 宽幅容器、7-Bag、SRS 踢墙、按行连续等比加速、0.5s 锁死延迟、时间倒流、Ghost 与 Hold | ✅ v1.5.1 |
+| **像素马里奥** | `retro mario` | `8×8` 图块/`8×10` 建模、高摩擦精准微移、2 级破砖防刷分、6s 彩虹无敌星、连踩/旗杆分级与终点城堡 | ✅ v1.5.0 |
 
 ---
 
@@ -111,11 +122,12 @@ chmod +x play.sh && ./play.sh
 ```bash
 retro                 # 进入全屏交互式 ASCII 艺术卡带大厅
 retro lobby           # 同上，显式进入大厅
-retro dino            # 直达 Google 小恐龙
+retro shop            # 打开全屏交互式复古物资商店（支持 list / buy <game>）
+retro dino [--items]  # 直达 Google 小恐龙（--items 开启携带物资）
 retro dino --speed high --accel 1.5 --map large  # 自定义挡位/增速倍率/固定地图开局
-retro snake --map small --speed high             # 直达经典贪吃蛇（支持 --speed / --accel / --map）
-retro tetris          # 直达俄罗斯方块（支持 --speed / --accel）
-retro mario           # 直达像素马里奥
+retro snake --map small --speed high             # 直达经典贪吃蛇（支持 --speed / --accel / --map / --items）
+retro tetris          # 直达俄罗斯方块（支持 --speed / --accel / --items）
+retro mario           # 直达像素马里奥（支持 --items）
 retro config set-speed snake high       # 持久化贪吃蛇起始速度挡位
 retro config set-accel dino 0.5         # 持久化小恐龙增速系数 α (0.0=匀速, 1.0=标准)
 retro config set-map dino small         # 持久化小恐龙固定地图尺寸 (small|medium|large)
@@ -137,7 +149,7 @@ retro font guide [wt|vscode|macos|linux|conhost]  # 输出各终端可直接复�
 retro config set-theme <midnight|warm|paper|nes|matrix|gameboy|amber>  # 切换 7 套主题
 retro config set-border <auto|rounded|sharp|ascii>  # 切换本机终端边框风格（仅本地生效不上云）
 retro config show     # 查看当前数据库路径、账户、主题、边框、调优与云端绑定状态
-retro --test-all      # 一键运行全量离线自动化自测套件（v1.0 ~ v1.4.1）
+retro --test-all      # 一键运行全量离线自动化自测套件（v1.0 ~ v1.5.1）
 retro --test-cloud <url>  # 对指定本地或线上 Worker 执行全链路 HTTP 联调与方案 A/超时校验
 retro --test-render   # 运行 60 FPS 半字符真彩差量渲染基准测试
 retro help            # 查看完整命令帮助
@@ -152,6 +164,8 @@ retro help            # 查看完整命令帮助
 | :--- | :--- |
 | `W` / `S` 或 `↑` / `↓`、`1`~`4` | 切换 / 快捷选中卡带 |
 | `Enter` / `Space` | 启动当前选中的游戏 |
+| `B`（可在设置修改） | 打开 **复古物资商店**（购买四游戏专属道具，Game Over 页也可就地补货） |
+| `I`（可在设置修改） | 开关 **携带物资模式**（开启后自动退出每日同种挑战，保持排位公平） |
 | `D`（可在设置修改） | 切换 **自由模式 / 每日同种挑战（DAILY）** |
 | `O` / `F1` | 打开分组系统设置与自定义改键界面（含账户同步、主题/框线/实时字体体检、玩法调优、改键） |
 | `H` / `?` | 打开动态双语按键操作说明书 |
@@ -166,7 +180,7 @@ retro help            # 查看完整命令帮助
 ### 游戏内按键
 | 游戏 | 核心操控（均可在 `[O]` 设置中自定义） | 其他按键 |
 | :--- | :--- | :--- |
-| **全局通用** | `O`/`F1` 设置改键，`H`/`?` 按键说明书（自动暂停），`V` 显隐幽灵，`X` 结算导出 `.rghost`，`G`/`F2` 中英热切，`T` 调色盘，`M` 静音，`Tab` 老板键 | `Q` / `Esc` 退出当前游戏返回大厅 |
+| **全局通用** | `E` 发动局内主动道具，`B` 结算页开店，`O`/`F1` 设置改键，`H`/`?` 按键说明书（自动暂停），`V` 显隐幽灵，`X` 结算导出 `.rghost`，`G`/`F2` 中英热切，`T` 调色盘，`M` 静音，`Tab` 老板键 | `Q` / `Esc` 退出当前游戏返回大厅 |
 | **Dino 小恐龙** | `Space` / `W` / `↑` 干脆定高跳跃，`S` / `↓` 下蹲或空中急坠 | 死亡后 `R` / `Space` / `Enter` 重开 |
 | **Snake 贪吃蛇** | `W` `A` `S` `D` 或方向键转向 | `P` / `Space` 暂停/继续，`R` 重开 |
 | **Tetris 俄罗斯方块** | `A` / `D` 或 `←` / `→` 平移（支持 DAS/ARR 连移），`W` / `↑` 顺转，`Z` 逆转，`S` / `↓` 软降，`Space` 硬降 | `C` 暂存 Hold，`P` 暂停，`R` / `Enter` 重开 |
@@ -264,8 +278,8 @@ Game_demo/
 │   └── CLOUD_DEPLOY.md         # Cloudflare Workers + D1 保姆级手动部署与运维指南
 └── src/
     ├── main.cpp                # CLI 分发、主循环宿主与全量自动化自测套件
-    ├── engine/                 # TerminalDriver、TerminalCanvas (SGR)、UiTheme (7套WCAG)、TerminalFont、I18n、GameplayConfig、GhostReplay
-    ├── ui/                     # UiKit、FontCheckOverlay、SettingsOverlay、LeaderboardCenter (6页签)、ManualOverlay、BossScreen
+    ├── engine/                 # TerminalDriver、TerminalCanvas (SGR)、UiTheme (7套WCAG)、TerminalFont、I18n、GameplayConfig、ShopSystem、GhostReplay
+    ├── ui/                     # UiKit、FontCheckOverlay、SettingsOverlay、ShopOverlay、LeaderboardCenter (6页签)、ManualOverlay、BossScreen
     ├── db/                     # 内嵌 sqlite3、CloudTypes、LocalDatabase、CloudSyncWorker (30s 缓存 + 双向同步)
     ├── lobby/                  # AsciiLobby 交互式卡带大厅
     └── games/                  # IGame 接口与 dino / snake / tetris / mario 四款游戏

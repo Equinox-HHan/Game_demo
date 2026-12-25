@@ -27,7 +27,7 @@
 | **v1.4.0** | 终端字体优化、SGR 排版引擎与 7 主题统一 UI 美学 | ✅ 已完成 | `v1.4.0` | `TextStyle` SGR 零泄露差分与 `BorderStyle`、7 套 WCAG 语义 `UiTheme`（默认 `Soft Midnight`）、`TerminalFont` 11 宿主探测 + `conhost` 退出 100% 还原 + JSONC 安全 `retro font setup-wt`、`UiKit` + `FontCheckOverlay`、大厅/分组设置/榜单/说明书与四合一 HUD 统一精修 |
 | **v1.4.1** | 贪吃蛇固定地图锁定 + 马里奥 8×8 重构、高摩擦手感、防刷分与全链路排雷 | ✅ 已完成 | `932b5a0` | 贪吃蛇 S/M/L 三挡居中锁定与 `default -> medium` 无损迁移；马里奥升级 `8×8` 图块/`8×10` 建模（`7×10` 判定盒）/`8×7` 板栗仔与 ~4.5 格自然跳跃、高摩擦急停、普通砖 2 级破砖防刷分、9 类碰撞/旗杆/暂停排雷、终点像素城堡与 30 行矮屏平滑垂直跟镜 |
 | **v1.5.0** | 复古物资商店与四合一局内主动道具系统（零改云端排位隔离） | ✅ 已完成 | `08cbf8e` | `ShopSystem` 钱包/库存底座与老玩家历史金币继承、`shop.*` 复用 `profile_json` 同步、`RecordAssistedRun` 道具局排位隔离；`KeyBindings` (`E`/`B`/`I`) + 6 段新 8-bit 音效 + `ShopOverlay`（7 主题 & 窄屏适配）+ 大厅 `[I]`/`[D]` 互斥 + Game Over 就地 `[B]` 补货 + `retro shop`/`--items` CLI；四合一主动道具（恐龙喷火器、贪吃蛇半余弦减速卡、方块 3 块时间倒流、马里奥 6s 无敌星）与 9 项无头自测 100% 绿灯 |
-| **v1.5.1** | 游戏加速曲线重构、排位公平双保险与计时/视觉细节精修 | ✅ 已完成 | `version_1.5.1` | `GameplayConfig` 收口三游戏单点真源纯函数，俄罗斯方块（`0.85^(lines/10*α)` 按行连续平滑）与贪吃蛇（`0.975^(n*α)` 全挡 23~30 颗平滑封顶）重构为等比曲线；宿主层 `QueueGameplayConfigForNextRun` / 按游戏粒度 `ConsumeTuningChangedForGame` 与内核层 `tuning_mutated_in_run_` 排位硬隔离双保险（含云端合并保护）；方块/贪吃蛇有上限 `while` 步进、贪吃蛇 `dt` 顶部钳制、小恐龙满百/提速弹窗精准区分与 60px 速度同步无缝沙砾滚动，及 7 项 `RunV151SpeedAndFairnessSelfTest` 100% 绿灯 |
+| **v1.5.1** | 游戏加速曲线重构、排位公平双保险与计时/视觉细节精修 | ✅ 已完成 | `v1.5.1` | `GameplayConfig` 收口三游戏单点真源纯函数，俄罗斯方块（`0.85^(lines/10*α)` 按行连续平滑）与贪吃蛇（`0.975^(n*α)` 全挡 23~30 颗平滑封顶）重构为等比曲线；宿主层 `QueueGameplayConfigForNextRun` / 按游戏粒度 `ConsumeTuningChangedForGame` 与内核层 `tuning_mutated_in_run_` 排位硬隔离双保险（含云端合并保护）；方块/贪吃蛇有上限 `while` 步进、贪吃蛇 `dt` 顶部钳制、小恐龙满百/提速弹窗精准区分与 60px 速度同步无缝沙砾滚动，及 7 项 `RunV151SpeedAndFairnessSelfTest` 100% 绿灯 |
 
 ### 0.2 仓库代码资产盘点（不含第三方 `sqlite3.c/.h`）
 
