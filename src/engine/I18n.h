@@ -149,6 +149,31 @@ enum class TextId {
     FontCheckTitle,
     FontCheckFooter,
 
+    // v1.5.0 复古物资商店与四合一主动道具
+    ShopTitle,
+    ShopWalletLabel,
+    ShopSuppliesOn,
+    ShopSuppliesOff,
+    ShopStatusReady,
+    ShopStatusNoCoins,
+    ShopStatusMaxed,
+    ShopDetailFairRule,
+    ShopTriggerKeyLabel,
+    ShopFooterHint,
+    ShopToastBought,
+    ShopToastInsufficient,
+    ShopToastMaxed,
+    ShopToastSuppliesOn,
+    ShopToastSuppliesOff,
+    LobbyModeSupplies,
+    LobbyToastSuppliesOn,
+    LobbyToastSuppliesOff,
+    LobbyToastSuppliesDisabledDaily,
+    LobbyToastDailyDisabledSupplies,
+    AssistedRunBadge,
+    AssistedRunNotice,
+    PressShopRestockHint,
+
     // 计数哨兵
     Count
 };

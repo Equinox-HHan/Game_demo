@@ -153,7 +153,32 @@ constexpr BilingualEntry kTextTable[static_cast<size_t>(TextId::Count)] = {
     {"Font & Terminal Check", "字体与终端体检"},
     {"BORDER STYLE -> ", "边框风格已切换 -> "},
     {"FONT & TERMINAL DIAGNOSTIC", "字体与终端体检"},
-    {"[B] Cycle Border  [ESC / ENTER] Back", "[B] 切换边框风格  [ESC / 回车] 返回"}
+    {"[B] Cycle Border  [ESC / ENTER] Back", "[B] 切换边框风格  [ESC / 回车] 返回"},
+
+    // v1.5.0 复古物资商店与四合一主动道具
+    {"RETRO SUPPLY SHOP", "复古物资商店"},
+    {"WALLET", "钱包金币"},
+    {"SUPPLIES: ON", "携带物资: 开"},
+    {"SUPPLIES: OFF", "携带物资: 关"},
+    {"BUY", "可购"},
+    {"LOW COINS", "余额不足"},
+    {"MAX 99", "已满 99"},
+    {"Free play only. Using an item marks run as Assisted (unranked; coins still go to wallet).", "仅自由模式可用。局内发动后标为道具局（不计入排位榜，赚取金币照常入钱包）。"},
+    {"Trigger Key", "发动按键"},
+    {"[UP/DOWN] Select  [ENTER/SPACE] Buy  [I] Equip  [ESC/B] Close", "[上下] 选择  [回车/空格] 购买  [I] 开关携带  [ESC/B] 关闭"},
+    {"PURCHASED -> ", "购买成功 -> "},
+    {"INSUFFICIENT COINS", "金币余额不足"},
+    {"INVENTORY FULL (EXCEEDS MAX 99)", "库存将超 99 上限，未扣金币"},
+    {"EQUIP SUPPLIES: ON (FREE PLAY)", "携带物资已开启（仅自由模式生效）"},
+    {"EQUIP SUPPLIES: OFF (PURE RANKED)", "携带物资已关闭（纯技巧排位模式）"},
+    {"SUPPLIES ON", "携带物资"},
+    {"SUPPLIES EQUIPPED (FREE PLAY)", "已开启携带物资模式（自由畅玩）"},
+    {"SUPPLIES OFF (PURE RANKED MODE)", "已关闭携带物资（纯技巧排位模式）"},
+    {"SUPPLIES ON -> DAILY MODE OFF", "已切换携带物资（每日挑战已关闭）"},
+    {"DAILY MODE ON -> SUPPLIES OFF", "已开启每日挑战（携带物资已关闭）"},
+    {"ASSISTED RUN", "道具局"},
+    {"Unranked (Assisted) - Coins added to wallet", "道具局不计入排位榜，本局金币已入钱包"},
+    {"[B] SHOP", "[B] 补货"}
 };
 
 } // namespace

@@ -293,6 +293,12 @@ bool LocalDatabase::Open(const std::string& custom_path) {
     GetDeviceId();
     GetSyncCode();
 
+    int init_wallet = GetWalletCoinsLocked();
+    auto wallet_cb = wallet_changed_callback_;
+    if (wallet_cb) {
+        wallet_cb(init_wallet);
+    }
+
     return true;
 }
 
@@ -434,6 +440,7 @@ bool LocalDatabase::InitSchema() {
 
     MigrateLegacyLeaderboardsLocked();
     MigrateLegacySnakeMapSizeLocked();
+    EnsureShopWalletInitializedLocked();
     return true;
 }
 
@@ -605,6 +612,150 @@ void LocalDatabase::MigrateLegacySnakeMapSizeLocked() {
         sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
         if (err_msg) sqlite3_free(err_msg);
     }
+}
+
+void LocalDatabase::EnsureShopWalletInitializedLocked() {
+    if (!db_) return;
+    if (GetConfig("shop.wallet_init", "") == "1") return;
+
+    int64_t lifetime_coins = 0;
+    const char* sql = "SELECT COALESCE(SUM(total_coins), 0) FROM personal_records;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            lifetime_coins = sqlite3_column_int64(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    int clamped = static_cast<int>(std::clamp<int64_t>(lifetime_coins, 0, kMaxWalletCoins));
+    SetConfig("shop.wallet_coins", std::to_string(clamped));
+    SetConfig("shop.wallet_init", "1");
+    // 重要边界：首次自动继承不调用 MarkProfileDirty()，避免新设备 0 币覆盖云端已有档案
+}
+
+int LocalDatabase::GetWalletCoinsLocked() {
+    if (!db_) return 0;
+    EnsureShopWalletInitializedLocked();
+    int64_t v = ParseInt64Safe(GetConfig("shop.wallet_coins", "0"), 0);
+    return static_cast<int>(std::clamp<int64_t>(v, 0, kMaxWalletCoins));
+}
+
+bool LocalDatabase::SetWalletCoinsLocked(int coins) {
+    if (!db_) return false;
+    int clamped = std::clamp(coins, 0, kMaxWalletCoins);
+    bool ok = SetConfig("shop.wallet_coins", std::to_string(clamped));
+    if (ok) {
+        SetConfig("shop.wallet_init", "1");
+    }
+    return ok;
+}
+
+bool LocalDatabase::AddWalletCoinsLocked(int delta) {
+    if (!db_ || delta <= 0) return false;
+    int cur = GetWalletCoinsLocked();
+    int64_t next = static_cast<int64_t>(cur) + delta;
+    return SetWalletCoinsLocked(static_cast<int>(std::clamp<int64_t>(next, 0, kMaxWalletCoins)));
+}
+
+int LocalDatabase::GetWalletCoins() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return GetWalletCoinsLocked();
+}
+
+bool LocalDatabase::AddWalletCoins(int delta, bool mark_profile_dirty) {
+    std::function<void(int)> wallet_cb;
+    int new_wallet = 0;
+    bool ok = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        if (!db_ || delta <= 0) return false;
+        ok = AddWalletCoinsLocked(delta);
+        if (ok) {
+            if (mark_profile_dirty) {
+                MarkProfileDirty();
+            }
+            new_wallet = GetWalletCoinsLocked();
+            wallet_cb = wallet_changed_callback_;
+        }
+    }
+    if (ok && wallet_cb) {
+        wallet_cb(new_wallet);
+    }
+    return ok;
+}
+
+bool LocalDatabase::TrySpendWalletCoins(int cost, int* out_remaining) {
+    std::function<void(int)> wallet_cb;
+    int new_wallet = 0;
+    bool ok = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        if (!db_ || cost < 0) {
+            if (out_remaining) *out_remaining = 0;
+            return false;
+        }
+        int cur = GetWalletCoinsLocked();
+        if (cur < cost) {
+            if (out_remaining) *out_remaining = cur;
+            return false;
+        }
+        new_wallet = cur - cost;
+        ok = SetWalletCoinsLocked(new_wallet);
+        if (ok) {
+            MarkProfileDirty();
+            if (out_remaining) *out_remaining = new_wallet;
+            wallet_cb = wallet_changed_callback_;
+        } else if (out_remaining) {
+            *out_remaining = cur;
+        }
+    }
+    if (ok && wallet_cb) {
+        wallet_cb(new_wallet);
+    }
+    return ok;
+}
+
+bool LocalDatabase::RecordAssistedRun(const std::string& game_id, int coins) {
+    std::function<void(int)> wallet_cb;
+    std::function<void()> push_cb;
+    int new_wallet = 0;
+    bool added = false;
+    bool should_push_profile = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        if (!db_ || game_id.empty()) return false;
+        int safe_coins = std::max(0, coins);
+        if (safe_coins > 0) {
+            added = AddWalletCoinsLocked(safe_coins);
+            if (added) {
+                MarkProfileDirty();
+                new_wallet = GetWalletCoinsLocked();
+                wallet_cb = wallet_changed_callback_;
+            }
+        }
+        should_push_profile = added || IsProfileDirty();
+        if (should_push_profile) {
+            push_cb = profile_push_callback_;
+        }
+    }
+    if (added && wallet_cb) {
+        wallet_cb(new_wallet);
+    }
+    if (should_push_profile && push_cb) {
+        push_cb();
+    }
+    return true;
+}
+
+void LocalDatabase::SetProfilePushCallback(std::function<void()> cb) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    profile_push_callback_ = std::move(cb);
+}
+
+void LocalDatabase::SetWalletChangedCallback(std::function<void(int)> cb) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    wallet_changed_callback_ = std::move(cb);
 }
 
 std::string LocalDatabase::GenerateDeviceId() {
@@ -935,6 +1086,9 @@ bool LocalDatabase::SaveRunRecord(const std::string& game_id,
                                   bool cleared,
                                   const std::string& explicit_week_id) {
     std::function<void(const std::string&)> cb_copy;
+    std::function<void(int)> wallet_cb_copy;
+    int new_wallet = 0;
+    bool wallet_updated = false;
     bool success = false;
 
     {
@@ -1032,6 +1186,12 @@ bool LocalDatabase::SaveRunRecord(const std::string& game_id,
 
         success = p_ok && w_ok && l_ok;
         if (success) {
+            if (safe_coins > 0 && AddWalletCoinsLocked(safe_coins)) {
+                MarkProfileDirty();
+                new_wallet = GetWalletCoinsLocked();
+                wallet_updated = true;
+                wallet_cb_copy = wallet_changed_callback_;
+            }
             GameStats agg = GetGameStats(game_id);
             EnqueueSyncRecordLocked(game_id, agg.high_score, agg.play_count, agg.total_coins);
             EnqueueParamSyncRecordLocked(game_id, norm, week_id);
@@ -1040,6 +1200,10 @@ bool LocalDatabase::SaveRunRecord(const std::string& game_id,
         } else if (in_txn) {
             sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
         }
+    }
+
+    if (wallet_updated && wallet_cb_copy) {
+        wallet_cb_copy(new_wallet);
     }
 
     // Invoke asynchronous cloud sync notification outside database mutex
@@ -1905,7 +2069,7 @@ bool LocalDatabase::IsSyncedPreferenceKey(const std::string& key) {
         key == "crt_scanlines" || key == "ghost_in_free_mode") {
         return true;
     }
-    if (key.rfind("bind.", 0) == 0 || key.rfind("tuning.", 0) == 0) {
+    if (key.rfind("bind.", 0) == 0 || key.rfind("tuning.", 0) == 0 || key.rfind("shop.", 0) == 0) {
         return true;
     }
     return false;
@@ -2120,6 +2284,8 @@ MergeResult LocalDatabase::MergeCloudArchive(const CloudArchivePayload& archive)
 
     // 5. LWW profile merge (only apply cloud preferences if cloud timestamp > local timestamp)
     int64_t local_ts = GetProfileUpdatedAt();
+    int pre_merge_wallet = GetWalletCoinsLocked();
+    bool cloud_had_shop_wallet = false;
     if (archive.profile_updated_at > local_ts) {
         if (!archive.nickname.empty()) {
             SetNicknameInternalLocked(SanitizeNicknameUtf8(archive.nickname));
@@ -2138,9 +2304,15 @@ MergeResult LocalDatabase::MergeCloudArchive(const CloudArchivePayload& archive)
                     }
                 }
                 if (printable_ascii) {
+                    if (kv.first == "shop.wallet_init" || kv.first == "shop.wallet_coins") {
+                        cloud_had_shop_wallet = true;
+                    }
                     SetConfig(kv.first, kv.second);
                 }
             }
+        }
+        if (cloud_had_shop_wallet && GetConfig("shop.wallet_init", "") != "1") {
+            SetConfig("shop.wallet_init", "1");
         }
         SetConfig("profile_updated_at", std::to_string(archive.profile_updated_at));
         SetConfig("profile_dirty", "0");
@@ -2154,8 +2326,21 @@ MergeResult LocalDatabase::MergeCloudArchive(const CloudArchivePayload& archive)
         res.profile_local_ahead = true;
     }
 
+    // 若云端为 v1.4.x 旧档案（不含 shop.*），且本机为全新 0 币设备，继承合并后的生涯总金币作为初始钱包余额
+    if (!cloud_had_shop_wallet && local_ts == 0 && pre_merge_wallet == 0 && res.personal_merged_count > 0) {
+        SetConfig("shop.wallet_init", "0");
+    }
+    EnsureShopWalletInitializedLocked();
+
+    int post_merge_wallet = GetWalletCoinsLocked();
+    auto wallet_cb = wallet_changed_callback_;
+
     if (in_txn) {
         sqlite3_exec(db_, "COMMIT;", nullptr, nullptr, nullptr);
+    }
+
+    if (wallet_cb) {
+        wallet_cb(post_merge_wallet);
     }
 
     res.ok = true;

@@ -113,6 +113,15 @@ public:
     std::string GetConfig(const std::string& key, const std::string& default_val = "");
     bool SetConfig(const std::string& key, const std::string& val);
 
+    // v1.5.0: 复古物资商店钱包与道具局隔离落盘接口
+    static constexpr int kMaxWalletCoins = 10000000;
+    int GetWalletCoins();
+    bool AddWalletCoins(int delta, bool mark_profile_dirty = true);
+    bool TrySpendWalletCoins(int cost, int* out_remaining = nullptr);
+    bool RecordAssistedRun(const std::string& game_id, int coins);
+    void SetProfilePushCallback(std::function<void()> cb);
+    void SetWalletChangedCallback(std::function<void(int)> cb);
+
     // Day 6: 云端异步同步队列 (sync_queue) 接口
     void SetScoreSavedCallback(std::function<void(const std::string&)> cb);
     std::vector<PendingSyncRecord> GetPendingSyncRecords();
@@ -154,6 +163,10 @@ private:
     bool InitSchema();
     void MigrateLegacyLeaderboardsLocked();
     void MigrateLegacySnakeMapSizeLocked();
+    void EnsureShopWalletInitializedLocked();
+    int GetWalletCoinsLocked();
+    bool SetWalletCoinsLocked(int coins);
+    bool AddWalletCoinsLocked(int delta);
     std::string GenerateDeviceId();
     bool SetNicknameInternalLocked(const std::string& clean_nick);
     bool EnqueueSyncRecordLocked(const std::string& game_id, int high_score, int play_count, int total_coins);
@@ -167,6 +180,8 @@ private:
     std::string db_path_;
     std::string device_id_;
     std::function<void(const std::string&)> score_saved_callback_;
+    std::function<void()> profile_push_callback_;
+    std::function<void(int)> wallet_changed_callback_;
 };
 
 } // namespace retro

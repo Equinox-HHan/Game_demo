@@ -720,7 +720,13 @@ void CloudSyncWorker::Start(bool auto_pull) {
     state_.store(configured ? CloudState::Idle : CloudState::Unconfigured);
 
     LocalDatabase::Instance().SetScoreSavedCallback([this](const std::string& /*game_id*/) {
+        if (LocalDatabase::Instance().IsProfileDirty()) {
+            this->NotifyProfileUpdated();
+        }
         this->NotifyPendingSync();
+    });
+    LocalDatabase::Instance().SetProfilePushCallback([this]() {
+        this->NotifyProfileUpdated();
     });
 
     {
@@ -736,6 +742,7 @@ void CloudSyncWorker::Start(bool auto_pull) {
 
 void CloudSyncWorker::Stop() {
     LocalDatabase::Instance().SetScoreSavedCallback(nullptr);
+    LocalDatabase::Instance().SetProfilePushCallback(nullptr);
 
     if (!running_.exchange(false)) {
         return;

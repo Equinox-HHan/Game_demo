@@ -23,6 +23,12 @@ enum class SfxId {
     PowerToast,
     GameOver,
     StageClear,
+    ShopBuy,
+    ShopError,
+    ItemFlame,
+    ItemSlowdown,
+    ItemRewind,
+    ItemStar,
     Count
 };
 

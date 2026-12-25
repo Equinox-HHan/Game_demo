@@ -31,6 +31,11 @@ enum class ActionId {
     ToggleGhost,      // 游戏内显示/隐藏幽灵残影（默认 V）
     ExportGhost,      // 结算画面导出 .rghost 文件（默认 X）
 
+    // v1.5.0 复古物资商店与局内主动道具快捷键
+    UseItem,          // 局内发动携带物资（默认 E）
+    OpenShop,         // 大厅/结算页打开物资商店（默认 B）
+    ToggleItemMode,   // 大厅开关携带物资模式（默认 I）
+
     Count
 };
 
