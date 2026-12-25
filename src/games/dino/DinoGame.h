@@ -103,6 +103,10 @@ public:
     void ForceClearObstacles() { obstacles_.clear(); spawn_cooldown_ = 999.0f; dist_since_last_spawn_ = 9999.0f; }
     void ForceSpawnObstacle(ObstacleType type, float x);
     int GetScore() const { return score_; }
+    int GetCoins() const { return coins_; }
+    bool IsSpeedBoostPopupActive() const { return speed_up_popup_timer_ > 0.0f && popup_is_speed_boost_; }
+    bool IsMilestonePopupActive() const { return speed_up_popup_timer_ > 0.0f; }
+    float GetGroundScrollPx() const { return ground_scroll_px_; }
     float GetDinoX() const { return dino_x_; }
     float GetDinoY() const { return dino_y_; }
     float GetCurrentSpeed() const { return current_speed_; }
@@ -188,7 +192,9 @@ private:
     bool is_night_mode_ = false;
     float star_twinkle_timer_ = 0.0f;
     float flash_score_timer_ = 0.0f; // 满百整百闪烁特效
-    float speed_up_popup_timer_ = 0.0f; // 提速提示
+    float speed_up_popup_timer_ = 0.0f; // 提速/满百提示
+    bool popup_is_speed_boost_ = false; // 区分“速度提升”与匀速/满速下的“满百奖励”
+    float ground_scroll_px_ = 0.0f;     // 地面沙砾按真实 current_speed_ * dt 积分滚动 (mod 60)
 
     // 运行状态
     bool is_game_over_ = false;

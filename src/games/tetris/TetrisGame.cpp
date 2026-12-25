@@ -688,7 +688,7 @@ void TetrisGame::HandleInput(KeyCode key) {
 void TetrisGame::Update(float dt) {
     if (is_game_over_ || is_paused_) return;
 
-    dt = std::min(dt, 0.05f);
+    dt = std::clamp(dt, 0.0f, 0.05f);
     run_elapsed_sec_ += dt;
     run_elapsed_ms_ = static_cast<uint32_t>(run_elapsed_sec_ * 1000.0f);
     ghost_recorder_.RecordSample(run_elapsed_ms_,
@@ -763,9 +763,19 @@ void TetrisGame::Update(float dt) {
         lock_delay_timer_ = 0.0f;
 
         gravity_timer_ += dt;
-        if (gravity_timer_ >= gravity_interval_) {
+        constexpr int kMaxGravityStepsPerFrame = 4;
+        int steps = 0;
+        while (gravity_timer_ >= gravity_interval_ && steps < kMaxGravityStepsPerFrame) {
             gravity_timer_ -= gravity_interval_;
-            TryMove(0, 1);
+            if (!TryMove(0, 1)) {
+                gravity_timer_ = 0.0f;
+                is_on_ground_ = true;
+                break;
+            }
+            ++steps;
+        }
+        if (gravity_timer_ > gravity_interval_) {
+            gravity_timer_ = gravity_interval_;
         }
     }
 }

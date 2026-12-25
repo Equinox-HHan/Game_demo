@@ -78,6 +78,8 @@ public:
     int GetCurrentX() const { return piece_x_; }
     int GetCurrentY() const { return piece_y_; }
     int GetCurrentRotation() const { return piece_rot_; }
+    bool IsOnGround() const { return is_on_ground_; }
+    float GetLockDelayTimer() const { return lock_delay_timer_; }
     int GetGhostY() const;
     const std::deque<TetrominoType>& GetNextQueue() const { return next_queue_; }
 

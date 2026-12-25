@@ -85,6 +85,14 @@ public:
     float GetSlowdownElapsed() const { return slowdown_elapsed_; }
     float GetEffectiveStepInterval() const;
     void ForceSetFoodPos(GridPoint pt) { food_pos_ = pt; }
+    void ForceSpawnGoldenAppleAt(GridPoint pt) {
+        golden_apple_.pos = pt;
+        golden_apple_.active = true;
+        golden_apple_.max_timer = 7.0f;
+        golden_apple_.timer = 7.0f;
+    }
+    bool IsGoldenAppleActive() const { return golden_apple_.active; }
+    float GetGoldenAppleTimer() const { return golden_apple_.timer; }
     int GetScore() const { return score_; }
     int GetSnakeLength() const { return static_cast<int>(snake_.size()); }
     const std::deque<GridPoint>& GetSnakeSegments() const { return snake_; }

@@ -5,7 +5,7 @@ set "BUILD_DIR=build"
 if not exist "%BUILD_DIR%" mkdir "%BUILD_DIR%"
 
 echo ========================================================
-echo  Terminal Retro Arcade v1.5.0 - Static Build (Windows)
+echo  Terminal Retro Arcade v1.5.1 - Static Build (Windows)
 echo ========================================================
 
 REM Optional: Set RETRO_DEFAULT_CLOUD_URL env var before running build.bat to bake a default Worker URL

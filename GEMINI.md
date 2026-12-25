@@ -6,7 +6,7 @@
 
 ## 0. 当前项目进度总览（Progress Dashboard）
 
-> **最后同步基线**：**v1.5.0 复古物资商店与四合一主动道具系统就绪（`version_1.5.0` 分支）** · **演进里程碑**：`v1.0.0` → `v1.0.2` → `v1.1.0` → `v1.2.0` → `v1.3.0` → `v1.3.1` → `v1.4.0` → `v1.4.1` → **`v1.5.0`（跨游戏钱包继承与 `profile_json` 零改云端同步、复古物资商店 `ShopOverlay`、大厅 `[B]`/`[I]`/`[D]` 互斥与 Game Over 就地补货、小恐龙喷火器 / 贪吃蛇半余弦减速卡 / 俄罗斯方块 3 块时间倒流 / 马里奥 6 秒彩虹无敌星、道具局严格排位隔离与全量 9 项自动化回归）** · **当前状态**：`build.bat` 零警告静态编译（零运行时 DLL 依赖），`--test-all` 全量离线回归 100% 绿灯通过。
+> **最后同步基线**：**v1.5.1 游戏加速曲线重构、排位公平双保险与计时/视觉细节精修就绪（`version_1.5.1` 分支）** · **演进里程碑**：`v1.0.0` → `v1.0.2` → `v1.1.0` → `v1.2.0` → `v1.3.0` → `v1.3.1` → `v1.4.0` → `v1.4.1` → `v1.5.0` → **`v1.5.1`（`GameplayConfig` 三游戏速度/间隔单点真源纯函数、俄罗斯方块 `0.85^(lines/10*α)` 按行连续等比与贪吃蛇 `0.975^(n*α)` 等比衰减曲线、宿主下一局生效排队 + 内核 `tuning_mutated_in_run_` 排位硬隔离双保险与云端合并零篡改、方块/贪吃蛇有上限 `while` 多步消费、贪吃蛇 `dt` 顶部钳制、小恐龙满百提示精准区分与 60px 世界坐标无缝地面滚动，以及 7 项专项回归自测）** · **当前状态**：`build.bat` 零警告静态编译（零运行时 DLL 依赖），`--test-all` 全量离线回归 100% 绿灯通过。
 
 ### 0.1 七日里程碑状态看板
 
@@ -26,7 +26,8 @@
 | **v1.3.1** | 跨国联机超时/Windows 代理优化、退出取消与发布自动升级 | ✅ 已完成 | `v1.3.1` | 默认超时提升至 5.0s、WinHTTP 按 IE 系统代理直配避开慢 WPAD 并显式启用 TLS 1.2/1.3、`Stop()` 毫秒级取消在途请求、离线自测兼容烘焙默认端点与 `play.ps1`/`play.sh` 版本热更新 |
 | **v1.4.0** | 终端字体优化、SGR 排版引擎与 7 主题统一 UI 美学 | ✅ 已完成 | `v1.4.0` | `TextStyle` SGR 零泄露差分与 `BorderStyle`、7 套 WCAG 语义 `UiTheme`（默认 `Soft Midnight`）、`TerminalFont` 11 宿主探测 + `conhost` 退出 100% 还原 + JSONC 安全 `retro font setup-wt`、`UiKit` + `FontCheckOverlay`、大厅/分组设置/榜单/说明书与四合一 HUD 统一精修 |
 | **v1.4.1** | 贪吃蛇固定地图锁定 + 马里奥 8×8 重构、高摩擦手感、防刷分与全链路排雷 | ✅ 已完成 | `932b5a0` | 贪吃蛇 S/M/L 三挡居中锁定与 `default -> medium` 无损迁移；马里奥升级 `8×8` 图块/`8×10` 建模（`7×10` 判定盒）/`8×7` 板栗仔与 ~4.5 格自然跳跃、高摩擦急停、普通砖 2 级破砖防刷分、9 类碰撞/旗杆/暂停排雷、终点像素城堡与 30 行矮屏平滑垂直跟镜 |
-| **v1.5.0** | 复古物资商店与四合一局内主动道具系统（零改云端排位隔离） | ✅ 已完成 | `version_1.5.0` | `ShopSystem` 钱包/库存底座与老玩家历史金币继承、`shop.*` 复用 `profile_json` 同步、`RecordAssistedRun` 道具局排位隔离；`KeyBindings` (`E`/`B`/`I`) + 6 段新 8-bit 音效 + `ShopOverlay`（7 主题 & 窄屏适配）+ 大厅 `[I]`/`[D]` 互斥 + Game Over 就地 `[B]` 补货 + `retro shop`/`--items` CLI；四合一主动道具（恐龙喷火器、贪吃蛇半余弦减速卡、方块 3 块时间倒流、马里奥 6s 无敌星）与 9 项无头自测 100% 绿灯 |
+| **v1.5.0** | 复古物资商店与四合一局内主动道具系统（零改云端排位隔离） | ✅ 已完成 | `08cbf8e` | `ShopSystem` 钱包/库存底座与老玩家历史金币继承、`shop.*` 复用 `profile_json` 同步、`RecordAssistedRun` 道具局排位隔离；`KeyBindings` (`E`/`B`/`I`) + 6 段新 8-bit 音效 + `ShopOverlay`（7 主题 & 窄屏适配）+ 大厅 `[I]`/`[D]` 互斥 + Game Over 就地 `[B]` 补货 + `retro shop`/`--items` CLI；四合一主动道具（恐龙喷火器、贪吃蛇半余弦减速卡、方块 3 块时间倒流、马里奥 6s 无敌星）与 9 项无头自测 100% 绿灯 |
+| **v1.5.1** | 游戏加速曲线重构、排位公平双保险与计时/视觉细节精修 | ✅ 已完成 | `version_1.5.1` | `GameplayConfig` 收口三游戏单点真源纯函数，俄罗斯方块（`0.85^(lines/10*α)` 按行连续平滑）与贪吃蛇（`0.975^(n*α)` 全挡 23~30 颗平滑封顶）重构为等比曲线；宿主层 `QueueGameplayConfigForNextRun` / 按游戏粒度 `ConsumeTuningChangedForGame` 与内核层 `tuning_mutated_in_run_` 排位硬隔离双保险（含云端合并保护）；方块/贪吃蛇有上限 `while` 步进、贪吃蛇 `dt` 顶部钳制、小恐龙满百/提速弹窗精准区分与 60px 速度同步无缝沙砾滚动，及 7 项 `RunV151SpeedAndFairnessSelfTest` 100% 绿灯 |
 
 ### 0.2 仓库代码资产盘点（不含第三方 `sqlite3.c/.h`）
 
@@ -40,14 +41,14 @@
 | **本地数据库层** | `src/db/{CloudTypes.h, LocalDatabase.h/.cpp}` + `sqlite3.h/.c` | ✅ WAL 模式、UTC+8 周重置引擎、匿名指纹 + `sync_code`、稀疏参数联表 `personal_records`/`weekly_records`、首次历史金币钱包继承、`shop.*` 纳入 Tier-2 `profile_json` 同步、`RecordAssistedRun` 道具局隔离落盘与双向 MAX/LWW 合并 |
 | **云端异步同步层** | `src/db/CloudSyncWorker.h/.cpp` | ✅ 单后台线程双向同步、`WINHTTP_FLAG_ASYNC` / POSIX `0600`+`execvp`/`poll` 毫秒退出取消、5.0s 硬超时、断网熔断、30s TTL 缓存 + 3s 强刷防抖 |
 | **云端 Serverless** | `cloud/{wrangler.toml, schema.sql, package.json, tsconfig.json, src/index.ts}` + `docs/CLOUD_DEPLOY.md` | ✅ Cloudflare D1 v2 + Worker REST API（`/api/health`、`/api/account/link`、`/api/profile`、`/api/score`、`/api/leaderboard/overall`、`/api/leaderboard/game` 及 v1.0 兼容路由；v1.5.0 零改动复用 `profile_json`） |
-| **宿主与自测框架** | `src/main.cpp`, `src/games/IGame.h` | ✅ 60 FPS 大厅↔游戏无缝共享会话、Game Over `[B]` 就地补货（暂停禁购）、`PollTextEvent` 路由、`BossScreen` 原始 RGB 透传、`shop`/`--items`/`font`/`rank`/`stats`/`account`/`sync`/`config`/`help` CLI 与全量 `v1.0.x ~ v1.5.0` `--test-all` / `--test-cloud` |
+| **宿主与自测框架** | `src/main.cpp`, `src/games/IGame.h` | ✅ 60 FPS 大厅↔游戏无缝共享会话、Game Over `[B]` 就地补货（暂停禁购）、活跃局调优锁定与下一局排队、`PollTextEvent` 路由、`BossScreen` 原始 RGB 透传、`shop`/`--items`/`font`/`rank`/`stats`/`account`/`sync`/`config`/`help` CLI 与全量 `v1.0.x ~ v1.5.1` `--test-all` / `--test-cloud` |
 | **四合一游戏内核** | `src/games/{dino, snake, tetris, mario}/*` | ✅ 小恐龙（喷火器）、贪吃蛇（半余弦减速卡，均支持 S/M/L 居中锁定画布）、俄罗斯方块（3 块时间倒流）、像素马里奥（6s 彩虹无敌星）；全量接入 `UiKit` + `UiTheme` 统一 HUD、粒子特效、结算弹窗与道具局排位隔离 |
 | **构建与一键分发** | `CMakeLists.txt`, `build.bat`, `play.ps1`, `play.sh` | ✅ C++17 零运行时 DLL 静态编译（Windows 链系统库 `gdi32`，支持 `RETRO_DEFAULT_CLOUD_URL`，v1.5.0 纳入 `ShopSystem.cpp` 与 `ShopOverlay.cpp`）与跨平台一行流自举脚本 |
 
 ### 0.3 最新自动化验证基线
 
 当前静态单文件 `retro.exe` 已通过 `build.bat` 零警告构建完毕（无外部运行时 DLL 依赖），全量验证 **100% 绿灯通过**：
-* `.\retro.exe --test-all`：**100% PASS**，完整覆盖 `v1.0.x`、`v1.1.0`、`v1.2.0`、`v1.3.0`、`v1.4.0`、`v1.4.1` 与 `v1.5.0` 全套无头回归测试（含老玩家历史金币继承与生涯独立性、余额不足与 99 上限防扣币、跨设备 `profile_json` 商店双向同步、道具局排位/周榜/同步队列/PB 幽灵零污染与每日挑战禁令、小恐龙喷火器 40px/0.35s/0.4s CD、贪吃蛇短平台+半余弦 8.0s 减速恢复曲线、俄罗斯方块 4 槽快照精确回溯最近 3 块防刷分与 Game Over 禁复活、马里奥 6s 无敌星撞飞板栗仔 +200 与掉深坑仍致命，以及 `ShopOverlay` 3 视口 × 7 主题 × 双语渲染与大厅 `[I]`/`[D]` 互斥）；
+* `.\retro.exe --test-all`：**100% PASS**，完整覆盖 `v1.0.x`、`v1.1.0`、`v1.2.0`、`v1.3.0`、`v1.4.0`、`v1.4.1`、`v1.5.0` 与 **`v1.5.1`** 全套无头回归测试（含 v1.5.1 新增的 7 项专项验证：俄罗斯方块等比连续曲线与时间倒流重力回退、贪吃蛇四挡 23~30 颗等比平滑曲线与减速卡兼容、Dino/Snake/Tetris 局内改参排位硬隔离与金币照发、宿主下一局排队生效与跨游戏 `SettingsOverlay` 粒度隔离、方块 35ms/贪吃蛇 28ms 有上限 `while` 多步消费、贪吃蛇极端 `dt=10.0s` 金苹果保护、小恐龙匀速/满速满百提示区分与 60px 速度同步无缝沙砾滚动）；
 * `.\retro.exe --test-cloud <local-worker-url>`（本地真实 `cloud/schema.sql` + `cloud/src/index.ts` + SQLite 端到端联调）：**100% PASS**（含方案 A 总榜归一化 `Alpha=250 / Beta=375`、周/历史参数桶隔离、跨设备 `sync_code` 认领合并与 404 防护、LWW 保护、零 `sync_code` 泄露、30s TTL 缓存 + 3s 冷却、异步 Worker 刷新与 1.0s 硬超时中断）；
 * `node --check cloud/src/index.ts`：**语法检查通过（Exit 0）**。
 

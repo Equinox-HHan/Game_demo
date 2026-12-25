@@ -444,6 +444,9 @@ void SnakeGame::ForceStep() {
 void SnakeGame::Update(float dt) {
     if (is_game_over_ || should_exit_ || is_paused_) return;
 
+    // 顶部统一钳制 dt，防止切窗/卡顿导致金苹果倒计时瞬间归零或步进失真
+    dt = std::clamp(dt, 0.0f, 0.05f);
+
     pulse_timer_ += dt;
     tongue_timer_ += dt;
     if (tongue_timer_ >= 0.45f) {
@@ -459,7 +462,6 @@ void SnakeGame::Update(float dt) {
     }
 
     // 步进计时器（减速卡期间平滑推进倒计时并按实时曲线倍率延长步进间隔；暂停时已早退同步冻结）
-    dt = std::min(dt, 0.05f);
     run_elapsed_sec_ += dt;
     run_elapsed_ms_ = static_cast<uint32_t>(run_elapsed_sec_ * 1000.0f);
 
@@ -471,11 +473,21 @@ void SnakeGame::Update(float dt) {
         }
     }
 
-    float eff_interval = GetEffectiveStepInterval();
     step_timer_ += dt;
-    if (step_timer_ >= eff_interval) {
+    constexpr int kMaxSnakeStepsPerFrame = 3;
+    int steps = 0;
+    while (!is_game_over_ && steps < kMaxSnakeStepsPerFrame) {
+        float eff_interval = GetEffectiveStepInterval();
+        if (step_timer_ < eff_interval) break;
         step_timer_ -= eff_interval;
         Step();
+        ++steps;
+    }
+    if (!is_game_over_) {
+        float eff_interval = GetEffectiveStepInterval();
+        if (step_timer_ > eff_interval) {
+            step_timer_ = eff_interval;
+        }
     }
 
     if (!is_game_over_) {

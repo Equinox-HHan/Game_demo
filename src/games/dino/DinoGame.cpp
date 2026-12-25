@@ -393,6 +393,8 @@ void DinoGame::Reset() {
     star_twinkle_timer_ = 0.0f;
     flash_score_timer_ = 0.0f;
     speed_up_popup_timer_ = 0.0f;
+    popup_is_speed_boost_ = false;
+    ground_scroll_px_ = 0.0f;
 
     is_game_over_ = false;
     should_exit_ = false;
@@ -636,7 +638,7 @@ void DinoGame::ForceSpawnObstacle(ObstacleType type, float x) {
 void DinoGame::Update(float dt) {
     if (is_game_over_ || should_exit_) return;
 
-    dt = std::min(dt, 0.05f);
+    dt = std::clamp(dt, 0.0f, 0.05f);
     run_elapsed_sec_ += dt;
     run_elapsed_ms_ = static_cast<uint32_t>(run_elapsed_sec_ * 1000.0f);
 
@@ -728,13 +730,18 @@ void DinoGame::Update(float dt) {
     if (score_accumulator_ >= 1.0f) {
         int add = static_cast<int>(score_accumulator_);
         int old_score = score_;
+        float prev_speed = current_speed_;
         score_ += add;
         score_accumulator_ -= add;
+        // 速度平滑提升：v = min(v_max, v_0 + score * 0.040 * alpha)
+        RecomputeCurrentSpeed();
 
-        // 每整百奖励 1 枚金币与闪烁特效
+        // 每整百奖励 1 枚金币与闪烁特效；仅在确实发生提速时提示“速度提升”，匀速/满速时提示“满百奖励”
         if ((score_ / 100) > (old_score / 100)) {
             flash_score_timer_ = 1.0f;
             speed_up_popup_timer_ = 1.2f;
+            popup_is_speed_boost_ = (active_accel_alpha_ > 0.001f) &&
+                                    (current_speed_ > prev_speed + 1e-5f);
             coins_ += 1;
             RetroAudio::Instance().Play(SfxId::Coin);
         }
@@ -757,9 +764,6 @@ void DinoGame::Update(float dt) {
         }
     }
 
-    // 速度平滑提升：v = min(v_max, v_0 + score * 0.040 * alpha)
-    RecomputeCurrentSpeed();
-
     // 5. 云朵更新 (使用独立 bg_rng_，绝不污染每日模式障碍物 rng_)
     for (auto& cloud : clouds_) {
         cloud.x -= cloud.speed * dt;
@@ -770,7 +774,8 @@ void DinoGame::Update(float dt) {
         }
     }
 
-    // 6. 障碍物生成与移动
+    // 6. 地面沙砾、障碍物生成与移动（三者统一按 current_speed_ * dt 同步推进）
+    ground_scroll_px_ = std::fmod(ground_scroll_px_ + current_speed_ * dt, 60.0f);
     dist_since_last_spawn_ += current_speed_ * dt;
     spawn_cooldown_ -= dt;
     if (spawn_cooldown_ <= 0.0f) {
@@ -1241,17 +1246,21 @@ void DinoGame::DrawGround(TerminalCanvas& canvas, Pixel color) {
         SetArenaPixel(canvas, lx, gy, color);
     }
 
-    // 次级砂砾细节层 (动态随分数移动)
-    int span = std::max(1, arena_w_ - 2);
-    int offset = static_cast<int>(score_ * 3) % span;
-    for (int x = 0; x < span; x += 5) {
-        int px = 1 + ((x - offset + span) % span);
-        if ((px / 5) % 3 == 0) {
-            SetArenaPixel(canvas, px, gy + 2, Pixel{70, 75, 85});
-            SetArenaPixel(canvas, px + 1, gy + 2, Pixel{70, 75, 85});
-        } else if ((px / 5) % 4 == 0) {
-            int sub_y = (arena_h_ <= 46) ? (gy + 3) : (gy + 4);
-            SetArenaPixel(canvas, px, sub_y, Pixel{50, 55, 65});
+    // 次级砂砾细节层（按真实 current_speed_ * dt 积分的 60px 世界坐标无缝滚动，周期 = LCM(5, 12)）
+    const int scroll_i = static_cast<int>(std::floor(ground_scroll_px_));
+    for (int lx = 1; lx < arena_w_ - 1; ++lx) {
+        int wx = scroll_i + lx;
+        if (wx % 5 == 0) {
+            int cell = (wx / 5) % 12;
+            if (cell % 3 == 0) {
+                SetArenaPixel(canvas, lx, gy + 2, Pixel{70, 75, 85});
+                if (lx + 1 < arena_w_ - 1) {
+                    SetArenaPixel(canvas, lx + 1, gy + 2, Pixel{70, 75, 85});
+                }
+            } else if (cell % 4 == 0) {
+                int sub_y = (arena_h_ <= 46) ? (gy + 3) : (gy + 4);
+                SetArenaPixel(canvas, lx, sub_y, Pixel{50, 55, 65});
+            }
         }
     }
 }
@@ -1455,8 +1464,11 @@ void DinoGame::DrawHUD(TerminalCanvas& canvas) {
         canvas.DrawText(arena_ox_ + 2, status_y, TruncateUtf8Cols(item_hud, arena_w_ - 4),
                         item_col, true, StyleBold);
     } else if (speed_up_popup_timer_ > 0.0f) {
+        const char* popup_text = popup_is_speed_boost_
+            ? TrPick("SPEED BOOST! +1 COIN", "速度提升！金币 +1")
+            : TrPick("100 PTS BONUS! +1 COIN", "满百奖励！金币 +1");
         canvas.DrawText(arena_ox_ + 2, status_y,
-                        TruncateUtf8Cols(TrPick("SPEED BOOST! +1 COIN", "速度提升！金币 +1"), arena_w_ - 4),
+                        TruncateUtf8Cols(popup_text, arena_w_ - 4),
                         arena_gold, true, StyleBold);
     } else if (ghost_visible_ && ghost_player_.HasReplay()) {
         GhostSample gs = ghost_player_.SampleAt(run_elapsed_ms_);
